@@ -18,7 +18,8 @@ use sea_orm::{
 use std::str::FromStr;
 use uuid::Uuid;
 
-use crate::storage_service::{AvatarKind, ObjectStore, ObjectsToPurge};
+use crate::object_purge_service::{self, ObjectsToPurge};
+use crate::storage_service::ObjectStore;
 use crate::{permissions_service, slug_service, team_service, workspace_invitation_service};
 
 #[derive(Debug, thiserror::Error)]
@@ -533,24 +534,28 @@ pub async fn update_workspace(
     active_model.update(db).await.map_err(Into::into)
 }
 
-/// Deletes a workspace, then its objects once the deletion is committed.
+/// Deletes a workspace, queues its objects in the same transaction, then
+/// purges them once the deletion is committed.
 pub async fn delete_workspace(
     db: &DatabaseConnection,
     store: &ObjectStore,
     workspace_id: Uuid,
 ) -> Result<(), WorkspaceError> {
     let txn = db.begin().await?;
-    let objects = delete_workspace_rows(&txn, workspace_id).await?;
+    let queued = delete_workspace_rows(&txn, workspace_id)
+        .await?
+        .enqueue(&txn)
+        .await?;
     txn.commit().await?;
 
-    store.purge(objects).await;
+    object_purge_service::purge(db, store, queued).await;
     Ok(())
 }
 
 /// The database half of `delete_workspace`, for a caller that deletes more
 /// in the same transaction: deletes the row, which takes its members,
-/// favourites, invitations and tags with it, and returns the objects to purge
-/// once the caller has committed.
+/// favourites, invitations and tags with it, and returns the objects the
+/// caller queues before it commits.
 pub(crate) async fn delete_workspace_rows<C: ConnectionTrait>(
     conn: &C,
     workspace_id: Uuid,
@@ -563,7 +568,7 @@ pub(crate) async fn delete_workspace_rows<C: ConnectionTrait>(
         return Err(WorkspaceError::WorkspaceNotFound);
     }
 
-    Ok(ObjectsToPurge::avatar(AvatarKind::Workspace, workspace_id))
+    Ok(ObjectsToPurge::workspace(workspace_id))
 }
 
 /// Archives a workspace and, in the same transaction, cancels every pending

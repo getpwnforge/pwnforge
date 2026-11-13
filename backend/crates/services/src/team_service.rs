@@ -29,7 +29,8 @@ use crate::config::Config;
 use crate::email_service::InvitationKind;
 use crate::instance_service::InstanceError;
 use crate::invitation_service::{self, CreatedInvitation, InvitationMail, MailOutcome};
-use crate::storage_service::{AvatarKind, ObjectStore, ObjectsToPurge};
+use crate::object_purge_service::{self, ObjectsToPurge};
+use crate::storage_service::{AvatarKind, ObjectStore};
 use crate::{auth_service, slug_service, token_service};
 
 #[derive(Debug, thiserror::Error)]
@@ -345,24 +346,24 @@ pub async fn update_team(
     Ok(updated_team)
 }
 
-/// Deletes a team with its workspaces, then their objects once the deletion
-/// is committed.
+/// Deletes a team with its workspaces, queues their objects in the same
+/// transaction, then purges them once the deletion is committed.
 pub async fn delete_team(
     db: &DatabaseConnection,
     store: &ObjectStore,
     team_id: Uuid,
 ) -> Result<(), TeamError> {
     let txn = db.begin().await?;
-    let objects = delete_team_rows(&txn, team_id).await?;
+    let queued = delete_team_rows(&txn, team_id).await?.enqueue(&txn).await?;
     txn.commit().await?;
 
-    store.purge(objects).await;
+    object_purge_service::purge(db, store, queued).await;
     Ok(())
 }
 
 /// The database half of `delete_team`, for a caller that deletes more in the
-/// same transaction. Returns the objects to purge once the caller has
-/// committed: the team's avatar and those of all its workspaces.
+/// same transaction. Returns the objects the caller queues before it
+/// commits: the team's avatar, and everything each of its workspaces holds.
 ///
 /// The workspace ids are read before the delete because the cascade removes
 /// those rows, and with them the only record of which objects were theirs.
@@ -390,7 +391,7 @@ pub(crate) async fn delete_team_rows<C: ConnectionTrait>(
 
     let mut objects = ObjectsToPurge::avatar(AvatarKind::Team, team_id);
     for workspace_id in workspace_ids {
-        objects.add(ObjectsToPurge::avatar(AvatarKind::Workspace, workspace_id));
+        objects.add(ObjectsToPurge::workspace(workspace_id));
     }
 
     Ok(objects)
@@ -734,7 +735,7 @@ pub async fn transfer_captaincy(
 /// What became of a team whose Captain's account is being deleted.
 pub(crate) enum Succession {
     /// The Captain was the only member, and the team went with them: these
-    /// are its objects to purge once the deletion is committed.
+    /// are its objects, for the deletion to queue before it commits.
     TeamDeleted(ObjectsToPurge),
     /// This member is the Captain now.
     Promoted(Uuid),

@@ -826,7 +826,7 @@
         "tags": [
           "Avatars"
         ],
-        "summary": "Clears an avatar and purges every version of it.",
+        "summary": "Clears an avatar and purges the version it had.",
         "operationId": "delete_avatar",
         "parameters": [
           {
@@ -851,7 +851,7 @@
         ],
         "responses": {
           "204": {
-            "description": "Cleared, and every stored version purged"
+            "description": "Cleared, and the stored version purged"
           },
           "401": {
             "description": "Unauthorized",

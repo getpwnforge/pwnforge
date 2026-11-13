@@ -1,12 +1,15 @@
 // backend/crates/services/src/avatar_service.rs
+use crate::object_purge_service::{self, ObjectsToPurge};
 use crate::storage_service::{
-    AvatarKind, AvatarSize, Bucket, ObjectStore, ObjectsToPurge, StorageError, avatar_key,
-    avatar_version_prefix,
+    AvatarKind, AvatarSize, Bucket, ObjectStore, StorageError, avatar_key,
 };
 use chrono::Utc;
 use domain::entities::{teams, users, workspaces};
 use image::{ExtendedColorType, ImageEncoder, ImageReader, codecs::webp::WebPEncoder};
-use sea_orm::{ActiveValue::Set, DatabaseConnection, EntityTrait};
+use sea_orm::{
+    ActiveValue::Set, ConnectionTrait, DatabaseConnection, EntityTrait, QuerySelect,
+    TransactionTrait, sea_query::LockType,
+};
 use std::io::Cursor;
 use std::time::Duration;
 use uuid::Uuid;
@@ -169,16 +172,16 @@ pub async fn render(bytes: Vec<u8>) -> Result<RenderedAvatar, AvatarError> {
     }
 }
 
-/// Renders, stores both renditions, records the new version, then deletes the
-/// one it replaced.
+/// Renders, stores both renditions, records the new version and queues the
+/// one it replaced in one transaction, then purges that one.
 ///
 /// The order is what makes a failure safe. The new objects exist before the
 /// row points at them, so a crash between the two leaves an orphan rather than
 /// a row naming an object that is not there - a broken image is a worse
-/// outcome than a few stray bytes. The delete comes last and is best effort
+/// outcome than a few stray bytes. The purge comes last and is best effort
 /// for the same reason: the row is already correct, and failing the request
 /// because cleanup failed would tell the user their upload did not work when
-/// it did.
+/// it did. What it could not delete stays queued for the cleanup task.
 pub async fn upload(
     db: &DatabaseConnection,
     store: &ObjectStore,
@@ -186,7 +189,6 @@ pub async fn upload(
     id: Uuid,
     bytes: Vec<u8>,
 ) -> Result<Uuid, AvatarError> {
-    let previous = current_version(db, kind, id).await?;
     let rendered = render(bytes).await?;
 
     store
@@ -207,23 +209,18 @@ pub async fn upload(
         )
         .await?;
 
-    set_version(db, kind, id, Some(rendered.version)).await?;
+    let txn = db.begin().await?;
+    let previous = replace_version(&txn, kind, id, Some(rendered.version)).await?;
+    let queued = previous
+        .filter(|previous| *previous != rendered.version)
+        .map(|previous| ObjectsToPurge::avatar_version(kind, id, previous))
+        .unwrap_or_default()
+        .enqueue(&txn)
+        .await?;
+    txn.commit().await?;
 
-    if let Some(previous) = previous
-        && previous != rendered.version
-        && let Err(error) = store
-            .delete_prefix(Bucket::Avatars, &avatar_version_prefix(kind, id, previous))
-            .await
-    {
-        // Logged rather than returned: see the note on ordering above.
-        tracing::warn!(
-            ?error,
-            ?kind,
-            %id,
-            %previous,
-            "could not delete the superseded avatar version"
-        );
-    }
+    // Never fails the request: see the note on ordering above.
+    object_purge_service::purge(db, store, queued).await;
 
     Ok(rendered.version)
 }
@@ -266,19 +263,29 @@ pub async fn read_current(
     Ok((version, bytes))
 }
 
-/// Clears the avatar and purges every version the entity ever had.
+/// Clears the avatar and queues the version it had in one transaction,
+/// then purges that version.
 ///
-/// Purges by entity prefix rather than by current version: an interrupted
-/// upload can leave versions behind that no row names, and this, with the
-/// deletion of the entity itself, is what collects them.
+/// That version only, not the entity's whole prefix: the entity lives on,
+/// and a purge retried hours later under its prefix would also take an
+/// avatar uploaded since. Versions an interrupted upload left behind go
+/// with the entity when it is deleted.
 pub async fn remove(
     db: &DatabaseConnection,
     store: &ObjectStore,
     kind: AvatarKind,
     id: Uuid,
 ) -> Result<(), AvatarError> {
-    set_version(db, kind, id, None).await?;
-    store.purge(ObjectsToPurge::avatar(kind, id)).await;
+    let txn = db.begin().await?;
+    let previous = replace_version(&txn, kind, id, None).await?;
+    let queued = previous
+        .map(|previous| ObjectsToPurge::avatar_version(kind, id, previous))
+        .unwrap_or_default()
+        .enqueue(&txn)
+        .await?;
+    txn.commit().await?;
+
+    object_purge_service::purge(db, store, queued).await;
 
     Ok(())
 }
@@ -310,8 +317,40 @@ pub async fn current_version(
     Ok(version)
 }
 
-async fn set_version(
-    db: &DatabaseConnection,
+/// Sets `avatar_version` and returns the version it replaces, read under a
+/// row lock in the caller's transaction: the version handed to the purge is
+/// then exactly the one this write replaced, even when another upload or
+/// removal commits in between.
+async fn replace_version<C: ConnectionTrait>(
+    conn: &C,
+    kind: AvatarKind,
+    id: Uuid,
+    version: Option<Uuid>,
+) -> Result<Option<Uuid>, AvatarError> {
+    let previous = match kind {
+        AvatarKind::User => users::Entity::find_by_id(id)
+            .lock(LockType::NoKeyUpdate)
+            .one(conn)
+            .await?
+            .and_then(|row| row.avatar_version),
+        AvatarKind::Team => teams::Entity::find_by_id(id)
+            .lock(LockType::NoKeyUpdate)
+            .one(conn)
+            .await?
+            .and_then(|row| row.avatar_version),
+        AvatarKind::Workspace => workspaces::Entity::find_by_id(id)
+            .lock(LockType::NoKeyUpdate)
+            .one(conn)
+            .await?
+            .and_then(|row| row.avatar_version),
+    };
+
+    set_version(conn, kind, id, version).await?;
+    Ok(previous)
+}
+
+async fn set_version<C: ConnectionTrait>(
+    db: &C,
     kind: AvatarKind,
     id: Uuid,
     version: Option<Uuid>,
@@ -453,7 +492,7 @@ fn encode_square_webp(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage_service::MemoryStore;
+    use crate::storage_service::{MemoryStore, avatar_version_prefix};
     use image::{DynamicImage, ImageFormat, RgbaImage};
 
     /// A real encoded image of the given format, built rather than checked in,

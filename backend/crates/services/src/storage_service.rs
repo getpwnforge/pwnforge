@@ -85,6 +85,12 @@ pub enum StorageError {
     /// that no amount of waiting will clear.
     #[error("storage quota reached: {detail}")]
     QuotaExceeded { detail: String },
+
+    /// `delete_prefix` was handed a prefix that does not end with `/` or
+    /// `-`. Never a provider answer: a bug in building the prefix, caught
+    /// before a single request is sent.
+    #[error("refusing to delete under {prefix:?}: a prefix must end with '/' or '-'")]
+    UnsafePrefix { prefix: String },
 }
 
 /// The object store, as one enum rather than a trait.
@@ -163,30 +169,24 @@ impl ObjectStore {
     /// the policy readable as the real bound on this service. The batch verb
     /// would also fail differently per provider, which is exactly the kind of
     /// portability seam this layer exists to avoid.
+    ///
+    /// Refuses, with `UnsafePrefix`, a prefix that does not end with `/` or
+    /// `-`, the two separators every prefix builder below ends with. That
+    /// rules out the empty prefix, which lists the whole bucket: the
+    /// attachment keyspace has no leading segment, so a prefix built from an
+    /// empty string would reach every object in it. The queue's `path`
+    /// column carries the same check.
     pub async fn delete_prefix(&self, bucket: Bucket, prefix: &str) -> Result<(), StorageError> {
+        if !(prefix.ends_with('/') || prefix.ends_with('-')) {
+            return Err(StorageError::UnsafePrefix {
+                prefix: prefix.to_owned(),
+            });
+        }
+
         match self {
             ObjectStore::S3(store) => store.delete_prefix(bucket, prefix).await,
             #[cfg(test)]
             ObjectStore::Memory(store) => store.delete_prefix(bucket, prefix),
-        }
-    }
-
-    /// Deletes everything `objects` names, best effort: each failure is logged
-    /// at warn with its prefix and the rest carries on, and nothing is returned
-    /// to the caller.
-    ///
-    /// Called once the rows naming these objects are committed as deleted.
-    /// The row is the source of truth, so an object that could not be deleted
-    /// is a few stray bytes rather than a reason to undo a deletion.
-    pub async fn purge(&self, objects: ObjectsToPurge) {
-        for prefix in objects.avatar_prefixes {
-            if let Err(error) = self.delete_prefix(Bucket::Avatars, &prefix).await {
-                tracing::warn!(
-                    ?error,
-                    prefix,
-                    "could not purge objects, they stay in the bucket"
-                );
-            }
         }
     }
 
@@ -498,29 +498,10 @@ pub fn avatar_prefix(kind: AvatarKind, id: Uuid) -> String {
     format!("avatars/{}/{}/", kind.segment(), id)
 }
 
-/// The objects of deleted entities, collected while their rows still say
-/// which ids had any, and purged by `ObjectStore::purge` after the commit.
-///
-/// Prefixes rather than keys: every version of an avatar sits under its
-/// entity's prefix, and an interrupted upload or a failed cleanup can leave
-/// versions that no row names any more. A prefix collects those too.
-#[derive(Debug, Default, PartialEq, Eq)]
-#[must_use = "the objects are only deleted when this is purged, after the commit"]
-pub struct ObjectsToPurge {
-    avatar_prefixes: Vec<String>,
-}
-
-impl ObjectsToPurge {
-    /// Every avatar object of one entity.
-    pub fn avatar(kind: AvatarKind, id: Uuid) -> Self {
-        Self {
-            avatar_prefixes: vec![avatar_prefix(kind, id)],
-        }
-    }
-
-    pub fn add(&mut self, other: ObjectsToPurge) {
-        self.avatar_prefixes.extend(other.avatar_prefixes);
-    }
+/// Every attachment of one workspace, for deleting the lot with the
+/// workspace. `attachment_key` puts the workspace id first for this.
+pub fn attachment_workspace_prefix(workspace_id: Uuid) -> String {
+    format!("{workspace_id}/")
 }
 
 /// Key for a challenge attachment: `{workspace_id}/{challenge_id}/{attachment_id}`.
@@ -1003,40 +984,69 @@ mod tests {
         assert!(memory.contains(Bucket::Avatars, &keep_other_kind));
     }
 
-    /// A purge takes every version of every entity it names, stale ones
-    /// included, and nothing else.
+    /// A prefix that does not end with `/` or `-` is refused before anything
+    /// is listed, the empty one first among them: it would cover the whole
+    /// bucket. Nothing is deleted, in either bucket.
     #[tokio::test]
-    async fn a_purge_removes_every_version_of_the_named_entities_only() {
+    async fn delete_prefix_refuses_an_unsafe_prefix() {
         let store = ObjectStore::Memory(MemoryStore::new());
-        let team = Uuid::now_v7();
-        let workspace = Uuid::now_v7();
-        let kept = Uuid::now_v7();
+        let id = Uuid::now_v7();
+        let avatar = avatar_key(AvatarKind::User, id, Uuid::now_v7(), AvatarSize::Large);
+        let attachment = attachment_key(id, Uuid::now_v7(), Uuid::now_v7());
+        store
+            .put(Bucket::Avatars, &avatar, vec![1], "image/webp")
+            .await
+            .unwrap();
+        store
+            .put(
+                Bucket::Attachments,
+                &attachment,
+                vec![2],
+                "application/octet-stream",
+            )
+            .await
+            .unwrap();
 
-        for (kind, id) in [
-            (AvatarKind::Team, team),
-            (AvatarKind::Workspace, workspace),
-            (AvatarKind::Workspace, workspace),
-            (AvatarKind::Workspace, kept),
-        ] {
-            store
-                .put(
-                    Bucket::Avatars,
-                    &avatar_key(kind, id, Uuid::now_v7(), AvatarSize::Small),
-                    vec![1],
-                    "image/webp",
-                )
-                .await
-                .unwrap();
+        let unsafe_prefixes = [
+            String::new(),
+            "avatars".to_owned(),
+            format!("avatars/users/{id}"),
+            id.to_string(),
+        ];
+        for prefix in &unsafe_prefixes {
+            for bucket in [Bucket::Avatars, Bucket::Attachments] {
+                let error = store
+                    .delete_prefix(bucket, prefix)
+                    .await
+                    .expect_err("an unsafe prefix must be refused");
+                assert!(
+                    matches!(&error, StorageError::UnsafePrefix { prefix: refused } if refused == prefix),
+                    "expected UnsafePrefix for {prefix:?}, got {error}"
+                );
+            }
         }
-
-        let mut objects = ObjectsToPurge::avatar(AvatarKind::Team, team);
-        objects.add(ObjectsToPurge::avatar(AvatarKind::Workspace, workspace));
-        store.purge(objects).await;
 
         let ObjectStore::Memory(memory) = &store else {
             unreachable!("constructed as Memory above")
         };
-        assert_eq!(memory.len(), 1, "only the unnamed workspace's avatar stays");
+        assert!(memory.contains(Bucket::Avatars, &avatar));
+        assert!(memory.contains(Bucket::Attachments, &attachment));
+    }
+
+    /// Every attachment of a workspace sits under its prefix, and no other
+    /// workspace's does: the prefix ends with the separator, so one id cannot
+    /// reach another that shares its head.
+    #[test]
+    fn an_attachment_sits_under_its_workspace_prefix_only() {
+        let workspace = Uuid::now_v7();
+        let other = Uuid::now_v7();
+        let prefix = attachment_workspace_prefix(workspace);
+
+        let own = attachment_key(workspace, Uuid::now_v7(), Uuid::now_v7());
+        let foreign = attachment_key(other, Uuid::now_v7(), Uuid::now_v7());
+
+        assert!(own.starts_with(&prefix), "{own} is not under {prefix}");
+        assert!(!foreign.starts_with(&prefix), "{prefix} reached {foreign}");
     }
 
     /// The read limit is enforced by the store, not by its caller, so no

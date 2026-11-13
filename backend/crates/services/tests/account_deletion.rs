@@ -14,19 +14,22 @@
 //! backend is configured with, under ids no other test uses.
 
 use chrono::{DateTime, Duration, Utc};
-use domain::entities::{instance_audit_logs, team_members, teams, users, workspaces};
+use domain::entities::{
+    instance_audit_logs, object_purge_queue, team_members, teams, users, workspaces,
+};
 use migration::MigratorTrait;
 use redis::aio::ConnectionManager;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
-    QueryOrder, Set,
+    QueryOrder, Set, sea_query::Expr,
 };
 use services::admin_service::{self, AdminError, DeletionKind, DeletionRequest, PurgeOutcome};
 use services::audit_service::AuditContext;
 use services::avatar_service;
 use services::background::Shutdown;
+use services::object_purge_service::{self, RetryOutcome};
 use services::storage_service::{
-    AvatarKind, AvatarSize, Bucket, ObjectStore, ObjectsToPurge, S3Store, StorageError, avatar_key,
+    AvatarKind, AvatarSize, Bucket, ObjectStore, S3Store, StorageError, avatar_key, avatar_prefix,
 };
 use services::team_service::{self, TransferBy};
 use uuid::Uuid;
@@ -392,8 +395,12 @@ async fn a_team_the_account_only_belongs_to_survives_the_purge() {
         );
 
         store()
-            .purge(ObjectsToPurge::avatar(AvatarKind::Workspace, workspace))
-            .await;
+            .delete_prefix(
+                Bucket::Avatars,
+                &avatar_prefix(AvatarKind::Workspace, workspace),
+            )
+            .await
+            .expect("the surviving avatar must be cleaned up");
         db.close().await.ok();
     })
     .await;
@@ -444,8 +451,9 @@ async fn an_account_that_fails_does_not_stop_the_purge_of_the_next() {
     .await;
 }
 
-/// The object store refuses everything: the deletion stays committed and
-/// the objects stay where they were.
+/// The object store refuses everything: the deletion stays committed, the
+/// objects stay where they were and their purge stays queued, until a retry
+/// against a store that answers takes them.
 #[tokio::test]
 async fn an_object_store_failure_keeps_the_deletion() {
     in_scratch_database(|db| async move {
@@ -472,9 +480,37 @@ async fn an_object_store_failure_keeps_the_deletion() {
             "the refused purge left the avatar in the bucket"
         );
 
-        store()
-            .purge(ObjectsToPurge::avatar(AvatarKind::Workspace, workspace))
-            .await;
+        // The user's avatar, and the workspace's avatar and attachments.
+        let queued = object_purge_queue::Entity::find()
+            .all(&db)
+            .await
+            .expect("the queue must be readable");
+        assert_eq!(queued.len(), 3, "every refused target stays queued");
+        assert!(queued.iter().all(|row| row.attempts == 1));
+
+        object_purge_queue::Entity::update_many()
+            .col_expr(
+                object_purge_queue::Column::NextAttemptAt,
+                Expr::value((Utc::now() - Duration::minutes(1)).fixed_offset()),
+            )
+            .exec(&db)
+            .await
+            .expect("the retries must be made due");
+        let outcome = object_purge_service::retry_due(&db, &store(), &Shutdown::never())
+            .await
+            .expect("the retry pass must run");
+        assert_eq!(
+            outcome,
+            RetryOutcome {
+                purged: 3,
+                failed: 0
+            }
+        );
+        assert!(
+            !stored(kind, id, version).await,
+            "the retry took the avatar"
+        );
+
         db.close().await.ok();
     })
     .await;

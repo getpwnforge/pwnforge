@@ -233,7 +233,7 @@ export interface paths {
          *     `Content-Type` is ignored: the magic bytes decide.
          */
         post: operations["upload_avatar"];
-        /** Clears an avatar and purges every version of it. */
+        /** Clears an avatar and purges the version it had. */
         delete: operations["delete_avatar"];
         options?: never;
         head?: never;
@@ -2451,7 +2451,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Cleared, and every stored version purged */
+            /** @description Cleared, and the stored version purged */
             204: {
                 headers: {
                     [name: string]: unknown;

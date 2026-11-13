@@ -5,9 +5,10 @@ use crate::{
     background::Shutdown,
     config::Config,
     email_service::{self, EmailError},
+    object_purge_service::{self, ObjectsToPurge},
     password_service::{self, PasswordError},
     session_service::{self, SessionError, revoke_all},
-    storage_service::{AvatarKind, ObjectStore, ObjectsToPurge},
+    storage_service::{AvatarKind, ObjectStore},
     suspension_cache,
     team_service::{self, Succession, TeamError},
     workspace_service::{self, WorkspaceError},
@@ -1029,9 +1030,10 @@ struct DeletionRecord<'a> {
     details: serde_json::Value,
 }
 
-/// Deletes one account and what is only its own, in one transaction, then
-/// purges their objects once it is committed. The only path that deletes a
-/// user row: the purges and the immediate deletions all come here.
+/// Deletes one account and what is only its own, queuing their objects, in
+/// one transaction, then purges those objects once it is committed. The
+/// only path that deletes a user row: the purges and the immediate
+/// deletions all come here.
 async fn delete_account(
     db: &DatabaseConnection,
     store: &ObjectStore,
@@ -1067,16 +1069,19 @@ async fn delete_account(
     )
     .await?;
 
-    let objects = delete_account_rows(&txn, user_id, record.ctx).await?;
+    let queued = delete_account_rows(&txn, user_id, record.ctx)
+        .await?
+        .enqueue(&txn)
+        .await?;
     txn.commit().await?;
 
-    store.purge(objects).await;
+    object_purge_service::purge(db, store, queued).await;
     Ok(())
 }
 
 /// The database half of `delete_account`: the account's solo workspaces, the
-/// teams it is still Captain of, then the account. Returns every object to
-/// purge once the caller has committed.
+/// teams it is still Captain of, then the account. Returns every object the
+/// caller queues before it commits.
 ///
 /// A team it is still Captain of goes with it when it was the only member,
 /// and otherwise gets a successor (`team_service::succeed_captain`), each

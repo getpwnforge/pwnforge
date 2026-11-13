@@ -368,6 +368,13 @@ fn avatar_response(err: &AvatarError) -> Response {
                 tracing::error!(error = ?err, "stored avatar is past the read limit");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
             }
+            // A prefix our own code built wrong, refused before any request
+            // went out. No avatar route deletes by prefix itself (the purge
+            // does, and never fails the request), so this is a bug if seen.
+            StorageError::UnsafePrefix { .. } => {
+                tracing::error!(error = ?err, "refused to delete under an unsafe prefix");
+                (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
+            }
         },
 
         AvatarError::Db(_) => {

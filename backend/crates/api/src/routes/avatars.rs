@@ -163,7 +163,7 @@ async fn upload_avatar(
     Ok((StatusCode::OK, Json(json!({ "avatar_version": version }))).into_response())
 }
 
-/// Clears an avatar and purges every version of it.
+/// Clears an avatar and purges the version it had.
 #[utoipa::path(
     delete,
     path = "/api/v1/avatars/{kind}/{id}",
@@ -174,7 +174,7 @@ async fn upload_avatar(
         ("id" = Uuid, Path, description = "Id of the entity the avatar belongs to"),
     ),
     responses(
-        (status = 204, description = "Cleared, and every stored version purged"),
+        (status = 204, description = "Cleared, and the stored version purged"),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 403, description = "Member, but the role is insufficient", body = SimpleErrorResponse),
         (status = 404, description = "The caller may not know this entity exists", body = SimpleErrorResponse),
