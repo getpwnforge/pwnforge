@@ -7,6 +7,7 @@ use sea_orm::{
 use services::admin_service::{self, PurgeOutcome};
 use services::background::Shutdown;
 use services::jwt_service;
+use services::object_purge_service::{self, RetryOutcome};
 use services::storage_service::ObjectStore;
 use services::workspace_invitation_service;
 use std::sync::Arc;
@@ -101,6 +102,20 @@ async fn run_once(db: &DatabaseConnection, storage: &ObjectStore, shutdown: &Shu
             tracing::info!(purged, failed, "accounts never verified purged")
         }
         Err(err) => tracing::error!(error = ?err, "unverified account purge failed"),
+    }
+
+    // Last, so a target this pass queued and could not purge is not tried
+    // again at once: its next attempt is an hour away at the earliest. Each
+    // target that fails is already logged with its row by the retry.
+    match object_purge_service::retry_due(db, storage, shutdown).await {
+        Ok(RetryOutcome {
+            purged: 0,
+            failed: 0,
+        }) => {}
+        Ok(RetryOutcome { purged, failed }) => {
+            tracing::info!(purged, failed, "queued object purges retried")
+        }
+        Err(err) => tracing::error!(error = ?err, "queued object purge retry failed"),
     }
 }
 
@@ -241,11 +256,12 @@ mod tests {
     };
     use domain::dto::team::TeamRole;
     use domain::dto::workspace::InvitationStatus;
-    use domain::entities::{users, workspace_invitations};
+    use domain::entities::{object_purge_queue, users, workspace_invitations};
     use domain::types::TokenKind;
     use sea_orm::{
         ActiveModelTrait, ActiveValue::Set, ConnectionTrait, PaginatorTrait, TransactionTrait,
     };
+    use services::object_purge_service::ObjectsToPurge;
 
     /// Three batches' worth.
     const ROWS: u64 = 3 * BATCH_SIZE;
@@ -355,8 +371,9 @@ mod tests {
     /// One row of each kind a pass deletes or closes: an expired refresh
     /// token, an auth token past its retention, an expired team invitation,
     /// a workspace invitation still pending past its deadline, one declined
-    /// past its history's retention, an account past its scheduled deletion
-    /// and an account never verified past its grace.
+    /// past its history's retention, an account past its scheduled deletion,
+    /// an account never verified past its grace, and a queued object purge
+    /// that is due.
     async fn one_of_each(db: &DatabaseConnection) -> Accounts {
         let long_ago = Utc::now() - chrono::Duration::days(30);
         let user = create_user(db).await;
@@ -433,14 +450,23 @@ mod tests {
         .update(db)
         .await
         .expect("the account is aged");
+        // A deleted workspace's objects, under an id nothing else uses,
+        // queued and never purged, as after a crash between the commit and
+        // the purge: the pass is what takes them.
+        let txn = db.begin().await.expect("a transaction");
+        let _queued = ObjectsToPurge::workspace(Uuid::now_v7())
+            .enqueue(&txn)
+            .await
+            .expect("the purge queues");
+        txn.commit().await.expect("the purge stays queued");
 
         Accounts([scheduled, unverified])
     }
 
     /// How many of `one_of_each`'s rows are left: refresh tokens, auth
     /// tokens, team invitations, workspace invitations still pending,
-    /// workspace invitations, accounts.
-    async fn left(db: &DatabaseConnection, accounts: &Accounts) -> [u64; 6] {
+    /// workspace invitations, accounts, queued object purges.
+    async fn left(db: &DatabaseConnection, accounts: &Accounts) -> [u64; 7] {
         let refresh = refresh_tokens::Entity::find().count(db).await;
         let auth = auth_tokens::Entity::find().count(db).await;
         let team = team_invitations::Entity::find().count(db).await;
@@ -453,7 +479,9 @@ mod tests {
             .filter(users::Column::Id.is_in(accounts.0))
             .count(db)
             .await;
-        [refresh, auth, team, pending, workspace, accounts].map(|n| n.expect("the count succeeds"))
+        let queued = object_purge_queue::Entity::find().count(db).await;
+        [refresh, auth, team, pending, workspace, accounts, queued]
+            .map(|n| n.expect("the count succeeds"))
     }
 
     /// Every step of a pass checks the shutdown before its first batch: a
@@ -470,7 +498,7 @@ mod tests {
             run_once(&db, &storage, &shutdown).await;
             assert_eq!(
                 left(&db, &accounts).await,
-                [1, 1, 1, 1, 2, 2],
+                [1, 1, 1, 1, 2, 2, 2],
                 "nothing is deleted or closed"
             );
 
@@ -478,7 +506,7 @@ mod tests {
             // The expired invitation stays, as history.
             assert_eq!(
                 left(&db, &accounts).await,
-                [0, 0, 0, 0, 1, 0],
+                [0, 0, 0, 0, 1, 0, 0],
                 "a pass deletes or closes every row"
             );
         })
