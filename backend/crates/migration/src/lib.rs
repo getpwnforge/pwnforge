@@ -23,6 +23,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261014_122000_targeted_workspace_invitations::Migration),
             Box::new(m20261102_090000_team_settings::Migration),
             Box::new(m20261110_215222_workspace_event_url::Migration),
+            Box::new(m20261114_090000_object_purge_queue::Migration),
         ]
     }
 }
@@ -42,3 +43,4 @@ mod m20261014_121000_members_invited_by;
 mod m20261014_122000_targeted_workspace_invitations;
 mod m20261102_090000_team_settings;
 mod m20261110_215222_workspace_event_url;
+mod m20261114_090000_object_purge_queue;
