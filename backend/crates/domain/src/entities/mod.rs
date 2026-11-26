@@ -2,10 +2,17 @@
 
 pub mod prelude;
 
+pub mod activity_log;
 pub mod allowed_emails_domains;
 pub mod auth_tokens;
 pub mod blocked_emails_domains;
 pub mod categories;
+pub mod challenge_assignments;
+pub mod challenge_attachments;
+pub mod challenge_note_tags;
+pub mod challenge_notes;
+pub mod challenge_tags;
+pub mod challenges;
 pub mod instance_alerts;
 pub mod instance_audit_logs;
 pub mod instance_settings;

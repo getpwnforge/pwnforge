@@ -14,13 +14,20 @@ pub struct Model {
     )]
     pub slug: String,
     #[sea_orm(column_type = "Text")]
-    pub label: String,
-    #[sea_orm(column_type = "Text")]
     pub color: String,
     pub display_order: i32,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-pub enum Relation {}
+pub enum Relation {
+    #[sea_orm(has_many = "super::challenges::Entity")]
+    Challenges,
+}
+
+impl Related<super::challenges::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::Challenges.def()
+    }
+}
 
 impl ActiveModelBehavior for ActiveModel {}

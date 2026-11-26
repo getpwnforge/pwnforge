@@ -39,10 +39,16 @@ pub struct Model {
     pub avatar_version: Option<Uuid>,
     #[sea_orm(column_type = "Text", nullable)]
     pub event_url: Option<String>,
+    #[sea_orm(column_type = "VarBinary(StringLen::None)")]
+    pub key_salt: Vec<u8>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {
+    #[sea_orm(has_many = "super::activity_log::Entity")]
+    ActivityLog,
+    #[sea_orm(has_many = "super::challenges::Entity")]
+    Challenges,
     #[sea_orm(has_many = "super::tags::Entity")]
     Tags,
     #[sea_orm(
@@ -67,6 +73,18 @@ pub enum Relation {
     WorkspaceInvitations,
     #[sea_orm(has_many = "super::workspace_members::Entity")]
     WorkspaceMembers,
+}
+
+impl Related<super::activity_log::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::ActivityLog.def()
+    }
+}
+
+impl Related<super::challenges::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::Challenges.def()
+    }
 }
 
 impl Related<super::tags::Entity> for Entity {

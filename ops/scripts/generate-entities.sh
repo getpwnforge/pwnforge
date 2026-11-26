@@ -63,6 +63,10 @@ sea-orm-cli generate entity \
     --database-url "${DATABASE_URL}" \
     --with-serde none
 
+# Generated columns are left out on purpose by sea-orm-cli 2.0 (SeaQL/sea-orm
+# #3094), so challenges.time_to_solve_secs has no field: compute it from
+# solved_at and created_at, or select it explicitly.
+
 # Older invocations used --lib, which writes lib.rs instead of mod.rs. Handle
 # both so the module tree stays valid either way.
 if [[ -f "${ENTITIES_DIR}/lib.rs" ]]; then
@@ -170,6 +174,12 @@ fi
 # On team_members and workspace_members the member path (user_id) becomes the
 # Related impl, which find_also_related(users::Entity) relies on; the other
 # paths are reached with explicit joins, e.g. Relation::InvitedBy.def().
+#
+# challenges gets no Related<users> of its own: the generator already emits
+# one through the challenge_assignments junction, so find_related(users) on a
+# challenge returns its assignees, not its creator or its solver. Those two
+# are reached with explicit joins, Relation::CreatedBy.def() and
+# Relation::SolvedBy.def().
 
 echo "==> Patch 6: naming users relations after their column"
 
@@ -198,6 +208,10 @@ INVITATIONS_FILE="${ENTITIES_DIR}/workspace_invitations.rs"
 rename_users_relation "${INVITATIONS_FILE}" InvitedUserId InvitedUser
 rename_users_relation "${INVITATIONS_FILE}" InvitedBy InvitedBy
 rename_users_relation "${INVITATIONS_FILE}" AcceptedBy AcceptedBy
+
+CHALLENGES_FILE="${ENTITIES_DIR}/challenges.rs"
+rename_users_relation "${CHALLENGES_FILE}" CreatedBy CreatedBy
+rename_users_relation "${CHALLENGES_FILE}" SolvedBy SolvedBy
 
 # ---------------------------------------------------------------------------
 # Patch 7: Related between teams/workspaces and users follows the direct key

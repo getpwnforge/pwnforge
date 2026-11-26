@@ -46,12 +46,20 @@ pub struct Model {
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {
+    #[sea_orm(has_many = "super::activity_log::Entity")]
+    ActivityLog,
     #[sea_orm(has_many = "super::allowed_emails_domains::Entity")]
     AllowedEmailsDomains,
     #[sea_orm(has_many = "super::auth_tokens::Entity")]
     AuthTokens,
     #[sea_orm(has_many = "super::blocked_emails_domains::Entity")]
     BlockedEmailsDomains,
+    #[sea_orm(has_many = "super::challenge_assignments::Entity")]
+    ChallengeAssignments,
+    #[sea_orm(has_many = "super::challenge_attachments::Entity")]
+    ChallengeAttachments,
+    #[sea_orm(has_many = "super::challenge_notes::Entity")]
+    ChallengeNotes,
     #[sea_orm(has_many = "super::instance_alerts::Entity")]
     InstanceAlerts,
     #[sea_orm(has_many = "super::legal_acceptances::Entity")]
@@ -86,6 +94,12 @@ pub enum Relation {
     Workspaces,
 }
 
+impl Related<super::activity_log::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::ActivityLog.def()
+    }
+}
+
 impl Related<super::allowed_emails_domains::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::AllowedEmailsDomains.def()
@@ -101,6 +115,24 @@ impl Related<super::auth_tokens::Entity> for Entity {
 impl Related<super::blocked_emails_domains::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::BlockedEmailsDomains.def()
+    }
+}
+
+impl Related<super::challenge_assignments::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::ChallengeAssignments.def()
+    }
+}
+
+impl Related<super::challenge_attachments::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::ChallengeAttachments.def()
+    }
+}
+
+impl Related<super::challenge_notes::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::ChallengeNotes.def()
     }
 }
 
@@ -137,6 +169,15 @@ impl Related<super::user_emails::Entity> for Entity {
 impl Related<super::workspace_favorites::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::WorkspaceFavorites.def()
+    }
+}
+
+impl Related<super::challenges::Entity> for Entity {
+    fn to() -> RelationDef {
+        super::challenge_assignments::Relation::Challenges.def()
+    }
+    fn via() -> Option<RelationDef> {
+        Some(super::challenge_assignments::Relation::Users.def().rev())
     }
 }
 

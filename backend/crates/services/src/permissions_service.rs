@@ -161,6 +161,7 @@ mod tests {
             created_at: now,
             updated_at: now,
             event_url: None,
+            key_salt: vec![0; 32],
         }
     }
 
