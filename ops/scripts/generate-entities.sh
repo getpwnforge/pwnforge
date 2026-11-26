@@ -53,7 +53,10 @@ command -v sea-orm-cli >/dev/null 2>&1 || {
 # Generation
 # ---------------------------------------------------------------------------
 
-echo "==> Generating entities from ${DATABASE_URL%%\?*}"
+# Host, port and database only: everything up to the last '@' is the scheme
+# and the credentials, which have no business in a terminal or a CI log.
+DATABASE_TARGET="${DATABASE_URL##*@}"
+echo "==> Generating entities from ${DATABASE_TARGET%%\?*}"
 
 sea-orm-cli generate entity \
     -o "${ENTITIES_DIR}" \
