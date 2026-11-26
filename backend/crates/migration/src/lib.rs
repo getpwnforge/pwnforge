@@ -25,6 +25,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261110_215222_workspace_event_url::Migration),
             Box::new(m20261114_090000_object_purge_queue::Migration),
             Box::new(m20261124_090000_taxonomy_checks::Migration),
+            Box::new(m20261124_091000_challenges::Migration),
         ]
     }
 }
@@ -46,3 +47,4 @@ mod m20261102_090000_team_settings;
 mod m20261110_215222_workspace_event_url;
 mod m20261114_090000_object_purge_queue;
 mod m20261124_090000_taxonomy_checks;
+mod m20261124_091000_challenges;
