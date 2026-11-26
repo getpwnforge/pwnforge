@@ -31,5 +31,11 @@ pub async fn run(db: &DatabaseConnection) -> Result<()> {
 
     tracing::info!("processed {count_usernames} reserved usernames");
 
+    let count_categories = seeders::categories::seed_categories(db)
+        .await
+        .context("failed to seed the system categories")?;
+
+    tracing::info!("upserted {count_categories} system categories");
+
     Ok(())
 }

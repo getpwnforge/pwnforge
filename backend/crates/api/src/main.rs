@@ -116,3 +116,85 @@ async fn main() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::test_support::in_scratch_database;
+    use domain::entities::categories;
+    use sea_orm::sea_query::Expr;
+    use sea_orm::{
+        ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
+    };
+
+    /// What the boot seed must leave in `categories`, in display order.
+    const EXPECTED: [(&str, &str, i32); 6] = [
+        ("web", "blue", 10),
+        ("pwn", "rose", 20),
+        ("crypto", "violet", 30),
+        ("rev", "teal", 40),
+        ("forensic", "amber", 50),
+        ("misc", "ember", 60),
+    ];
+
+    async fn stored(db: &DatabaseConnection) -> Vec<(String, String, i32)> {
+        categories::Entity::find()
+            .select_only()
+            .columns([
+                categories::Column::Slug,
+                categories::Column::Color,
+                categories::Column::DisplayOrder,
+            ])
+            .order_by_asc(categories::Column::DisplayOrder)
+            .into_tuple()
+            .all(db)
+            .await
+            .expect("the categories must be readable")
+    }
+
+    fn expected() -> Vec<(String, String, i32)> {
+        EXPECTED
+            .map(|(slug, color, order)| (slug.to_owned(), color.to_owned(), order))
+            .to_vec()
+    }
+
+    /// The seed run at every boot writes the six system categories, runs a
+    /// second time without error or duplicate, and puts back a colour and an
+    /// order changed since: an upsert, not an insert that skips what exists.
+    #[tokio::test]
+    async fn the_boot_seed_upserts_the_system_categories() {
+        in_scratch_database(|db| async move {
+            seed::run(&db).await.expect("the first seed must succeed");
+            assert_eq!(stored(&db).await, expected());
+
+            seed::run(&db)
+                .await
+                .expect("a second seed must succeed too");
+            assert_eq!(
+                stored(&db).await,
+                expected(),
+                "the second run changes nothing"
+            );
+
+            categories::Entity::update_many()
+                .col_expr(categories::Column::Color, Expr::value("rose"))
+                .col_expr(categories::Column::DisplayOrder, Expr::value(99))
+                .filter(categories::Column::Slug.eq("web"))
+                .exec(&db)
+                .await
+                .expect("a category can be changed by hand");
+            assert_ne!(stored(&db).await, expected());
+
+            seed::run(&db)
+                .await
+                .expect("the seed must succeed over the change");
+            assert_eq!(
+                stored(&db).await,
+                expected(),
+                "the seed puts the colour and the order back"
+            );
+
+            db.close().await.ok();
+        })
+        .await;
+    }
+}
