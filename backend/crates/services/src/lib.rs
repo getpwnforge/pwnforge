@@ -1,3 +1,4 @@
+pub mod activity_service;
 pub mod admin_service;
 pub mod alert_service;
 pub mod audit_service;
