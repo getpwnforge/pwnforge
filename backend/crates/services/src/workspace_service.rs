@@ -12,8 +12,8 @@ use domain::entities::{
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::LockType;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
-    QuerySelect, Set, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
+    EntityTrait, QueryFilter, QuerySelect, Set, TransactionTrait,
 };
 use std::str::FromStr;
 use uuid::Uuid;
@@ -234,6 +234,31 @@ pub async fn get_workspace_for_member(
     admit(db, workspace, user_id).await
 }
 
+/// `get_workspace_for_member_by_id` for a write, in the caller's transaction:
+/// the row is read `FOR SHARE`, then admitted by the same rule.
+///
+/// `FOR SHARE` conflicts with the `FOR NO KEY UPDATE` an archive takes and
+/// with the row lock of `update_workspace`, so neither can land between the
+/// checks a write makes on the row (archived, `ends_at`, `lock_after_end`)
+/// and its commit. It does not conflict with itself, so writes holding it do
+/// not wait on each other. `FOR KEY SHARE` would not do: it lets a
+/// `NO KEY UPDATE` through.
+///
+/// A transaction, not any connection: on a pooled connection the lock would
+/// end with the statement, and the write would believe itself covered.
+pub async fn lock_for_member(
+    conn: &DatabaseTransaction,
+    workspace_id: Uuid,
+    user_id: Uuid,
+) -> Result<(workspaces::Model, Membership), WorkspaceError> {
+    let workspace = workspaces::Entity::find_by_id(workspace_id)
+        .lock_shared()
+        .one(conn)
+        .await?
+        .ok_or(WorkspaceError::WorkspaceNotFound)?;
+    admit(conn, workspace, user_id).await
+}
+
 /// Same as `get_workspace_for_member`, for routes that name the workspace by
 /// id (the avatar routes).
 pub async fn get_workspace_for_member_by_id(
@@ -251,8 +276,11 @@ pub async fn get_workspace_for_member_by_id(
 /// The single access decision for a loaded workspace. `None` and `Excluded`
 /// fold into `WorkspaceNotFound`: an excluded team member must not be able to
 /// tell the workspace apart from one that does not exist.
-async fn admit(
-    db: &DatabaseConnection,
+///
+/// Generic over the connection so that a write can make the decision inside
+/// its own transaction (see `lock_for_member`).
+async fn admit<C: ConnectionTrait>(
+    db: &C,
     workspace: workspaces::Model,
     user_id: Uuid,
 ) -> Result<(workspaces::Model, Membership), WorkspaceError> {
