@@ -1,5 +1,6 @@
 pub mod alerts;
 pub mod auth;
+pub mod challenge;
 pub mod contact;
 pub mod error_responses;
 pub mod health;
