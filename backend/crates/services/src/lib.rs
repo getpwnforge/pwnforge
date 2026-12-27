@@ -26,6 +26,7 @@ pub mod suspension_cache;
 pub mod team_service;
 pub mod token_service;
 pub mod turnstile_service;
+mod url;
 pub mod workspace_invitation_service;
 pub mod workspace_service;
 

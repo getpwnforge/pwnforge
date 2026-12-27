@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::object_purge_service::{self, ObjectsToPurge};
 use crate::storage_service::ObjectStore;
-use crate::{permissions_service, slug_service, team_service, workspace_invitation_service};
+use crate::{permissions_service, slug_service, team_service, url, workspace_invitation_service};
 
 #[derive(Debug, thiserror::Error)]
 pub enum WorkspaceError {
@@ -112,22 +112,9 @@ const EVENT_URL_MAX_CHARS: usize = 2048;
 /// The URL as it will be stored: parsed and normalised (lowercase scheme and
 /// host, punycode), absolute, http or https, with a host and no credentials.
 /// A blank string clears it. Never a `javascript:` or `data:` link, since the
-/// frontend renders it as one.
+/// frontend renders it as one. See `url::normalize_http_url`.
 fn normalize_event_url(raw: &str) -> Result<Option<String>, WorkspaceError> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return Ok(None);
-    }
-    let url = reqwest::Url::parse(raw).map_err(|_| WorkspaceError::InvalidEventUrl)?;
-    let valid = matches!(url.scheme(), "http" | "https")
-        && url.host_str().is_some_and(|host| !host.is_empty())
-        && url.username().is_empty()
-        && url.password().is_none();
-    let stored = String::from(url);
-    if !valid || stored.chars().count() > EVENT_URL_MAX_CHARS {
-        return Err(WorkspaceError::InvalidEventUrl);
-    }
-    Ok(Some(stored))
+    url::normalize_http_url(raw, EVENT_URL_MAX_CHARS).map_err(|_| WorkspaceError::InvalidEventUrl)
 }
 
 /// Creates a workspace, either solo (owned directly by `actor_id`) or under
