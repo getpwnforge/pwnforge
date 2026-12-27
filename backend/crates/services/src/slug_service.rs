@@ -109,6 +109,10 @@ const SUFFIX_LEN_FALLBACK: usize = 6;
 /// and an `exists` closure stuck on `true` must terminate rather than spin.
 const ATTEMPTS_PER_LENGTH: usize = 5;
 
+/// What a length bound has to leave free after the base: the hyphen and the
+/// longest suffix.
+const SUFFIX_ROOM: usize = 1 + SUFFIX_LEN_FALLBACK;
+
 /// Generates a unique slug of the form `<base>-<suffix>`, e.g. `hexagon-x7k9`.
 ///
 /// The base is **never** returned on its own, even when it is free. Returning
@@ -139,7 +143,34 @@ where
     F: Fn(String) -> Fut,
     Fut: Future<Output = Result<bool, DbErr>>,
 {
-    let base = validate_slug_source(input)?;
+    generate_unique_slug_within(input, usize::MAX, exists).await
+}
+
+/// `generate_unique_slug` for a column whose slugs are bounded: whatever
+/// suffix is drawn, the slug is at most `max_chars` characters.
+///
+/// The base is cut, never the suffix, which is what keeps every answer the
+/// same shape (see `generate_unique_slug`). It needs bounding at all because
+/// `deunicode` can lengthen a name: an ideogram transliterates to a syllable.
+/// The reserved check runs on the whole base, before the cut.
+///
+/// `max_chars` must leave room for a base of at least one character, so more
+/// than `SUFFIX_ROOM`; anything less is a caller's mistake, refused as
+/// `Empty`.
+pub async fn generate_unique_slug_within<F, Fut>(
+    input: &str,
+    max_chars: usize,
+    exists: F,
+) -> Result<String, SlugError>
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = Result<bool, DbErr>>,
+{
+    let whole = validate_slug_source(input)?;
+    let base = bounded_base(&whole, max_chars);
+    if base.is_empty() {
+        return Err(SlugError::Empty);
+    }
 
     for len in [SUFFIX_LEN, SUFFIX_LEN_FALLBACK] {
         for _ in 0..ATTEMPTS_PER_LENGTH {
@@ -152,6 +183,25 @@ where
     }
 
     Err(SlugError::Exhausted)
+}
+
+/// `base` cut so that it still fits `max_chars` once the longest suffix is
+/// appended. Cut on its last hyphen when that keeps at least half of the
+/// room, so that a word is not split in two, and on the boundary otherwise.
+/// Never ends with a hyphen. A slug is ASCII, so a byte offset is a
+/// character offset.
+fn bounded_base(base: &str, max_chars: usize) -> &str {
+    let room = max_chars.saturating_sub(SUFFIX_ROOM);
+    if base.len() <= room {
+        return base;
+    }
+
+    let cut = &base[..room];
+    let cut = match cut.rfind('-') {
+        Some(at) if at >= room / 2 => &cut[..at],
+        _ => cut,
+    };
+    cut.trim_end_matches('-')
 }
 
 /// A fresh random suffix of `len` characters, independent of every previous
@@ -413,6 +463,76 @@ mod tests {
             31,
             "36 lowercase alphanumerics, minus 0, o, 1, l and i"
         );
+    }
+
+    /// `^[a-z0-9]+(-[a-z0-9]+)*$`, the format `ck_challenges_slug` checks,
+    /// spelled out for the reason given on `matches_slug_format`.
+    fn is_check_format(slug: &str) -> bool {
+        !slug.is_empty()
+            && slug.split('-').all(|part| {
+                !part.is_empty()
+                    && part
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            })
+    }
+
+    /// Long names, a long word and a name `deunicode` lengthens: every slug
+    /// fits the bound with either suffix length, keeps its suffix and the
+    /// format the challenge check expects.
+    #[tokio::test]
+    async fn a_bounded_slug_fits_with_either_suffix() {
+        let long_words = "Return Oriented Programming ".repeat(10);
+        let one_word = "a".repeat(200);
+        let ideograms = "\u{5317}\u{4eac}".repeat(60);
+        for name in [long_words.as_str(), one_word.as_str(), ideograms.as_str()] {
+            for taken in [0, ATTEMPTS_PER_LENGTH] {
+                let (_, exists) = recording_exists(taken);
+                let slug = generate_unique_slug_within(name, 80, exists)
+                    .await
+                    .expect("a long name must still produce a slug");
+                assert!(slug.len() <= 80, "{slug:?} is {} characters", slug.len());
+                assert!(is_check_format(&slug), "{slug:?} breaks the check format");
+                let suffix_len = slug.rsplit('-').next().map_or(0, str::len);
+                let expected = if taken == 0 {
+                    SUFFIX_LEN
+                } else {
+                    SUFFIX_LEN_FALLBACK
+                };
+                assert_eq!(suffix_len, expected, "{slug:?} keeps its suffix");
+            }
+        }
+    }
+
+    /// The cut falls on a hyphen when one sits in the second half of the
+    /// room, on the boundary otherwise, and never leaves a hyphen at the end.
+    #[test]
+    fn the_cut_prefers_a_word_boundary() {
+        // Room for 13 characters with a bound of 20.
+        assert_eq!(bounded_base("alpha-bravo-charlie", 20), "alpha-bravo");
+        assert_eq!(bounded_base("alphabravocharlie", 20), "alphabravocha");
+        assert_eq!(bounded_base("a-bravocharliedelta", 20), "a-bravocharli");
+        assert_eq!(bounded_base("alphabravoch-x", 20), "alphabravoch");
+        assert_eq!(
+            bounded_base("short", 20),
+            "short",
+            "a base that fits is left whole"
+        );
+    }
+
+    /// No bound, or a bound too small to hold a base: the first is what
+    /// `generate_unique_slug` passes, the second a caller's mistake.
+    #[tokio::test]
+    async fn the_bound_is_either_absent_or_large_enough() {
+        let name = "word ".repeat(100);
+        let unbounded = generate_unique_slug(&name, |_| async { Ok(false) })
+            .await
+            .expect("an unbounded slug is generated");
+        assert!(unbounded.len() > 400, "no bound leaves the base whole");
+
+        let refused =
+            generate_unique_slug_within("Team Alpha", SUFFIX_ROOM, |_| async { Ok(false) }).await;
+        assert_eq!(refused, Err(SlugError::Empty));
     }
 
     /// The whole slug, not just the suffix, against the format callers and
