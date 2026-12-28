@@ -1000,7 +1000,7 @@
           "Contact"
         ],
         "summary": "Submits the public contact form.",
-        "description": "Generates a ticket reference used as the subject of both the notification\nand the confirmation mail, so replies stay in a single thread.",
+        "description": "Generates a ticket reference used as the subject of both the notification\nand the confirmation mail, so replies stay in a single thread. An address\ngets at most two confirmations a day; past that the message still reaches\nthe operator, and the answer is the same.",
         "operationId": "submit",
         "requestBody": {
           "content": {

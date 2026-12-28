@@ -117,6 +117,13 @@ const INVITE_WINDOW_SECS: i64 = 60 * 60;
 const UNSOLICITED_MAIL_ADDRESS_LIMIT: isize = 3;
 const UNSOLICITED_MAIL_ADDRESS_WINDOW_SECS: i64 = 24 * 60 * 60;
 
+// --- Contact confirmation to one address ---
+// Unsolicited too, since nothing says the visitor typed their own address, but
+// counted apart: a few messages in someone's name must not cost them their
+// invitations, nor the reverse. An inbox can get these on top of the above.
+const CONTACT_CONFIRMATION_ADDRESS_LIMIT: isize = 2;
+const CONTACT_CONFIRMATION_ADDRESS_WINDOW_SECS: i64 = 24 * 60 * 60;
+
 pub enum RateLimitDecision {
     Allowed,
     Limited { retry_after_secs: u64 },
@@ -474,6 +481,23 @@ pub async fn check_unsolicited_mail_to_address(
     .await
 }
 
+/// Whether one more confirmation of a contact message may go to `email`
+/// today. Its own count, by mailbox as in `check_unsolicited_mail_to_address`,
+/// and never a refusal either: past it only the confirmation is not sent. A
+/// Redis failure means no mail.
+pub async fn check_contact_confirmation_to_address(
+    redis: &mut ConnectionManager,
+    email: &str,
+) -> Result<RateLimitDecision, redis::RedisError> {
+    check_window(
+        redis,
+        &contact_confirmation_address_key(email),
+        CONTACT_CONFIRMATION_ADDRESS_LIMIT,
+        CONTACT_CONFIRMATION_ADDRESS_WINDOW_SECS,
+    )
+    .await
+}
+
 async fn check_invitation_windows(
     redis: &mut ConnectionManager,
     author_key: &str,
@@ -624,6 +648,14 @@ fn invite_scope_key(scope: &str, path: &str, scope_id: Uuid) -> String {
 fn unsolicited_mail_address_key(email: &str) -> String {
     format!(
         "ratelimit:mail:address:{}",
+        hash_opaque_token(&mailbox(email))
+    )
+}
+
+/// By mailbox and hashed, as above, under a name of its own.
+fn contact_confirmation_address_key(email: &str) -> String {
+    format!(
+        "ratelimit:contact:confirmation:address:{}",
         hash_opaque_token(&mailbox(email))
     )
 }

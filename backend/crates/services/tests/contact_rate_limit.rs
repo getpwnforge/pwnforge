@@ -15,6 +15,7 @@ use domain::types::ContactCategory;
 use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
 use sea_orm::Database;
+use services::background::BackgroundTasks;
 use services::config::Config;
 use services::contact_service::{self, ContactError};
 use services::rate_limit_service;
@@ -83,7 +84,15 @@ async fn a_limiter_that_cannot_answer_refuses_the_message() {
         locale: "en".to_owned(),
     };
 
-    let outcome = contact_service::submit_contact(&db, &mut redis, &config(), ip, request).await;
+    let outcome = contact_service::submit_contact(
+        &db,
+        &mut redis,
+        &config(),
+        &BackgroundTasks::new(),
+        ip,
+        request,
+    )
+    .await;
 
     let _: () = redis.del(&key).await.expect("DEL must answer");
 

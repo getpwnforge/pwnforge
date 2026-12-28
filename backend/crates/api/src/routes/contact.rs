@@ -25,7 +25,9 @@ pub fn router() -> Router<AppState> {
 /// Submits the public contact form.
 ///
 /// Generates a ticket reference used as the subject of both the notification
-/// and the confirmation mail, so replies stay in a single thread.
+/// and the confirmation mail, so replies stay in a single thread. An address
+/// gets at most two confirmations a day; past that the message still reaches
+/// the operator, and the answer is the same.
 #[utoipa::path(
     post,
     path = "/api/v1/contact",
@@ -57,6 +59,7 @@ async fn submit(
         &state.db,
         &mut state.redis.clone(),
         &state.config,
+        &state.background,
         rate_limit_ip,
         payload,
     )
@@ -72,10 +75,17 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use serde_json::{Value, json};
     use services::config::Config;
+    use services::invitation_service::MailOutcome;
+    use services::token_service::hash_opaque_token;
+    use services::{rate_limit_service, team_service};
     use std::net::SocketAddr;
+    use std::time::Duration;
     use tower::ServiceExt;
+    use uuid::Uuid;
 
-    use crate::test_support::{MailSink, app_with_config, db, fresh_ip};
+    use crate::test_support::{
+        MailSink, SentMail, app_with_config, create_team, create_user, db, env_or, fresh_ip,
+    };
 
     async fn contact(config: Config, email: &str) -> (StatusCode, Value) {
         let app = app_with_config(&db().await, config).await;
@@ -163,5 +173,146 @@ mod tests {
 
         assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
         assert_eq!(body, json!({ "error": "email_send_failed" }));
+    }
+
+    async fn redis() -> redis::aio::ConnectionManager {
+        let client = redis::Client::open(env_or("REDIS_URL", "redis://127.0.0.1:6379"))
+            .expect("REDIS_URL must be valid");
+        redis::aio::ConnectionManager::new(client)
+            .await
+            .expect("a Redis instance must be reachable")
+    }
+
+    /// Someone who never wrote to anyone, and whom no other test names.
+    fn third_party() -> String {
+        format!("v{}", Uuid::now_v7().simple())
+    }
+
+    /// The mails to the operator, and the others: the confirmations.
+    fn split(mails: Vec<SentMail>) -> (Vec<SentMail>, Vec<SentMail>) {
+        mails
+            .into_iter()
+            .partition(|mail| mail.to == ["noreply@ctf.example.test"])
+    }
+
+    /// Four messages in someone's name, from four clients: two confirmations,
+    /// however the address is written, and nothing else changes. The operator
+    /// gets all four, the answers are the same, and the invitations to that
+    /// address are not what pays for them.
+    #[tokio::test]
+    async fn a_mailbox_gets_two_confirmations_a_day_and_keeps_its_invitations() {
+        let sink = MailSink::start().await;
+        let name = third_party();
+
+        for address in [
+            format!("{name}@example.test"),
+            format!("{name}+one@example.test"),
+            format!("{name}+two@example.test"),
+            format!("{name}@Example.Test"),
+        ] {
+            let (status, body) = contact(sink.config(), &address).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{address}: {body}");
+            assert_eq!(body, Value::Null);
+        }
+
+        let (notifications, confirmations) = split(sink.settle().await);
+        assert_eq!(notifications.len(), 4, "the operator misses nothing");
+        assert_eq!(
+            confirmations
+                .iter()
+                .map(|mail| &mail.to)
+                .collect::<Vec<_>>(),
+            [
+                &[format!("{name}@example.test")],
+                &[format!("{name}+one@example.test")]
+            ],
+        );
+
+        let db = db().await;
+        let captain = create_user(&db).await;
+        let team = create_team(&db, captain).await;
+        let invitation = team_service::create_invitation(
+            &db,
+            &mut redis().await,
+            &sink.config(),
+            team,
+            captain,
+            serde_json::from_value(json!({
+                "default_role": "member",
+                "invited_email": format!("{name}@example.test"),
+            }))
+            .expect("an invitation"),
+        )
+        .await
+        .expect("the invitation must be created");
+        assert_eq!(invitation.mail, Some(MailOutcome::Sent));
+    }
+
+    /// The other way round: an address that got its share of invitations is
+    /// still sent its confirmation.
+    #[tokio::test]
+    async fn a_mailbox_full_of_invitations_still_gets_its_confirmation() {
+        let sink = MailSink::start().await;
+        let address = format!("{}@example.test", third_party());
+        let mut redis = redis().await;
+        for _ in 0..4 {
+            rate_limit_service::check_unsolicited_mail_to_address(&mut redis, &address)
+                .await
+                .expect("the limiter must answer while Redis is up");
+        }
+
+        let (status, _) = contact(sink.config(), &address).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (_, confirmations) = split(sink.wait_for(2).await);
+        assert_eq!(confirmations.len(), 1);
+    }
+
+    /// The count of confirmations cannot be read: none is sent, and the
+    /// message goes through all the same.
+    #[tokio::test]
+    async fn without_its_limiter_no_confirmation_goes_out() {
+        let sink = MailSink::start().await;
+        let address = format!("{}@example.test", third_party());
+        let key = format!(
+            "ratelimit:contact:confirmation:address:{}",
+            hash_opaque_token(&address)
+        );
+        let mut redis = redis().await;
+        // INCR refuses a key that holds something other than an integer.
+        let _: () = redis::AsyncCommands::set(&mut redis, &key, "not-a-counter")
+            .await
+            .expect("SET");
+
+        let (status, body) = contact(sink.config(), &address).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        let (notifications, confirmations) = split(sink.settle().await);
+        let _: () = redis::AsyncCommands::del(&mut redis, &key)
+            .await
+            .expect("DEL");
+        assert_eq!(notifications.len(), 1);
+        assert!(confirmations.is_empty(), "{confirmations:?}");
+    }
+
+    /// The answer never waits for the confirmation, so it takes as long with
+    /// one as without: on a slow mail server, only the notification has gone
+    /// out when it comes.
+    #[tokio::test]
+    async fn the_answer_does_not_wait_for_the_confirmation() {
+        let sink = MailSink::slow(Duration::from_millis(500)).await;
+        let address = format!("{}@example.test", third_party());
+
+        for (messages, mails_in_the_end) in [(1, 2), (2, 4), (3, 5)] {
+            let before = sink.mails().len();
+            let (status, _) = contact(sink.config(), &address).await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+            assert_eq!(
+                sink.mails().len(),
+                before + 1,
+                "message {messages}: the notification alone"
+            );
+            assert_eq!(sink.settle().await.len(), mails_in_the_end);
+        }
     }
 }

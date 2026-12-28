@@ -204,6 +204,15 @@ its ASCII form. Each of those would otherwise be a fresh budget for the same
 inbox. The key alone is reduced: the mail goes to the address as given, and an
 address that cannot be reduced is counted as it is, never left uncounted.
 
+The confirmation of a contact message goes to whatever address the visitor
+typed, so it is capped the same way, by mailbox, but on a count of its own: two
+a day. It neither spends the three above nor depends on them. Shared, three
+messages in someone's name would keep their invitations from reaching them for a
+day. Past the cap, or when it cannot be read, the operator still gets the
+message and the visitor the same `204`. The confirmation is sent after the
+answer (`BackgroundTasks`), as the sign-up notices are: sent before it, a slow
+mail server would tell by the time taken whether the address was at its cap.
+
 A window keyed on something a victim owns, an identifier or an address,
 counts only the requests that got past the checks that justify it. Anyone
 could fill it otherwise, and lock the victim out of signing in or of

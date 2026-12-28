@@ -272,7 +272,9 @@ export interface paths {
         /**
          * Submits the public contact form.
          * @description Generates a ticket reference used as the subject of both the notification
-         *     and the confirmation mail, so replies stay in a single thread.
+         *     and the confirmation mail, so replies stay in a single thread. An address
+         *     gets at most two confirmations a day; past that the message still reaches
+         *     the operator, and the answer is the same.
          */
         post: operations["submit"];
         delete?: never;

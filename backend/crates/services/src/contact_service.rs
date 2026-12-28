@@ -6,6 +6,7 @@ use redis::aio::ConnectionManager;
 use sea_orm::DatabaseConnection;
 use thiserror::Error;
 
+use crate::background::BackgroundTasks;
 use crate::config::Config;
 use crate::email_service::{self, EmailError};
 use crate::rate_limit_service::{self, RateLimitDecision};
@@ -38,10 +39,18 @@ fn generate_ticket_reference() -> String {
         .collect();
     format!("PF{code}")
 }
+
+/// Sends the message to the operator, then a confirmation to the visitor.
+///
+/// Only the first is waited for: the visitor is told if it fails. The
+/// confirmation goes out after the answer, whether it is sent or held back by
+/// its cap, so that neither the answer nor its timing says how many the
+/// address already got.
 pub async fn submit_contact(
     _db: &DatabaseConnection,
     redis: &mut ConnectionManager,
     config: &Config,
+    background: &BackgroundTasks,
     client_ip: IpAddr,
     request: ContactRequest,
 ) -> Result<(), ContactError> {
@@ -63,9 +72,38 @@ pub async fn submit_contact(
 
     email_service::send_contact_notification(config, &request, &reference).await?;
 
-    if let Err(err) = email_service::send_contact_confirmation(config, &request, &reference).await {
-        tracing::warn!(error = ?err, %reference, "failed to send contact confirmation mail");
-    }
+    let mut redis = redis.clone();
+    let config = config.clone();
+    background.spawn(async move {
+        confirm_to_visitor(&mut redis, &config, &request, &reference).await;
+    });
 
     Ok(())
+}
+
+/// Mails the confirmation, under the cap on confirmations to one address:
+/// nothing proves the visitor owns the one they typed. Past it, or without the
+/// limiter, no mail goes out. Every failure is logged and swallowed: the
+/// visitor has their answer, and the operator the message.
+async fn confirm_to_visitor(
+    redis: &mut ConnectionManager,
+    config: &Config,
+    request: &ContactRequest,
+    reference: &str,
+) {
+    match rate_limit_service::check_contact_confirmation_to_address(redis, &request.email).await {
+        Ok(RateLimitDecision::Allowed) => {}
+        Ok(RateLimitDecision::Limited { .. }) => {
+            tracing::info!(%reference, "contact confirmation not sent: the address reached its daily cap");
+            return;
+        }
+        Err(err) => {
+            tracing::error!(error = ?err, %reference, "contact confirmation limiter unavailable, mail not sent");
+            return;
+        }
+    }
+
+    if let Err(err) = email_service::send_contact_confirmation(config, request, reference).await {
+        tracing::warn!(error = ?err, %reference, "failed to send contact confirmation mail");
+    }
 }
