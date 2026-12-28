@@ -500,6 +500,9 @@ pub async fn add_member(
 
 /// Changes a member's role, never to or from Captain: that role only changes
 /// hands through `transfer_captaincy`.
+///
+/// Below Admin, the invitations to the team they issued go with the role:
+/// they may issue none any more.
 pub async fn change_member_role(
     db: &DatabaseConnection,
     team_id: Uuid,
@@ -511,6 +514,12 @@ pub async fn change_member_role(
     }
 
     let txn = db.begin().await?;
+
+    if !departure_service::lock_accounts_then_team(&txn, [user_id], team_id, LockType::NoKeyUpdate)
+        .await?
+    {
+        return Err(TeamError::MemberNotFound);
+    }
 
     // Locked, and read inside the transaction that writes it: a transfer
     // naming this member Captain meanwhile is either seen here and refused,
@@ -530,6 +539,9 @@ pub async fn change_member_role(
     member_am.role = Set(new_role.as_str().to_string());
 
     let updated_member = member_am.update(&txn).await?;
+    if new_role.level() < TeamRole::Admin.level() {
+        departure_service::revoke_issued_by(&txn, user_id, Some(team_id)).await?;
+    }
     txn.commit().await?;
 
     Ok(updated_member)
@@ -543,8 +555,9 @@ pub async fn change_member_role(
 /// an invitation that names them, issued after this by an Admin (see
 /// `departure_service::may_bring_back`).
 ///
-/// The invitations to this team still addressed to them go too: they could no
-/// longer bring them back and would hold the place of the next one.
+/// The invitations to this team they issued go too: they may issue none any
+/// more. So do the ones still addressed to them, which could no longer bring
+/// them back and would hold the place of the next one.
 pub async fn remove_member(
     db: &DatabaseConnection,
     team_id: Uuid,
@@ -1058,6 +1071,9 @@ async fn resolve_invitee(
     Ok((invited_user_id, invited_email))
 }
 
+/// Issues an invitation to the team: a generic link, or one that names an
+/// account or an address. The author has to be an Admin of the team or its
+/// Captain when it is written, not only when the route asked.
 pub async fn create_invitation(
     db: &DatabaseConnection,
     redis: &mut ConnectionManager,
@@ -1074,12 +1090,10 @@ pub async fn create_invitation(
     }
 
     let expires_at = invitation_expiry(payload.expires_at, Utc::now())?;
+    // Before the transaction opens: `created_at` is the date it opened, so an
+    // invitation for someone found off the team here is always later than
+    // their departure (see `departure_service::may_bring_back`).
     let (invited_user_id, invited_email) = resolve_invitee(db, team_id, &payload).await?;
-
-    let team = teams::Entity::find_by_id(team_id)
-        .one(db)
-        .await?
-        .ok_or(TeamError::TeamNotFound)?;
 
     let token = token_service::generate_opaque_token();
 
@@ -1088,6 +1102,32 @@ pub async fn create_invitation(
     } else {
         payload.max_uses
     };
+
+    let txn = db.begin().await?;
+
+    // The author's row is held to the commit: losing the role or the
+    // membership deletes the invitations one issued, and one written beside
+    // that deletion would outlive it.
+    let accounts = [creator_id].into_iter().chain(invited_user_id);
+    if !departure_service::lock_accounts_then_team(&txn, accounts, team_id, LockType::KeyShare)
+        .await?
+    {
+        return Err(TeamError::TeamNotFound);
+    }
+    let author = team_members::Entity::find_by_id((team_id, creator_id))
+        .lock_shared()
+        .one(&txn)
+        .await?
+        .ok_or(TeamError::TeamNotFound)?;
+    require_role(
+        TeamRole::from_str(&author.role).unwrap_or(TeamRole::Viewer),
+        TeamRole::Admin,
+    )?;
+
+    let team = teams::Entity::find_by_id(team_id)
+        .one(&txn)
+        .await?
+        .ok_or(TeamError::TeamNotFound)?;
 
     let invitation = team_invitations::ActiveModel {
         id: Set(Uuid::now_v7()),
@@ -1101,8 +1141,10 @@ pub async fn create_invitation(
         token: Set(token.hash),
         ..Default::default()
     }
-    .insert(db)
+    .insert(&txn)
     .await?;
+
+    txn.commit().await?;
 
     // Where to write is the account's business when it is named, not the
     // caller's: an address taken from the request would let an Admin send

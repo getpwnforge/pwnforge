@@ -75,6 +75,9 @@ holder is on the team, so off the team only a guest may have one.
   or the Captain at the time it is accepted. A generic link never does it: it
   names nobody, so it does not say that anyone decided they may return. The
   answer is the `404` an unknown link gets.
+- **An invitation to a team lasts as long as its author's right to issue it.**
+  Leaving, being removed, dropping below Admin or having one's account deleted
+  deletes the ones they issued, generic and targeted.
 
 A departure and a return lock in one order: accounts, team, member, the team's
 workspaces by id, then `workspace_members`. The invitation is read again once

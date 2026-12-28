@@ -288,22 +288,39 @@ fn capped(restriction: &str, other: Option<&str>) -> String {
     }
 }
 
-/// Deletes the invitations to a team addressed to someone leaving it, by
-/// account or by an address they have verified. They are older than the
-/// departure, so they would bring nobody back, and would hold the place of
-/// the next one.
+/// Deletes the invitations `author_id` issued, generic links and targeted
+/// ones: to `team_id` when they may issue none there any more, to every team
+/// when their account goes.
+pub(crate) async fn revoke_issued_by<C: ConnectionTrait>(
+    conn: &C,
+    author_id: Uuid,
+    team_id: Option<Uuid>,
+) -> Result<(), DbErr> {
+    let theirs = Condition::all()
+        .add(team_invitations::Column::CreatedBy.eq(author_id))
+        .add_option(team_id.map(|id| team_invitations::Column::TeamId.eq(id)));
+    delete_invitations(conn, theirs).await
+}
+
+/// Deletes the invitations to a team that end with `user_id`'s membership:
+/// the ones they issued, and the ones addressed to them, by account or by an
+/// address they have verified. Those are older than the departure, so they
+/// would bring nobody back, and would hold the place of the next one.
 pub(crate) async fn revoke_at_departure(
     txn: &DatabaseTransaction,
     team_id: Uuid,
     user_id: Uuid,
 ) -> Result<(), DbErr> {
-    let of_the_team = Condition::all()
-        .add(team_invitations::Column::TeamId.eq(team_id))
+    let theirs = Condition::any()
+        .add(team_invitations::Column::CreatedBy.eq(user_id))
         .add(invitation_service::addressed_to(
             team_invitations::Column::InvitedUserId,
             team_invitations::Column::InvitedEmail,
             user_id,
         ));
+    let of_the_team = Condition::all()
+        .add(team_invitations::Column::TeamId.eq(team_id))
+        .add(theirs);
     delete_invitations(txn, of_the_team).await
 }
 

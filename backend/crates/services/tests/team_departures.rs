@@ -1,10 +1,11 @@
-//! Leaving a team and coming back to it: what a departure keeps, and
-//! which invitation ends it.
+//! Leaving a team and coming back to it: what a departure keeps, what it
+//! revokes, and which invitation ends it.
 //!
 //! The rule, one test per part of it: someone who leaves a team, or is
 //! removed from it, has no access left, and finds the restrictions they left
 //! with when they return. Returning takes an invitation that names them,
-//! issued after they left by an Admin of the team or its Captain.
+//! issued after they left by an Admin of the team or its Captain. An
+//! invitation to the team goes when its author may issue none any more.
 //!
 //! The races at the end hold a row another connection needs, and wait until
 //! Postgres reports the other side waiting on it: no fixed delay.
@@ -23,12 +24,16 @@ use domain::entities::{
 };
 use migration::MigratorTrait;
 use redis::aio::ConnectionManager;
+use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ActiveModelTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QuerySelect, Set,
-    TransactionTrait,
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
+    PaginatorTrait, QueryFilter, QuerySelect, Set, TransactionTrait,
 };
+use services::admin_service;
+use services::background::Shutdown;
 use services::permissions_service;
-use services::team_service::{self, TeamError};
+use services::storage_service::{ObjectStore, S3Store};
+use services::team_service::{self, TeamError, TransferBy};
 use services::token_service::generate_opaque_token;
 use services::workspace_service::{self, MemberWrite, WorkspaceError};
 use uuid::Uuid;
@@ -39,6 +44,8 @@ mod config;
 mod locks;
 #[path = "common/scratch.rs"]
 mod scratch;
+#[path = "common/storage.rs"]
+mod storage;
 
 use locks::{backend_pid, wait_for_blocked};
 use scratch::in_scratch_database;
@@ -288,6 +295,15 @@ async fn departed(db: &DatabaseConnection, f: &Fixture) -> bool {
         .await
         .expect("the lookup must succeed")
         .is_some()
+}
+
+async fn invitations_by(db: &DatabaseConnection, f: &Fixture, author: Uuid) -> u64 {
+    team_invitations::Entity::find()
+        .filter(team_invitations::Column::TeamId.eq(f.team))
+        .filter(team_invitations::Column::CreatedBy.eq(author))
+        .count(db)
+        .await
+        .expect("the count must succeed")
 }
 
 fn assert_unknown(outcome: Result<TeamResponse, TeamError>, what: &str) {
@@ -563,6 +579,134 @@ async fn only_an_admins_invitation_brings_someone_back() {
     .await;
 }
 
+// ---- Invitations go when their author may issue none ----------------------
+
+/// One generic link and one targeted invitation of the Admin's, and a link
+/// of the Captain's that nothing here may touch.
+async fn invitations_of_the_admin(db: &DatabaseConnection, f: &Fixture) -> String {
+    let theirs = link(db, f, f.admin, TeamRole::Admin).await;
+    let invitee = create_user(db).await;
+    invitation_row(db, f, Some(f.admin), Some(invitee), None).await;
+    link(db, f, f.captain, TeamRole::Member).await;
+    assert_eq!(invitations_by(db, f, f.admin).await, 2);
+    theirs
+}
+
+#[tokio::test]
+async fn removing_a_member_revokes_the_links_they_made() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        let token = invitations_of_the_admin(&db, &f).await;
+
+        team_service::remove_member(&db, f.team, f.admin)
+            .await
+            .expect("the removal must succeed");
+
+        assert_eq!(invitations_by(&db, &f, f.admin).await, 0);
+        assert_eq!(invitations_by(&db, &f, f.captain).await, 1);
+        let newcomer = create_user(&db).await;
+        assert_unknown(
+            team_service::accept_invitation_by_token(&db, &token, newcomer).await,
+            "the link of someone removed",
+        );
+    })
+    .await;
+}
+
+/// Below Admin only: an Admin is still one after a change that leaves them
+/// the role, and so is the Captain who hands theirs over.
+#[tokio::test]
+async fn a_demotion_revokes_the_links_they_made() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        invitations_of_the_admin(&db, &f).await;
+        let set = async |role| {
+            team_service::change_member_role(&db, f.team, f.admin, role)
+                .await
+                .expect("the role change must succeed");
+        };
+
+        set(TeamRole::Admin).await;
+        assert_eq!(invitations_by(&db, &f, f.admin).await, 2);
+        team_service::transfer_captaincy(&db, f.team, f.admin, TransferBy::Captain(f.captain))
+            .await
+            .expect("the transfer must succeed");
+        assert_eq!(invitations_by(&db, &f, f.captain).await, 1);
+
+        team_service::change_member_role(&db, f.team, f.captain, TeamRole::Member)
+            .await
+            .expect("the role change must succeed");
+        assert_eq!(invitations_by(&db, &f, f.captain).await, 0);
+        assert_eq!(invitations_by(&db, &f, f.admin).await, 2);
+    })
+    .await;
+}
+
+/// Only on the team where the role is lost: an Admin of two teams demoted on
+/// one, then removed from it, keeps what they issued on the other.
+#[tokio::test]
+async fn a_revocation_stays_on_its_team() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        let other = fixture(&db, TeamRole::Member).await;
+        add(&db, other.team, f.admin, TeamRole::Admin).await;
+        link(&db, &other, f.admin, TeamRole::Member).await;
+        link(&db, &f, f.admin, TeamRole::Member).await;
+
+        team_service::change_member_role(&db, f.team, f.admin, TeamRole::Member)
+            .await
+            .expect("the role change must succeed");
+        assert_eq!(invitations_by(&db, &f, f.admin).await, 0);
+        assert_eq!(invitations_by(&db, &other, f.admin).await, 1);
+
+        team_service::remove_member(&db, f.team, f.admin)
+            .await
+            .expect("the removal must succeed");
+        assert_eq!(invitations_by(&db, &other, f.admin).await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn deleting_an_account_revokes_the_links_it_made() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        let token = invitations_of_the_admin(&db, &f).await;
+        users::Entity::update_many()
+            .col_expr(
+                users::Column::PurgeScheduledAt,
+                Expr::value(Utc::now() - Duration::hours(1)),
+            )
+            .filter(users::Column::Id.eq(f.admin))
+            .exec(&db)
+            .await
+            .expect("the deadline must be written");
+
+        let outcome = admin_service::purge_scheduled_deletions(
+            &db,
+            &ObjectStore::S3(S3Store::new(&storage::storage_config())),
+            &Shutdown::never(),
+        )
+        .await
+        .expect("the purge must run");
+        assert_eq!((outcome.purged, outcome.failed), (1, 0));
+
+        let left = team_invitations::Entity::find()
+            .filter(team_invitations::Column::TeamId.eq(f.team))
+            .all(&db)
+            .await
+            .expect("the lookup must succeed");
+        assert_eq!(left.len(), 1, "only the Captain's link is left: {left:?}");
+        assert_eq!(left[0].created_by, Some(f.captain));
+        let newcomer = create_user(&db).await;
+        assert_unknown(
+            team_service::accept_invitation_by_token(&db, &token, newcomer).await,
+            "the link of a deleted account",
+        );
+    })
+    .await;
+}
+
 // ---- Races ----------------------------------------------------------------
 
 /// Holds the person's membership row, as any write to their access does
@@ -822,6 +966,22 @@ async fn a_departure_waiting_on_the_account_holds_no_member_row() {
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_demotion_waiting_on_the_account_holds_no_member_row() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Admin).await;
+        link(&db, &f, f.person, TeamRole::Member).await;
+        let (other, team, person) = (db.clone(), f.team, f.person);
+        finds_the_account_gone(&db, &f, async move {
+            team_service::change_member_role(&other, team, person, TeamRole::Viewer)
+                .await
+                .map(|_| ())
+        })
+        .await;
+    })
+    .await;
+}
+
 /// Holds the workspace as its deletion does before the cascade reaches the
 /// rows that refer to it.
 async fn deleting_the_workspace(
@@ -956,6 +1116,56 @@ async fn a_departure_and_a_return_beside_the_teams_deletion_find_nothing() {
             join.await.expect("no panic"),
             "an invitation to a team gone",
         );
+    })
+    .await;
+}
+
+/// An Admin inviting while being demoted: either the invitation is written
+/// first and goes with the role, or the role is gone and it is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invitation_does_not_outlive_a_demotion_beside_it() {
+    in_scratch_database(|db| async move {
+        for invitation_first in [false, true] {
+            let f = Arc::new(fixture(&db, TeamRole::Member).await);
+            let gate = db.begin().await.expect("begin");
+            let holder = backend_pid(&gate).await;
+            hold_member(&gate, &f, f.admin).await;
+
+            let spawn_issue = || {
+                let (db, f) = (db.clone(), Arc::clone(&f));
+                tokio::spawn(async move { issue(&db, &f, f.admin, TeamRole::Admin, None).await })
+            };
+            let spawn_demotion = || {
+                let (db, f) = (db.clone(), Arc::clone(&f));
+                tokio::spawn(async move {
+                    team_service::change_member_role(&db, f.team, f.admin, TeamRole::Member).await
+                })
+            };
+            let (issued, demoted) = if invitation_first {
+                let issued = spawn_issue();
+                wait_for_blocked(&db, holder, 1).await;
+                (issued, spawn_demotion())
+            } else {
+                let demoted = spawn_demotion();
+                wait_for_blocked(&db, holder, 1).await;
+                (spawn_issue(), demoted)
+            };
+            wait_for_blocked(&db, holder, 2).await;
+            gate.commit().await.expect("commit");
+
+            demoted
+                .await
+                .expect("no panic")
+                .expect("the demotion must succeed");
+            let issued = issued.await.expect("no panic");
+            if !invitation_first {
+                assert!(
+                    matches!(issued, Err(TeamError::InsufficientRole)),
+                    "got {issued:?}"
+                );
+            }
+            assert_eq!(invitations_by(&db, &f, f.admin).await, 0);
+        }
     })
     .await;
 }

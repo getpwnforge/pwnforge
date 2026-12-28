@@ -4,6 +4,7 @@ use crate::{
     auth_token_service::{self, AuthTokenError},
     background::Shutdown,
     config::Config,
+    departure_service,
     email_service::{self, EmailError},
     object_purge_service::{self, ObjectsToPurge},
     password_service::{self, PasswordError},
@@ -1089,7 +1090,8 @@ async fn delete_account(
 /// net: the request was refused while the account captained a team with
 /// other members, but the team may have changed since. A team the account
 /// merely belongs to is not touched; its membership goes with the account
-/// through the cascade.
+/// through the cascade, and the invitations to it the account issued are
+/// deleted.
 async fn delete_account_rows<C: ConnectionTrait>(
     conn: &C,
     user_id: Uuid,
@@ -1141,6 +1143,10 @@ async fn delete_account_rows<C: ConnectionTrait>(
             }
         }
     }
+
+    // On every team, as leaving one revokes them (`team_service::remove_member`).
+    // The foreign key alone would keep them, without an author.
+    departure_service::revoke_issued_by(conn, user_id, None).await?;
 
     objects.add(ObjectsToPurge::avatar(AvatarKind::User, user_id));
     users::Entity::delete_by_id(user_id).exec(conn).await?;
