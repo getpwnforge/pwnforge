@@ -285,12 +285,13 @@
       "hint": "Une fois connecté, rouvrez ce lien. Une invitation reçue par mail vous attend aussi dans vos invitations en attente."
     },
     "invalid": {
-      "title": "Ce lien ne fonctionne plus",
+      "title": "Ce lien est invalide ou a expiré",
       "text": "Il ne mène à aucune invitation que vous pouvez accepter.",
       "reasons": "Cela arrive quand le lien :",
       "expired": "a expiré ou a été révoqué ;",
       "usedUp": "a déjà servi autant de fois que prévu ;",
       "otherAccount": "était destiné à un autre compte.",
+      "formerMember": "Si vous avez déjà fait partie de cette équipe, demandez une invitation à votre nom : un lien partagé ne suffit pas.",
       "pending": "Voir mes invitations en attente"
     },
     "missing": {

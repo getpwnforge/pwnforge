@@ -285,12 +285,13 @@
       "hint": "Once signed in, open this link again. An invitation sent to you by email also waits among your pending invitations."
     },
     "invalid": {
-      "title": "This link no longer works",
+      "title": "This link is invalid or has expired",
       "text": "It leads to no invitation you can accept.",
       "reasons": "This happens when the link:",
       "expired": "has expired or was revoked;",
       "usedUp": "has been used as many times as allowed;",
       "otherAccount": "was meant for another account.",
+      "formerMember": "If you were once a member of this team, ask for an invitation in your name: a shared link is not enough.",
       "pending": "See my pending invitations"
     },
     "missing": {

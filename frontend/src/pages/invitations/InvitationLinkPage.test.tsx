@@ -106,7 +106,42 @@ describe("InvitationLinkPage", () => {
   it("says the link no longer works on a 404, whatever the reason", async () => {
     renderLink(withToken, { [PREVIEW]: { status: 404, data: { error: "not_found" } } });
     expect(await screen.findByText(t("common:invitationLink.invalid.title"))).toBeInTheDocument();
+    expect(screen.getByText(t("common:invitationLink.invalid.formerMember"))).toBeInTheDocument();
     expect(screen.getByRole("link", { name: t("common:invitationLink.invalid.pending") })).toHaveAttribute("href", ROUTES.teams);
     await waitFor(() => expect(window.sessionStorage).toHaveLength(0));
+  });
+
+  it.each([
+    [404, "invitation_not_found"],
+    [422, "invitation_expired"],
+    [422, "invitation_max_uses_reached"],
+  ])("shows the same card when joining answers %i %s", async (status, error) => {
+    renderLink(withToken, { [PREVIEW]: { status: 404, data: { error: "invitation_not_found" } } });
+    await screen.findByText(t("common:invitationLink.invalid.title"));
+    const onPreview = document.body.textContent;
+    cleanup();
+
+    const { user } = renderLink(withToken, {
+      [PREVIEW]: { status: 200, data: PREVIEWED },
+      [JOIN]: { status, data: { error } },
+    });
+    await user.click(await screen.findByRole("button", { name: t("common:invitationLink.team.join") }));
+
+    await screen.findByText(t("common:invitationLink.invalid.title"));
+    expect(document.body.textContent).toBe(onPreview);
+    await waitFor(() => expect(window.sessionStorage).toHaveLength(0));
+  });
+
+  it("keeps the invitation on screen when joining fails for a passing reason", async () => {
+    const { user } = renderLink(withToken, {
+      [PREVIEW]: { status: 200, data: PREVIEWED },
+      [JOIN]: { status: 503, data: { error: "service_unavailable" } },
+    });
+    const join = await screen.findByRole("button", { name: t("common:invitationLink.team.join") });
+    await user.click(join);
+
+    await waitFor(() => expect(join).toBeEnabled());
+    expect(screen.queryByText(t("common:invitationLink.invalid.title"))).not.toBeInTheDocument();
+    expect(window.sessionStorage).toHaveLength(1);
   });
 });

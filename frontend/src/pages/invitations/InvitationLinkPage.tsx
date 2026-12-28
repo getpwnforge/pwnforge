@@ -46,6 +46,9 @@ export function InvitationLinkPage({ kind }: Readonly<{ kind: Kind }>) {
   return kind === "team" ? <TeamInvitation token={token} /> : <WorkspaceInvitation token={token} />;
 }
 
+/** Answers to a join that say the link leads nowhere any more, as a 404 on the preview does. */
+const DEAD_LINK_CODES = new Set(["invitation_not_found", "invitation_expired", "invitation_max_uses_reached", "invitation_not_pending"]);
+const isDeadLink = (error: unknown) => isApiError(error) && DEAD_LINK_CODES.has(error.code);
 const isAlreadyMember = (error: unknown) => isApiError(error) && error.code === "already_member";
 
 function TeamInvitation({ token }: Readonly<{ token: string }>) {
@@ -56,6 +59,7 @@ function TeamInvitation({ token }: Readonly<{ token: string }>) {
 
   if (preview.isPending) return <LoadingCard />;
   if (preview.isError) return <PreviewError kind="team" error={preview.error} />;
+  if (isDeadLink(join.error)) return <DeadLinkCard kind="team" />;
 
   const name = preview.data.team_name;
   const onJoin = () =>
@@ -65,6 +69,7 @@ function TeamInvitation({ token }: Readonly<{ token: string }>) {
         void navigate(ROUTES.team(team.slug), { replace: true });
       },
       onError: (error) => {
+        if (isDeadLink(error)) return;
         if (!isAlreadyMember(error)) {
           toast.error(t(apiErrorKey(error)));
           return;
@@ -97,6 +102,7 @@ function WorkspaceInvitation({ token }: Readonly<{ token: string }>) {
 
   if (preview.isPending) return <LoadingCard />;
   if (preview.isError) return <PreviewError kind="workspace" error={preview.error} />;
+  if (isDeadLink(join.error)) return <DeadLinkCard kind="workspace" />;
 
   const name = preview.data.workspace_name;
   const onJoin = () =>
@@ -106,6 +112,7 @@ function WorkspaceInvitation({ token }: Readonly<{ token: string }>) {
         void navigate(ROUTES.workspace(workspace.slug), { replace: true });
       },
       onError: (error) => {
+        if (isDeadLink(error)) return;
         if (!isAlreadyMember(error)) {
           toast.error(t(apiErrorKey(error)));
           return;
@@ -195,21 +202,24 @@ function SignedInAs() {
 }
 
 function PreviewError({ kind, error }: Readonly<{ kind: Kind; error: unknown }>) {
-  const { t } = useTranslation(["common"]);
-  // A 404 means the token will never serve again: drop it. A 5xx keeps it, the server may come back.
-  const refused = isApiError(error) && error.status === 404;
-  useEffect(() => {
-    if (refused) forgetLinkToken(stashOf(kind));
-  }, [refused, kind]);
+  // A 404 means the token will never serve again. Anything else may pass: the server may come back.
+  if (isApiError(error) && error.status === 404) return <DeadLinkCard kind={kind} />;
+  return (
+    <Card className={CARD}>
+      <FormError error={error} />
+    </Card>
+  );
+}
 
-  if (!refused) {
-    return (
-      <Card className={CARD}>
-        <FormError error={error} />
-      </Card>
-    );
-  }
-  // Unknown, expired, used up or meant for another account: the API does not tell them apart.
+/**
+ * One card and one text for every link that leads nowhere: unknown, expired, used up, meant for
+ * another account, or shared and opened by a former member of the team. The API does not tell them
+ * apart, so neither does the page. The token will never serve again: drop it.
+ */
+function DeadLinkCard({ kind }: Readonly<{ kind: Kind }>) {
+  const { t } = useTranslation(["common"]);
+  useEffect(() => forgetLinkToken(stashOf(kind)), [kind]);
+
   return (
     <Card className={CARD}>
       <StateIcon danger>
@@ -224,6 +234,7 @@ function PreviewError({ kind, error }: Readonly<{ kind: Kind; error: unknown }>)
           <li>{t("common:invitationLink.invalid.usedUp")}</li>
           <li>{t("common:invitationLink.invalid.otherAccount")}</li>
         </ul>
+        {kind === "team" ? <p className="mt-2.5">{t("common:invitationLink.invalid.formerMember")}</p> : null}
       </div>
       <div className="flex flex-col gap-2">
         <Button asChild variant="secondary">
