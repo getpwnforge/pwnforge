@@ -68,6 +68,8 @@ pub enum Relation {
     RefreshTokens,
     #[sea_orm(has_many = "super::reserved_usernames::Entity")]
     ReservedUsernames,
+    #[sea_orm(has_many = "super::team_departures::Entity")]
+    TeamDepartures,
     #[sea_orm(has_many = "super::teams::Entity")]
     Teams,
     #[sea_orm(has_many = "super::user_emails::Entity")]
@@ -157,6 +159,12 @@ impl Related<super::refresh_tokens::Entity> for Entity {
 impl Related<super::reserved_usernames::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::ReservedUsernames.def()
+    }
+}
+
+impl Related<super::team_departures::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::TeamDepartures.def()
     }
 }
 

@@ -28,6 +28,8 @@ pub struct Model {
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {
+    #[sea_orm(has_many = "super::team_departures::Entity")]
+    TeamDepartures,
     #[sea_orm(has_many = "super::team_invitations::Entity")]
     TeamInvitations,
     #[sea_orm(has_many = "super::team_members::Entity")]
@@ -42,6 +44,12 @@ pub enum Relation {
     Users,
     #[sea_orm(has_many = "super::workspaces::Entity")]
     Workspaces,
+}
+
+impl Related<super::team_departures::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::TeamDepartures.def()
+    }
 }
 
 impl Related<super::team_invitations::Entity> for Entity {

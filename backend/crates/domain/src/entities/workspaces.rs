@@ -49,6 +49,8 @@ pub enum Relation {
     ActivityLog,
     #[sea_orm(has_many = "super::challenges::Entity")]
     Challenges,
+    #[sea_orm(has_many = "super::departed_workspace_restrictions::Entity")]
+    DepartedWorkspaceRestrictions,
     #[sea_orm(has_many = "super::tags::Entity")]
     Tags,
     #[sea_orm(
@@ -87,6 +89,12 @@ impl Related<super::challenges::Entity> for Entity {
     }
 }
 
+impl Related<super::departed_workspace_restrictions::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::DepartedWorkspaceRestrictions.def()
+    }
+}
+
 impl Related<super::tags::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::Tags.def()
@@ -114,6 +122,19 @@ impl Related<super::workspace_invitations::Entity> for Entity {
 impl Related<super::workspace_members::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::WorkspaceMembers.def()
+    }
+}
+
+impl Related<super::team_departures::Entity> for Entity {
+    fn to() -> RelationDef {
+        super::departed_workspace_restrictions::Relation::TeamDepartures.def()
+    }
+    fn via() -> Option<RelationDef> {
+        Some(
+            super::departed_workspace_restrictions::Relation::Workspaces
+                .def()
+                .rev(),
+        )
     }
 }
 

@@ -28,6 +28,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261124_091000_challenges::Migration),
             Box::new(m20261124_092000_activity_log::Migration),
             Box::new(m20261124_093000_workspace_key_salt::Migration),
+            Box::new(m20261228_090000_team_departures::Migration),
         ]
     }
 }
@@ -52,3 +53,4 @@ mod m20261124_090000_taxonomy_checks;
 mod m20261124_091000_challenges;
 mod m20261124_092000_activity_log;
 mod m20261124_093000_workspace_key_salt;
+mod m20261228_090000_team_departures;
