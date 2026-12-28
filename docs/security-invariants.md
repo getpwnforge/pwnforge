@@ -107,9 +107,9 @@ to their access is either seen, or comes after and finds the invitation. A new
 way to change someone's access on a workspace calls
 `workspace_invitation_service::close_without_right` once it is written.
 
-Removing a guest cancels the other invitations to that workspace still pending
-for them, for the same reason: access that was taken away comes back by a new
-decision, not by an older invitation.
+A guest who is removed from a workspace, or leaves it, has the other invitations
+to that workspace still pending for them cancelled, for the same reason: access
+that ended comes back by a new decision, not by an older invitation.
 
 ## Work that takes megabytes waits for a slot
 

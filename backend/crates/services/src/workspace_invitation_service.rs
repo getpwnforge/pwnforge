@@ -595,9 +595,9 @@ pub(crate) async fn close_on_archive<C: ConnectionTrait>(
     .await
 }
 
-/// Cancels what is still pending for a guest being removed, by account or by
-/// an address of theirs, in the removal's own transaction: it would admit
-/// them again. Inviting them back takes a new invitation.
+/// Cancels what is still pending for a guest on their way out, removed or
+/// leaving, by account or by an address of theirs, in the same transaction: it
+/// would admit them again. Inviting them back takes a new invitation.
 pub(crate) async fn close_on_guest_removal<C: ConnectionTrait>(
     conn: &C,
     workspace_id: Uuid,

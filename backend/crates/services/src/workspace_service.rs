@@ -1315,7 +1315,8 @@ pub async fn write_member(
 /// A self-exclusion is lifted like any other, by the Captain or an Admin
 /// (see `write_member`): leaving is not undone by the one who left. The
 /// Captain cannot leave, since every workspace of the team is theirs. The
-/// invitations they have pending here are cancelled as they go.
+/// invitations they sent that are pending here are cancelled as they go, and
+/// a guest's own with them, as when someone else removes them.
 pub async fn leave_workspace(
     db: &DatabaseConnection,
     workspace_id: Uuid,
@@ -1334,7 +1335,11 @@ pub async fn leave_workspace(
     match me.team_role {
         Some(TeamRole::Captain) => return Err(WorkspaceError::CaptainMustTransfer),
         Some(_) => exclude_member(&txn, workspace_id, user_id).await?,
-        None if me.is_guest() => remove_guest(&txn, workspace_id, user_id).await?,
+        None if me.is_guest() => {
+            remove_guest(&txn, workspace_id, user_id).await?;
+            workspace_invitation_service::close_on_guest_removal(&txn, workspace_id, user_id)
+                .await?;
+        }
         None => return Err(WorkspaceError::WorkspaceNotFound),
     }
     workspace_invitation_service::close_without_right(&txn, &workspace, user_id).await?;

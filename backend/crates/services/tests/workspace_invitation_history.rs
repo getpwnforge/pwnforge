@@ -473,13 +473,16 @@ async fn the_table_refuses_an_address_on_a_closed_row_and_a_second_pending_one()
     );
 }
 
-/// Removing a guest closes what would admit them again: the invitations
-/// still pending for their account or an address of theirs. Someone else's
-/// stays, and so does one to them that an earlier answer closed.
-#[tokio::test]
-async fn removing_a_guest_cancels_their_other_invitations() {
+/// A guest on their way out closes what would admit them again: the
+/// invitations still pending for their account or an address of theirs.
+/// Someone else's stays, so does one to them on another workspace, and so
+/// does one to them that an earlier answer closed.
+async fn a_guests_other_invitations_end_with(
+    way_out: impl AsyncFnOnce(&DatabaseConnection, &Fixture, Uuid),
+) {
     let db = connect().await;
     let f = fixture(&db).await;
+    let elsewhere = fixture(&db).await;
     let email = format!("{}@example.test", unique("wih"));
     let guest = create_user_with_address(&db, &email).await;
     let later = Utc::now() + Duration::days(7);
@@ -490,16 +493,9 @@ async fn removing_a_guest_cancels_their_other_invitations() {
     let (by_account, _) = pending(&db, &f, Target::User(guest), later).await;
     let (by_address, _) = pending(&db, &f, Target::Email(&email), later).await;
     let (someone_elses, _) = pending(&db, &f, Target::User(create_user(&db).await), later).await;
+    let (other_workspaces, _) = pending(&db, &elsewhere, Target::User(guest), later).await;
 
-    workspace_service::write_member(
-        &db,
-        f.workspace.id,
-        f.captain,
-        guest,
-        MemberWrite::RemoveGuest,
-    )
-    .await
-    .expect("the Captain must be able to remove a guest");
+    way_out(&db, &f, guest).await;
 
     let row = async |id: Uuid| {
         workspace_invitations::Entity::find_by_id(id)
@@ -517,10 +513,37 @@ async fn removing_a_guest_cancels_their_other_invitations() {
     }
     assert_eq!(row(used).await.status, "accepted");
     assert_eq!(row(someone_elses).await.status, "pending");
+    assert_eq!(row(other_workspaces).await.status, "pending");
 
     let refused = invitations::accept(&db, InvitationRef::Id(by_account), guest).await;
     assert!(
         matches!(refused, Err(WorkspaceInvitationError::NotPending)),
         "got {refused:?}"
     );
+}
+
+#[tokio::test]
+async fn removing_a_guest_cancels_their_other_invitations() {
+    a_guests_other_invitations_end_with(async |db, f, guest| {
+        workspace_service::write_member(
+            db,
+            f.workspace.id,
+            f.captain,
+            guest,
+            MemberWrite::RemoveGuest,
+        )
+        .await
+        .expect("the Captain must be able to remove a guest");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_guest_who_leaves_cancels_their_other_invitations() {
+    a_guests_other_invitations_end_with(async |db, f, guest| {
+        workspace_service::leave_workspace(db, f.workspace.id, guest)
+            .await
+            .expect("a guest must be able to leave");
+    })
+    .await;
 }
