@@ -80,7 +80,7 @@ async fn register(
     let rate_limit_ip = client_ip.unwrap_or_else(|| remote.ip());
 
     // Checked after validation, like password/forgot: a mistyped form must not
-    // burn one of the five hourly attempts and lock the visitor out.
+    // burn one of the hourly attempts everyone behind this address shares.
     match rate_limit_service::check_register_attempt(&mut state.redis.clone(), rate_limit_ip).await
     {
         Ok(RateLimitDecision::Limited { retry_after_secs }) => {
@@ -980,7 +980,8 @@ mod tests {
         );
     }
 
-    /// The IP window comes before anything else, Turnstile included.
+    /// The IP window comes before anything else, Turnstile included, and lets
+    /// sixty attempts through.
     #[tokio::test]
     async fn the_login_ip_window_comes_first() {
         let db = db().await;
@@ -988,18 +989,26 @@ mod tests {
         let mut redis = redis().await;
         let ip = fresh_ip();
         let key = format!("ratelimit:login:ip:{}", ip_bucket(ip));
-        let _: () = redis.set_ex(&key, 30, 900).await.expect("SET");
+        let _: () = redis.set_ex(&key, 59, 900).await.expect("SET");
 
-        let (status, _, _) = post(
-            &app,
-            "/api/v1/auth/login",
-            login_body("anyone", PASSWORD, ""),
-            ip,
-            None,
-        )
-        .await;
+        let mut answers = Vec::new();
+        for _ in 0..2 {
+            let (status, _, _) = post(
+                &app,
+                "/api/v1/auth/login",
+                login_body("anyone", PASSWORD, ""),
+                ip,
+                None,
+            )
+            .await;
+            answers.push(status);
+        }
         let _: () = redis.del(&key).await.expect("DEL");
-        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            answers,
+            [StatusCode::BAD_REQUEST, StatusCode::TOO_MANY_REQUESTS],
+            "the sixtieth gets as far as Turnstile, the next one does not"
+        );
     }
 
     /// The /64 is for counting only: the session keeps the client's address
@@ -1158,7 +1167,7 @@ mod tests {
         assert_eq!(body["error"], "token_invalid");
     }
 
-    /// Verification is limited per IP.
+    /// Verification is limited per IP, to sixty attempts.
     #[tokio::test]
     async fn email_verification_is_limited_per_ip() {
         let db = db().await;
@@ -1166,18 +1175,28 @@ mod tests {
         let mut redis = redis().await;
         let ip = fresh_ip();
         let key = format!("ratelimit:verify:ip:{}", ip_bucket(ip));
-        let _: () = redis.set_ex(&key, 30, 3600).await.expect("SET");
+        let _: () = redis.set_ex(&key, 59, 3600).await.expect("SET");
 
-        let (status, _, _) = post(
-            &app,
-            "/api/v1/auth/email/verify",
-            json!({ "token": "any-token" }),
-            ip,
-            None,
-        )
-        .await;
+        let mut answers = Vec::new();
+        for _ in 0..2 {
+            let (status, _, _) = post(
+                &app,
+                "/api/v1/auth/email/verify",
+                json!({ "token": "any-token" }),
+                ip,
+                None,
+            )
+            .await;
+            answers.push(status);
+        }
         let _: () = redis.del(&key).await.expect("DEL");
-        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            answers,
+            [
+                StatusCode::UNPROCESSABLE_ENTITY,
+                StatusCode::TOO_MANY_REQUESTS
+            ]
+        );
     }
 
     /// The resend IP window comes before the token windows: a refused

@@ -5,13 +5,17 @@ use redis::aio::ConnectionManager;
 use std::net::{IpAddr, Ipv6Addr};
 use uuid::Uuid;
 
+// The per-IP limits below have a team in mind, thirty people in one room behind
+// one IPv4 address, who all register, verify their address and sign in within
+// the hour. That room gets a hash slot in time too: see `work_slots`.
+
 // --- Register ---
-const REGISTER_IP_LIMIT: isize = 5;
+const REGISTER_IP_LIMIT: isize = 30;
 const REGISTER_WINDOW_SECS: i64 = 60 * 60;
 
 // --- Login ---
 const LOGIN_IDENTIFIER_LIMIT: isize = 10;
-const LOGIN_IP_LIMIT: isize = 30;
+const LOGIN_IP_LIMIT: isize = 60;
 const LOGIN_WINDOW_SECS: i64 = 15 * 60;
 
 // --- Password reset request ---
@@ -42,7 +46,7 @@ const RESEND_IP_WINDOW_SECS: i64 = 60 * 60;
 // --- Email verification ---
 // Bounds the lookups an unauthenticated caller can trigger: the token is
 // 256 bits, so this is not what stops a guess.
-const VERIFY_IP_LIMIT: isize = 30;
+const VERIFY_IP_LIMIT: isize = 60;
 const VERIFY_IP_WINDOW_SECS: i64 = 60 * 60;
 
 // --- Password change ---
@@ -118,8 +122,9 @@ pub enum RateLimitDecision {
 }
 
 /// Registration attempts, keyed on IP only: there is no stable identifier
-/// before the account exists. Deliberately looser than login, since a shared
-/// NAT or a classroom can legitimately produce several signups in a row.
+/// before the account exists. Tighter than login, over a longer window, since
+/// each one that gets through creates an account and sends a mail; still wide
+/// enough for a team that signs up together from one address.
 pub async fn check_register_attempt(
     redis: &mut ConnectionManager,
     ip: IpAddr,

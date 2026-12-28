@@ -21,7 +21,7 @@ use address::{fresh_ip, ip_bucket};
 /// Mirrors `REGISTER_IP_LIMIT` in rate_limit_service. Kept as a literal so a
 /// change to the production limit fails these tests loudly rather than
 /// silently re-deriving whatever the new value happens to be.
-const REGISTER_IP_LIMIT: u32 = 5;
+const REGISTER_IP_LIMIT: u32 = 30;
 
 /// Mirrors `REGISTER_WINDOW_SECS`, same reasoning.
 const REGISTER_WINDOW_SECS: u64 = 60 * 60;
