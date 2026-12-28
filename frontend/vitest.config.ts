@@ -12,6 +12,8 @@ export default defineConfig((configEnv) =>
         environment: 'jsdom',
         include: ['src/**/*.test.{ts,tsx}'],
         setupFiles: ['./src/test/setup.ts'],
+        // Above setup.ts's asyncUtilTimeout, with room for a test's other steps.
+        testTimeout: 20_000,
         // Spies, stubbed globals and environment variables are undone after
         // every test, so none leaks into the next.
         restoreMocks: true,

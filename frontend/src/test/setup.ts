@@ -1,11 +1,18 @@
 // src/test/setup.ts
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup } from "@testing-library/react";
+import { act, cleanup, configure } from "@testing-library/react";
 import { afterEach, beforeAll, vi } from "vitest";
 import type * as Zustand from "zustand";
 
 import i18n from "@/lib/i18n";
 import { queryClient } from "@/lib/query-client";
+
+// How long findBy* and waitFor wait before giving up. They return as soon as
+// they succeed, so this only decides how slow a machine may be: a page's first
+// render, a quarter of a second at rest, takes longer than the default second
+// on one that is busy with a build. Kept under vitest's testTimeout, so that a
+// query that fails still says what it was looking for.
+configure({ asyncUtilTimeout: 5_000 });
 
 // What jsdom lacks and Radix popovers, menus, selects and dialogs call.
 function noop() {
