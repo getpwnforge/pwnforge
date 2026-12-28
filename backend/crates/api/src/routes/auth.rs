@@ -583,38 +583,23 @@ mod tests {
     use axum::body::Body;
     use axum::extract::ConnectInfo;
     use axum::http::{HeaderMap, Request, StatusCode, header};
-    use domain::entities::{auth_tokens, user_emails, users};
+    use domain::entities::{auth_tokens, refresh_tokens, user_emails, users};
     use redis::AsyncCommands;
     use sea_orm::{
         ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set,
     };
     use serde_json::{Value, json};
     use services::token_service::hash_opaque_token;
-    use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+    use std::net::{IpAddr, SocketAddr};
     use tower::ServiceExt;
     use uuid::Uuid;
 
     use crate::test_support::{
-        app, app_with_config, config, cookie_for, db, env_or, request_as, unique,
+        app, app_with_config, config, cookie_for, db, env_or, fresh_ip, ip_bucket, request_as,
+        unique,
     };
 
     const PASSWORD: &str = "a-long-test-password-1!";
-
-    /// A documentation address (RFC 3849) of its own per call, so no two
-    /// tests share a rate-limit bucket.
-    fn fresh_ip() -> IpAddr {
-        let id = Uuid::now_v7().as_u128();
-        IpAddr::V6(Ipv6Addr::new(
-            0x2001,
-            0x0db8,
-            0x0a11,
-            (id >> 64) as u16,
-            (id >> 48) as u16,
-            (id >> 32) as u16,
-            (id >> 16) as u16,
-            id as u16,
-        ))
-    }
 
     async fn redis() -> redis::aio::ConnectionManager {
         let client = redis::Client::open(env_or("REDIS_URL", "redis://127.0.0.1:6379"))
@@ -875,7 +860,7 @@ mod tests {
             "a request refused by Turnstile is not a failed password"
         );
         let by_ip: Option<i64> = redis
-            .get(format!("ratelimit:login:ip:{ip}"))
+            .get(format!("ratelimit:login:ip:{}", ip_bucket(ip)))
             .await
             .expect("GET");
         assert_eq!(by_ip, Some(12));
@@ -1002,7 +987,7 @@ mod tests {
         let app = app_with_config(&db, turnstile_on()).await;
         let mut redis = redis().await;
         let ip = fresh_ip();
-        let key = format!("ratelimit:login:ip:{ip}");
+        let key = format!("ratelimit:login:ip:{}", ip_bucket(ip));
         let _: () = redis.set_ex(&key, 30, 900).await.expect("SET");
 
         let (status, _, _) = post(
@@ -1015,6 +1000,50 @@ mod tests {
         .await;
         let _: () = redis.del(&key).await.expect("DEL");
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    /// The /64 is for counting only: the session keeps the client's address
+    /// whole, as nginx gave it.
+    #[tokio::test]
+    async fn a_session_keeps_the_whole_address_and_the_limit_its_network() {
+        let db = db().await;
+        let mut behind_nginx = config();
+        behind_nginx.behind_nginx = true;
+        let app = app_with_config(&db, behind_nginx).await;
+        let mut redis = redis().await;
+        let (user, username, _) = account(&db, true).await;
+        let client = fresh_ip();
+
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/v1/auth/login")
+            .header("content-type", "application/json")
+            .header("x-real-ip", client.to_string())
+            .body(Body::from(login_body(&username, PASSWORD, "").to_string()))
+            .expect("request must build");
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([172, 20, 0, 5], 0))));
+        let response = app.oneshot(request).await.expect("router must answer");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let session = refresh_tokens::Entity::find()
+            .filter(refresh_tokens::Column::UserId.eq(user))
+            .one(&db)
+            .await
+            .expect("the lookup must succeed")
+            .expect("signing in opens a session");
+        assert_eq!(session.ip_address.map(|network| network.ip()), Some(client));
+        assert_eq!(
+            session.ip_address.map(|network| network.prefix()),
+            Some(128)
+        );
+
+        let counted: Option<i64> = redis
+            .get(format!("ratelimit:login:ip:{}", ip_bucket(client)))
+            .await
+            .expect("GET");
+        assert_eq!(counted, Some(1));
     }
 
     /// A reset request refused by Turnstile counts against the IP, never
@@ -1049,7 +1078,7 @@ mod tests {
             "a failed challenge spends nothing of the address"
         );
         let by_ip: Option<i64> = redis
-            .get(format!("ratelimit:forgot:ip:{ip}"))
+            .get(format!("ratelimit:forgot:ip:{}", ip_bucket(ip)))
             .await
             .expect("GET");
         assert_eq!(by_ip, Some(4));
@@ -1136,7 +1165,7 @@ mod tests {
         let app = app(&db).await;
         let mut redis = redis().await;
         let ip = fresh_ip();
-        let key = format!("ratelimit:verify:ip:{ip}");
+        let key = format!("ratelimit:verify:ip:{}", ip_bucket(ip));
         let _: () = redis.set_ex(&key, 30, 3600).await.expect("SET");
 
         let (status, _, _) = post(
@@ -1159,7 +1188,7 @@ mod tests {
         let app = app(&db).await;
         let mut redis = redis().await;
         let ip = fresh_ip();
-        let key = format!("ratelimit:resend:ip:{ip}");
+        let key = format!("ratelimit:resend:ip:{}", ip_bucket(ip));
         let token = format!("made-up-{}", Uuid::now_v7().simple());
         let _: () = redis.set_ex(&key, 20, 3600).await.expect("SET");
 

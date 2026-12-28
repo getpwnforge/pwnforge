@@ -180,6 +180,10 @@ otherwise guess the current password as fast as the server runs Argon2, and
 make it run Argon2 as often. An invitation needs no more than a team of one's
 own, and each one mails the invitee.
 
+A client is one IPv4 address, or one IPv6 /64: whoever has an IPv6 connection
+has all of its addresses, and counted one by one they would be as many budgets.
+`rate_limit_service::ip_key` is the only way an address gets into a key.
+
 The invitation limits are per flow (team or workspace, by username or by
 address), each with one window per author and one per team or workspace.
 Under them sits one more, on the address mailed: three unsolicited mails a

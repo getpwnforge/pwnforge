@@ -72,27 +72,10 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use serde_json::{Value, json};
     use services::config::Config;
-    use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+    use std::net::SocketAddr;
     use tower::ServiceExt;
-    use uuid::Uuid;
 
-    use crate::test_support::{MailSink, app_with_config, db};
-
-    /// A documentation address (RFC 3849) of its own per call, so no two
-    /// tests share the contact form's rate-limit bucket.
-    fn fresh_ip() -> IpAddr {
-        let id = Uuid::now_v7().as_u128();
-        IpAddr::V6(Ipv6Addr::new(
-            0x2001,
-            0x0db8,
-            0xc07,
-            (id >> 64) as u16,
-            (id >> 48) as u16,
-            (id >> 32) as u16,
-            (id >> 16) as u16,
-            id as u16,
-        ))
-    }
+    use crate::test_support::{MailSink, app_with_config, db, fresh_ip};
 
     async fn contact(config: Config, email: &str) -> (StatusCode, Value) {
         let app = app_with_config(&db().await, config).await;

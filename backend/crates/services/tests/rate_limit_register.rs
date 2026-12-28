@@ -6,12 +6,17 @@
 //! (`REDIS_URL` is set for `cargo test` in ci.yml); locally the dev compose
 //! exposes one on the default port.
 
-use std::net::{IpAddr, Ipv6Addr};
-use std::sync::atomic::{AtomicU16, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
 use services::rate_limit_service::{self, RateLimitDecision};
+use uuid::Uuid;
+
+#[path = "common/address.rs"]
+mod address;
+
+use address::{fresh_ip, ip_bucket};
 
 /// Mirrors `REGISTER_IP_LIMIT` in rate_limit_service. Kept as a literal so a
 /// change to the production limit fails these tests loudly rather than
@@ -48,45 +53,11 @@ async fn connect_redis() -> ConnectionManager {
     conn
 }
 
-/// A fresh address per call, unique across runs as well as within one.
-///
-/// The limiter keys on the address and the window is an hour, so a counter
-/// that restarts at zero every run would hand the second run of the day the
-/// exact buckets the first one already filled, so the tests would pass once
-/// and then fail for the next hour. Uniqueness has to outlive the process, so the
-/// address mixes in the wall clock and the pid rather than just a counter.
-///
-/// 2001:db8::/32 is the RFC 3849 documentation prefix: reserved, never
-/// routable, and it leaves 96 bits to fill, which is room enough that two runs
-/// colliding is not a thing that happens.
-fn unique_ip() -> IpAddr {
-    static COUNTER: AtomicU16 = AtomicU16::new(0);
-    let nth = COUNTER.fetch_add(1, Ordering::Relaxed);
-
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("the system clock must be past the epoch")
-        .as_nanos() as u64;
-
-    let pid = std::process::id();
-
-    IpAddr::V6(Ipv6Addr::new(
-        0x2001,
-        0x0db8,
-        (pid >> 16) as u16,
-        pid as u16,
-        (nanos >> 48) as u16,
-        (nanos >> 32) as u16,
-        (nanos >> 16) as u16,
-        nth,
-    ))
-}
-
 /// Positive: a caller under the limit is let through every time.
 #[tokio::test]
 async fn register_under_the_limit_is_allowed() {
     let mut redis = connect_redis().await;
-    let ip = unique_ip();
+    let ip = fresh_ip();
 
     for attempt in 1..=REGISTER_IP_LIMIT {
         let decision = rate_limit_service::check_register_attempt(&mut redis, ip)
@@ -105,7 +76,7 @@ async fn register_under_the_limit_is_allowed() {
 #[tokio::test]
 async fn register_over_the_limit_is_refused_with_a_retry_delay() {
     let mut redis = connect_redis().await;
-    let ip = unique_ip();
+    let ip = fresh_ip();
 
     for _ in 0..REGISTER_IP_LIMIT {
         rate_limit_service::check_register_attempt(&mut redis, ip)
@@ -136,8 +107,8 @@ async fn register_over_the_limit_is_refused_with_a_retry_delay() {
 #[tokio::test]
 async fn register_limit_is_scoped_to_one_address() {
     let mut redis = connect_redis().await;
-    let exhausted = unique_ip();
-    let untouched = unique_ip();
+    let exhausted = fresh_ip();
+    let untouched = fresh_ip();
 
     for _ in 0..=REGISTER_IP_LIMIT {
         rate_limit_service::check_register_attempt(&mut redis, exhausted)
@@ -153,4 +124,108 @@ async fn register_limit_is_scoped_to_one_address() {
         matches!(decision, RateLimitDecision::Allowed),
         "a second address must keep its own quota"
     );
+}
+
+/// The same host part, or another, in the network of `ip`: what a client with
+/// one IPv6 connection picks from at will.
+fn neighbour(ip: IpAddr, host: u64) -> IpAddr {
+    let IpAddr::V6(address) = ip else {
+        panic!("an IPv6 address");
+    };
+    let network = address.to_bits() & !u128::from(u64::MAX);
+    IpAddr::V6(Ipv6Addr::from_bits(network | u128::from(host)))
+}
+
+/// Changing address inside one's own /64 buys nothing; the /64 next to it is
+/// someone else.
+#[tokio::test]
+async fn the_addresses_of_one_ipv6_network_share_one_limit() {
+    let mut redis = connect_redis().await;
+    let ip = fresh_ip();
+
+    for host in 1..=REGISTER_IP_LIMIT {
+        let decision =
+            rate_limit_service::check_register_attempt(&mut redis, neighbour(ip, host.into()))
+                .await
+                .expect("the limiter must answer while Redis is up");
+        assert!(matches!(decision, RateLimitDecision::Allowed), "{host}");
+    }
+
+    let same = rate_limit_service::check_register_attempt(&mut redis, neighbour(ip, u64::MAX))
+        .await
+        .expect("the limiter must answer while Redis is up");
+    assert!(
+        matches!(same, RateLimitDecision::Limited { .. }),
+        "a new address of the same /64 is the same client"
+    );
+
+    let IpAddr::V6(address) = ip else {
+        panic!("an IPv6 address");
+    };
+    let next = IpAddr::V6(Ipv6Addr::from_bits(address.to_bits() ^ (1 << 64)));
+    let other = rate_limit_service::check_register_attempt(&mut redis, next)
+        .await
+        .expect("the limiter must answer while Redis is up");
+    assert!(
+        matches!(other, RateLimitDecision::Allowed),
+        "the /64 next to it is another client"
+    );
+}
+
+/// `::ffff:a.b.c.d` is `a.b.c.d`: one client, one window, and not the window
+/// of every other IPv4 client, whose mapped forms are all in one /64.
+#[tokio::test]
+async fn an_ipv4_client_has_one_limit_however_it_is_written() {
+    let mut redis = connect_redis().await;
+    // 240.0.0.0/4 is reserved: no real client's bucket.
+    let address = Ipv4Addr::from_bits(0xf000_0000 | (Uuid::now_v7().as_u128() as u32 >> 4));
+    let (plain, mapped) = (IpAddr::V4(address), IpAddr::V6(address.to_ipv6_mapped()));
+
+    for _ in 0..2 {
+        for ip in [plain, mapped] {
+            rate_limit_service::check_register_attempt(&mut redis, ip)
+                .await
+                .expect("the limiter must answer while Redis is up");
+        }
+    }
+
+    let counted: Option<u32> = redis
+        .get(format!("ratelimit:register:ip:{address}"))
+        .await
+        .expect("GET must answer");
+    assert_eq!(counted, Some(4));
+}
+
+/// Every per-IP window counts the /64, under the name written here.
+#[tokio::test]
+async fn every_ip_window_counts_ipv6_clients_by_network() {
+    let mut redis = connect_redis().await;
+
+    macro_rules! counts_the_network {
+        ($($check:ident => $prefix:literal),* $(,)?) => {$(
+            let ip = fresh_ip();
+            for host in 1..=2 {
+                rate_limit_service::$check(&mut redis, neighbour(ip, host))
+                    .await
+                    .expect("the limiter must answer while Redis is up");
+            }
+            let counted: Option<u32> = redis
+                .get(format!("ratelimit:{}:{}", $prefix, ip_bucket(ip)))
+                .await
+                .expect("GET must answer");
+            assert_eq!(counted, Some(2), stringify!($check));
+        )*};
+    }
+    counts_the_network! {
+        check_register_attempt => "register:ip",
+        check_login_ip => "login:ip",
+        check_password_forgot_ip => "forgot:ip",
+        check_password_reset => "reset:ip",
+        check_email_resend_ip => "resend:ip",
+        check_email_verify_ip => "verify:ip",
+        check_setup_attempt => "setup:ip",
+        check_setup_test_email => "setup:test_email:ip",
+        check_setup_validate => "setup:validate:ip",
+        check_contact_attempt => "contact:ip",
+    }
 }

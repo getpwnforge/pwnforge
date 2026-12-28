@@ -286,29 +286,13 @@ mod tests {
     use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
     use serde_json::{Value, json};
     use services::instance_service::SETTINGS_ID;
-    use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+    use std::net::SocketAddr;
     use tower::ServiceExt;
     use uuid::Uuid;
 
-    use crate::test_support::{app_with_setup_token, in_database_before_setup};
+    use crate::test_support::{app_with_setup_token, fresh_ip, in_database_before_setup};
 
     const TOKEN: &str = "a-setup-token-for-these-tests-only";
-
-    /// A documentation address (RFC 3849) of its own per call, so no two
-    /// requests share a rate-limit bucket.
-    fn fresh_ip() -> IpAddr {
-        let id = Uuid::now_v7().as_u128();
-        IpAddr::V6(Ipv6Addr::new(
-            0x2001,
-            0x0db8,
-            0x5e7,
-            (id >> 64) as u16,
-            (id >> 48) as u16,
-            (id >> 32) as u16,
-            (id >> 16) as u16,
-            id as u16,
-        ))
-    }
 
     /// A username of its own, at most 32 characters.
     fn name() -> String {

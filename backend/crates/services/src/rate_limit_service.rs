@@ -2,7 +2,7 @@
 use crate::token_service::hash_opaque_token;
 use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use uuid::Uuid;
 
 // --- Register ---
@@ -504,8 +504,28 @@ fn most_restrictive(a: RateLimitDecision, b: RateLimitDecision) -> RateLimitDeci
     }
 }
 
+/// How a client's address appears in every per-IP key, and the only way one
+/// gets there: an IPv4 address whole, an IPv6 one by its /64.
+///
+/// A /64 is the smallest network an IPv6 customer gets, so it is one client:
+/// counted by address, each has 2^64 budgets. Not by a larger network, which
+/// some providers share between customers. An IPv4 address in its IPv6 form,
+/// `::ffff:192.0.2.1`, is that IPv4 address: all of them are in one /64.
+///
+/// Only for the keys. What is recorded (sessions, audit) keeps the address
+/// whole.
+fn ip_key(ip: IpAddr) -> String {
+    match ip.to_canonical() {
+        IpAddr::V4(address) => address.to_string(),
+        IpAddr::V6(address) => {
+            let [a, b, c, d, ..] = address.segments();
+            format!("{}/64", Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0))
+        }
+    }
+}
+
 fn register_ip_key(ip: IpAddr) -> String {
-    format!("ratelimit:register:ip:{ip}")
+    format!("ratelimit:register:ip:{}", ip_key(ip))
 }
 
 /// Hashed rather than stored raw: the identifier is often an email address, and
@@ -518,7 +538,7 @@ fn login_identifier_key(identifier: &str) -> String {
 }
 
 fn login_ip_key(ip: IpAddr) -> String {
-    format!("ratelimit:login:ip:{ip}")
+    format!("ratelimit:login:ip:{}", ip_key(ip))
 }
 
 fn forgot_email_key(email: &str) -> String {
@@ -529,19 +549,19 @@ fn forgot_email_key(email: &str) -> String {
 }
 
 fn forgot_ip_key(ip: IpAddr) -> String {
-    format!("ratelimit:forgot:ip:{ip}")
+    format!("ratelimit:forgot:ip:{}", ip_key(ip))
 }
 
 fn reset_ip_key(ip: IpAddr) -> String {
-    format!("ratelimit:reset:ip:{ip}")
+    format!("ratelimit:reset:ip:{}", ip_key(ip))
 }
 
 fn email_resend_ip_key(ip: IpAddr) -> String {
-    format!("ratelimit:resend:ip:{ip}")
+    format!("ratelimit:resend:ip:{}", ip_key(ip))
 }
 
 fn email_verify_ip_key(ip: IpAddr) -> String {
-    format!("ratelimit:verify:ip:{ip}")
+    format!("ratelimit:verify:ip:{}", ip_key(ip))
 }
 
 fn password_change_key(user_id: Uuid) -> String {
@@ -557,19 +577,19 @@ fn email_resend_burst_key(token_hash: &str) -> String {
 }
 
 fn setup_ip_key(ip: IpAddr) -> String {
-    format!("ratelimit:setup:ip:{ip}")
+    format!("ratelimit:setup:ip:{}", ip_key(ip))
 }
 
 fn setup_test_email_ip_key(ip: IpAddr) -> String {
-    format!("ratelimit:setup:test_email:ip:{ip}")
+    format!("ratelimit:setup:test_email:ip:{}", ip_key(ip))
 }
 
 fn setup_validate_ip_key(ip: IpAddr) -> String {
-    format!("ratelimit:setup:validate:ip:{ip}")
+    format!("ratelimit:setup:validate:ip:{}", ip_key(ip))
 }
 
 fn contact_ip_key(ip: IpAddr) -> String {
-    format!("ratelimit:contact:ip:{ip}")
+    format!("ratelimit:contact:ip:{}", ip_key(ip))
 }
 
 // Not hashed, unlike the login and password-reset keys: a user id is already

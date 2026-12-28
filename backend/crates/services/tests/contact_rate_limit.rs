@@ -10,9 +10,6 @@
 //! for `cargo test` in ci.yml); locally `make test-backend` points at the dev
 //! compose.
 
-use std::net::{IpAddr, Ipv6Addr};
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use domain::dto::contact::ContactRequest;
 use domain::types::ContactCategory;
 use redis::AsyncCommands;
@@ -22,8 +19,12 @@ use services::config::Config;
 use services::contact_service::{self, ContactError};
 use services::rate_limit_service;
 
+#[path = "common/address.rs"]
+mod address;
 #[path = "common/config.rs"]
 mod config;
+
+use address::{fresh_ip, ip_bucket};
 
 async fn connect_redis() -> ConnectionManager {
     let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
@@ -32,27 +33,6 @@ async fn connect_redis() -> ConnectionManager {
     ConnectionManager::new(client)
         .await
         .expect("a Redis instance must be reachable")
-}
-
-/// A documentation address (RFC 3849) unique to this run, so the key below
-/// is nobody else's.
-fn fresh_address() -> IpAddr {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("the system clock must be past the epoch")
-        .as_nanos() as u64;
-    let pid = std::process::id();
-
-    IpAddr::V6(Ipv6Addr::new(
-        0x2001,
-        0x0db8,
-        0xc0,
-        pid as u16,
-        (nanos >> 48) as u16,
-        (nanos >> 32) as u16,
-        (nanos >> 16) as u16,
-        nanos as u16,
-    ))
 }
 
 /// Turnstile off and mail on the console: if the limiter let the request
@@ -67,8 +47,8 @@ fn config() -> Config {
 #[tokio::test]
 async fn a_limiter_that_cannot_answer_refuses_the_message() {
     let mut redis = connect_redis().await;
-    let ip = fresh_address();
-    let key = format!("ratelimit:contact:ip:{ip}");
+    let ip = fresh_ip();
+    let key = format!("ratelimit:contact:ip:{}", ip_bucket(ip));
 
     // The key the limiter counts under, checked rather than assumed: if its
     // name drifted, the poison below would miss and the request would pass.
