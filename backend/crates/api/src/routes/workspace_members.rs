@@ -123,7 +123,7 @@ async fn list_exclusions(
     request_body = SetMemberRoleRequest,
     security(("access_token" = [])),
     responses(
-        (status = 204, description = "Role set: an override of the team role for a team member, the role itself for a guest"),
+        (status = 204, description = "Role set: an override of the team role for a team member, the role itself for a guest. The invitations to this workspace they sent are cancelled if they may no longer invite"),
         (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 403, description = "insufficient_role: below Admin, or an Admin whose target is at or above Admin before or after the change. target_is_self, target_is_captain", body = SimpleErrorResponse),
@@ -158,7 +158,7 @@ async fn set_role(
     ),
     security(("access_token" = [])),
     responses(
-        (status = 204, description = "Back to the team role; idempotent, and an exclusion is left in place"),
+        (status = 204, description = "Back to the team role; idempotent, and an exclusion is left in place. The invitations to this workspace they sent are cancelled if they may no longer invite"),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 403, description = "insufficient_role: below Admin, or an Admin whose target is at or above Admin before or after the change. target_is_self, target_is_captain", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it. member_not_found: neither on the team nor a guest", body = SimpleErrorResponse),
@@ -184,7 +184,7 @@ async fn clear_role_override(
     ),
     security(("access_token" = [])),
     responses(
-        (status = 204, description = "Excluded from this workspace, team membership kept; idempotent. Allowed on an archived workspace, since it only takes access away"),
+        (status = 204, description = "Excluded from this workspace, team membership kept; idempotent. The invitations to it they sent are cancelled. Allowed on an archived workspace, since it only takes access away"),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 403, description = "insufficient_role: below Admin, or an Admin whose target is at or above Admin before the change. target_is_self, target_is_captain", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it. member_not_found: neither on the team nor a guest", body = SimpleErrorResponse),
@@ -258,7 +258,7 @@ async fn remove_guest(
     params(("slug" = String, Path, description = "Workspace slug")),
     security(("access_token" = [])),
     responses(
-        (status = 204, description = "The caller no longer has access: a guest's place is removed, a team member is excluded, their team membership kept, until the Captain or an Admin lifts it. The one member write made on oneself, allowed on an archived workspace"),
+        (status = 204, description = "The caller no longer has access: a guest's place is removed, a team member is excluded, their team membership kept, until the Captain or an Admin lifts it. The invitations to it they sent are cancelled. The one member write made on oneself, allowed on an archived workspace"),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it", body = SimpleErrorResponse),
         (status = 409, description = "workspace_is_solo, or captain_must_transfer: the Captain holds every workspace of the team and cannot leave one", body = SimpleErrorResponse),

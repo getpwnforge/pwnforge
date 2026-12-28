@@ -29,8 +29,11 @@ use crate::email_service::InvitationKind;
 use crate::instance_service::InstanceError;
 use crate::invitation_service::{self, CreatedInvitation, InvitationMail, MailOutcome};
 use crate::object_purge_service::{self, ObjectsToPurge};
+use crate::permissions_service::PermissionsError;
 use crate::storage_service::{AvatarKind, ObjectStore};
-use crate::{auth_service, departure_service, slug_service, token_service};
+use crate::{
+    auth_service, departure_service, slug_service, token_service, workspace_invitation_service,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum TeamError {
@@ -39,6 +42,9 @@ pub enum TeamError {
 
     #[error(transparent)]
     Audit(#[from] AuditError),
+
+    #[error(transparent)]
+    Permissions(#[from] PermissionsError),
 
     #[error("team not found")]
     TeamNotFound,
@@ -502,7 +508,8 @@ pub async fn add_member(
 /// hands through `transfer_captaincy`.
 ///
 /// Below Admin, the invitations to the team they issued go with the role:
-/// they may issue none any more.
+/// they may issue none any more. So do the guest invitations they have
+/// pending on the team's workspaces where the new role lets them send none.
 pub async fn change_member_role(
     db: &DatabaseConnection,
     team_id: Uuid,
@@ -542,6 +549,7 @@ pub async fn change_member_role(
     if new_role.level() < TeamRole::Admin.level() {
         departure_service::revoke_issued_by(&txn, user_id, Some(team_id)).await?;
     }
+    workspace_invitation_service::close_without_right_in_team(&txn, team_id, user_id).await?;
     txn.commit().await?;
 
     Ok(updated_member)
@@ -555,8 +563,9 @@ pub async fn change_member_role(
 /// an invitation that names them, issued after this by an Admin (see
 /// `departure_service::may_bring_back`).
 ///
-/// The invitations to this team they issued go too: they may issue none any
-/// more. So do the ones still addressed to them, which could no longer bring
+/// The invitations to this team they issued go too, and the guest invitations
+/// they have pending on its workspaces: they may issue none any more. So do
+/// the ones to the team still addressed to them, which could no longer bring
 /// them back and would hold the place of the next one.
 pub async fn remove_member(
     db: &DatabaseConnection,
@@ -609,6 +618,7 @@ pub async fn remove_member(
     let role = TeamRole::from_str(&member.role).unwrap_or(TeamRole::Viewer);
     departure_service::record(&txn, team_id, user_id, role).await?;
     departure_service::revoke_at_departure(&txn, team_id, user_id).await?;
+    workspace_invitation_service::close_without_right_in_team(&txn, team_id, user_id).await?;
 
     txn.commit().await?;
 

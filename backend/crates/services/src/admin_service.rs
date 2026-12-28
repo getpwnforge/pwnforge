@@ -12,6 +12,7 @@ use crate::{
     storage_service::{AvatarKind, ObjectStore},
     suspension_cache,
     team_service::{self, Succession, TeamError},
+    workspace_invitation_service,
     workspace_service::{self, WorkspaceError},
 };
 use chrono::{DateTime, Duration, Utc};
@@ -1147,6 +1148,7 @@ async fn delete_account_rows<C: ConnectionTrait>(
     // On every team, as leaving one revokes them (`team_service::remove_member`).
     // The foreign key alone would keep them, without an author.
     departure_service::revoke_issued_by(conn, user_id, None).await?;
+    workspace_invitation_service::close_on_account_deletion(conn, user_id).await?;
 
     objects.add(ObjectsToPurge::avatar(AvatarKind::User, user_id));
     users::Entity::delete_by_id(user_id).exec(conn).await?;

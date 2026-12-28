@@ -276,7 +276,7 @@ async fn preview_invitation(
         (status = 200, description = "Joined as a guest with the invited role", body = WorkspaceResponse),
         (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
-        (status = 404, description = "invitation_not_found: the same for an unknown token, one addressed to another account (or to an address the caller has not verified), and one for a workspace the caller left the team excluded from", body = SimpleErrorResponse),
+        (status = 404, description = "invitation_not_found: the same for an unknown token, one addressed to another account (or to an address the caller has not verified), one for a workspace the caller left the team excluded from, and one whose author may no longer invite there", body = SimpleErrorResponse),
         (status = 409, description = "invitation_not_pending (accepted, declined or cancelled), already_member (joined the team or became a guest meanwhile), or workspace_archived", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed, invalid_body, or invitation_expired", body = UnprocessableErrorResponse),
@@ -303,7 +303,7 @@ async fn accept_invitation_by_token(
     responses(
         (status = 200, description = "Joined as a guest with the invited role", body = WorkspaceResponse),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
-        (status = 404, description = "invitation_not_found: the same for an unknown invitation, one addressed to another account (or to an address the caller has not verified), and one for a workspace the caller left the team excluded from", body = SimpleErrorResponse),
+        (status = 404, description = "invitation_not_found: the same for an unknown invitation, one addressed to another account (or to an address the caller has not verified), one for a workspace the caller left the team excluded from, and one whose author may no longer invite there", body = SimpleErrorResponse),
         (status = 409, description = "invitation_not_pending (accepted, declined or cancelled), already_member (joined the team or became a guest meanwhile), or workspace_archived", body = SimpleErrorResponse),
         (status = 422, description = "invitation_expired", body = UnprocessableErrorResponse),
     )
@@ -1561,5 +1561,55 @@ mod tests {
         assert_eq!(row["status"], json!("cancelled"));
         assert_eq!(row["cancel_reason"], json!("revoked"));
         assert_eq!(row["invited_email"], json!(null));
+    }
+
+    /// An invitation ends with its author's right to send it: cancelled like
+    /// any other in the history, and unknown to its invitee, by id as by the
+    /// mail's link. One withdrawn by an author who may still invite is told
+    /// apart, as before.
+    #[tokio::test]
+    async fn an_invitation_ends_with_its_authors_right() {
+        let db = db().await;
+        let app = app(&db).await;
+        let f = fixture(&db).await;
+        let invitee = create_user(&db).await;
+        let sent = invite_username(&app, &db, &f, f.member, invitee, "member").await;
+        let token = known_token(&db, &sent).await;
+        let withdrawn = invite_username(&app, &db, &f, f.admin, f.outsider, "member").await;
+        let withdraw = uri(&f, &format!("/invitations/{}", id_of(&withdrawn)));
+        let (status, _) = request_as(&app, "DELETE", &withdraw, Some(f.admin), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        let (status, body) = request_as(
+            &app,
+            "PATCH",
+            &uri(&f, &format!("/members/{}", f.member)),
+            Some(f.captain),
+            Some(json!({ "role": "viewer" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+        assert!(pending_ids(&app, invitee).await.is_empty());
+        let accept = |id: String| format!("/api/v1/workspaces/invitations/{id}/accept");
+        let by_token = json!({ "token": token });
+        for (uri, body) in [
+            (accept(id_of(&sent)), None),
+            ("/api/v1/workspaces/join".to_owned(), Some(by_token)),
+        ] {
+            let (status, body) = request_as(&app, "POST", &uri, Some(invitee), body).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
+            assert_eq!(body, json!({ "error": "invitation_not_found" }));
+        }
+        let uri = accept(id_of(&withdrawn));
+        let (status, body) = request_as(&app, "POST", &uri, Some(f.outsider), None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"], "invitation_not_pending");
+
+        let history = list(&app, &f, f.captain, "").await;
+        let row = history.iter().find(|row| row["id"] == sent["id"]);
+        let row = row.expect("the invitation stays as history");
+        assert_eq!(row["status"], json!("cancelled"));
+        assert_eq!(row["cancel_reason"], json!("revoked"));
     }
 }

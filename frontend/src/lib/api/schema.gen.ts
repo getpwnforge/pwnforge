@@ -3864,7 +3864,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Member removed */
+            /** @description Member removed, and the invitations they sent cancelled, to the team and as guests to its workspaces */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -3916,7 +3916,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Member role updated */
+            /** @description Member role updated. The invitations they sent, to the team or as guests to its workspaces, are cancelled where the new role no longer allows them */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -4303,7 +4303,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description invitation_not_found: the same for an unknown invitation, one addressed to another account (or to an address the caller has not verified), and one for a workspace the caller left the team excluded from */
+            /** @description invitation_not_found: the same for an unknown invitation, one addressed to another account (or to an address the caller has not verified), one for a workspace the caller left the team excluded from, and one whose author may no longer invite there */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -4429,7 +4429,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description invitation_not_found: the same for an unknown token, one addressed to another account (or to an address the caller has not verified), and one for a workspace the caller left the team excluded from */
+            /** @description invitation_not_found: the same for an unknown token, one addressed to another account (or to an address the caller has not verified), one for a workspace the caller left the team excluded from, and one whose author may no longer invite there */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -5133,7 +5133,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The caller no longer has access: a guest's place is removed, a team member is excluded, their team membership kept, until the Captain or an Admin lifts it. The one member write made on oneself, allowed on an archived workspace */
+            /** @description The caller no longer has access: a guest's place is removed, a team member is excluded, their team membership kept, until the Captain or an Admin lifts it. The invitations to it they sent are cancelled. The one member write made on oneself, allowed on an archived workspace */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -5240,7 +5240,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Role set: an override of the team role for a team member, the role itself for a guest */
+            /** @description Role set: an override of the team role for a team member, the role itself for a guest. The invitations to this workspace they sent are cancelled if they may no longer invite */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -5326,7 +5326,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Excluded from this workspace, team membership kept; idempotent. Allowed on an archived workspace, since it only takes access away */
+            /** @description Excluded from this workspace, team membership kept; idempotent. The invitations to it they sent are cancelled. Allowed on an archived workspace, since it only takes access away */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -5462,7 +5462,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Back to the team role; idempotent, and an exclusion is left in place */
+            /** @description Back to the team role; idempotent, and an exclusion is left in place. The invitations to this workspace they sent are cancelled if they may no longer invite */
             204: {
                 headers: {
                     [name: string]: unknown;

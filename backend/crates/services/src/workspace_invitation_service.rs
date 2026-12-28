@@ -9,10 +9,10 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Duration, Utc};
 use redis::aio::ConnectionManager;
-use sea_orm::sea_query::{Expr, LockType};
+use sea_orm::sea_query::{Expr, LockType, Query};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbErr, EntityTrait,
-    QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbErr,
+    EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait,
 };
 use uuid::Uuid;
 
@@ -28,6 +28,7 @@ use crate::background::Shutdown;
 use crate::config::Config;
 use crate::email_service::InvitationKind;
 use crate::invitation_service::{self, CreatedInvitation, InvitationMail, MailOutcome};
+use crate::permissions_service::PermissionsError;
 use crate::workspace_service::{self, WorkspaceError};
 use crate::{auth_service, departure_service, permissions_service, token_service};
 
@@ -85,26 +86,39 @@ fn team_of(workspace: &workspaces::Model) -> Result<Uuid> {
 
 /// Who may invite: a member of the workspace's team whose access here is at
 /// least Member. A Viewer, by team role or by override, may not, nor may a
-/// guest, whatever their role: inviting is the team's to do.
-async fn require_inviter<C: ConnectionTrait>(
+/// guest, whatever their role: inviting is the team's to do. `None` for
+/// someone who may not, and otherwise their access.
+///
+/// An invitation lasts as long as its author passes this rule, so it is read
+/// again whenever their access changes (`close_without_right`) and when the
+/// invitation is accepted.
+async fn inviting_access<C: ConnectionTrait>(
     conn: &C,
     workspace: &workspaces::Model,
-    team_id: Uuid,
     user_id: Uuid,
-) -> Result<Membership> {
+) -> std::result::Result<Option<Membership>, PermissionsError> {
+    let Some(team_id) = workspace.team_id else {
+        return Ok(None);
+    };
     let on_team = team_members::Entity::find_by_id((team_id, user_id))
         .one(conn)
         .await?
         .is_some();
-    let membership = permissions_service::effective_role(conn, user_id, workspace)
+    let membership = permissions_service::effective_role(conn, user_id, workspace).await?;
+
+    Ok((on_team && membership.satisfies(TeamRole::Member)).then_some(membership))
+}
+
+/// `inviting_access`, as the refusal the routes answer.
+async fn require_inviter<C: ConnectionTrait>(
+    conn: &C,
+    workspace: &workspaces::Model,
+    user_id: Uuid,
+) -> Result<Membership> {
+    Ok(inviting_access(conn, workspace, user_id)
         .await
-        .map_err(WorkspaceError::from)?;
-
-    if !on_team || !membership.satisfies(TeamRole::Member) {
-        return Err(WorkspaceError::InsufficientRole.into());
-    }
-
-    Ok(membership)
+        .map_err(WorkspaceError::from)?
+        .ok_or(WorkspaceError::InsufficientRole)?)
 }
 
 fn is_admin(membership: Membership) -> bool {
@@ -289,9 +303,9 @@ pub async fn ensure_can_invite(
     workspace: &workspaces::Model,
     actor_id: Uuid,
 ) -> Result<()> {
-    let team_id = team_of(workspace)?;
+    team_of(workspace)?;
     workspace_service::ensure_writable(workspace)?;
-    require_inviter(db, workspace, team_id, actor_id).await?;
+    require_inviter(db, workspace, actor_id).await?;
     Ok(())
 }
 
@@ -312,7 +326,9 @@ pub async fn ensure_can_invite(
 /// not, and the mail goes out either way (see `invitation_service`). Run in
 /// one transaction with the workspace row locked, as `archive_workspace`
 /// locks it: an invitation is either created before an archive, and then
-/// cancelled by it, or sees the archive and is refused.
+/// cancelled by it, or sees the archive and is refused. The author's team
+/// row is locked too, so the same holds of a change that ends their right to
+/// invite.
 pub async fn create_invitation(
     db: &DatabaseConnection,
     redis: &mut ConnectionManager,
@@ -321,7 +337,15 @@ pub async fn create_invitation(
     actor_id: Uuid,
     input: CreateWorkspaceInvitationRequest,
 ) -> Result<CreatedInvitation<WorkspaceInvitationResponse>> {
+    // Looked up first, to lock both accounts before the workspace. An unknown
+    // username is refused in its turn, after the author's own refusals.
+    let named = match &input.username {
+        Some(username) => auth_service::find_user_by_username(db, username).await?,
+        None => None,
+    };
+
     let txn = db.begin().await?;
+    departure_service::lock_accounts(&txn, [actor_id].into_iter().chain(named)).await?;
 
     let workspace = workspaces::Entity::find_by_id(workspace_id)
         .lock(LockType::NoKeyUpdate)
@@ -330,20 +354,21 @@ pub async fn create_invitation(
         .ok_or(WorkspaceError::WorkspaceNotFound)?;
     let team_id = team_of(&workspace)?;
     workspace_service::ensure_writable(&workspace)?;
-    let inviter = require_inviter(&txn, &workspace, team_id, actor_id).await?;
+
+    team_members::Entity::find_by_id((team_id, actor_id))
+        .lock_shared()
+        .one(&txn)
+        .await?;
+    let inviter = require_inviter(&txn, &workspace, actor_id).await?;
 
     let invited_email = input
         .invited_email
         .as_deref()
         .map(auth_service::normalize_email);
-    let invited_user_id = match &input.username {
-        Some(username) => Some(
-            auth_service::find_user_by_username(db, username)
-                .await?
-                .ok_or(WorkspaceInvitationError::InvitedUserNotFound)?,
-        ),
-        None => None,
-    };
+    if input.username.is_some() && named.is_none() {
+        return Err(WorkspaceInvitationError::InvitedUserNotFound);
+    }
+    let invited_user_id = named;
 
     // By address, the account that has it verified, if any. Looked up only
     // to refuse inviting someone who is already here, which the author can
@@ -467,8 +492,8 @@ pub async fn list_invitations(
     workspace: &workspaces::Model,
     actor_id: Uuid,
 ) -> Result<Vec<WorkspaceInvitationResponse>> {
-    let team_id = team_of(workspace)?;
-    let membership = require_inviter(db, workspace, team_id, actor_id).await?;
+    team_of(workspace)?;
+    let membership = require_inviter(db, workspace, actor_id).await?;
 
     let mut query = workspace_invitations::Entity::find()
         .filter(workspace_invitations::Column::WorkspaceId.eq(workspace.id))
@@ -586,17 +611,113 @@ pub(crate) async fn close_on_guest_removal<C: ConnectionTrait>(
     cancel_pending(conn, workspace_id, theirs, CancelReason::Revoked).await
 }
 
+/// Cancels what `author_id` still has pending in `workspace`, unless they may
+/// still invite there. Called in the transaction that changed their access,
+/// once it is written: the rule is read as the change leaves it. The guests
+/// they already brought in stay.
+pub(crate) async fn close_without_right(
+    txn: &DatabaseTransaction,
+    workspace: &workspaces::Model,
+    author_id: Uuid,
+) -> std::result::Result<(), PermissionsError> {
+    if inviting_access(txn, workspace, author_id).await?.is_none() {
+        cancel_issued_by(txn, workspace.id, author_id).await?;
+    }
+    Ok(())
+}
+
+/// `close_without_right` on every workspace of a team, for a change to the
+/// team role or its end. Each workspace is read apart: an override there may
+/// keep the right the team role no longer gives.
+pub(crate) async fn close_without_right_in_team(
+    txn: &DatabaseTransaction,
+    team_id: Uuid,
+    author_id: Uuid,
+) -> std::result::Result<(), PermissionsError> {
+    let of_the_team = workspaces::Column::TeamId.eq(team_id);
+    for workspace in lock_invited_to(txn, author_id, of_the_team.into()).await? {
+        close_without_right(txn, &workspace, author_id).await?;
+    }
+    Ok(())
+}
+
+/// Cancels everything `author_id` still has pending, their account being
+/// deleted by the caller's transaction. Before the account goes: the foreign
+/// key would leave the invitations pending, without an author.
+pub(crate) async fn close_on_account_deletion<C: ConnectionTrait>(
+    conn: &C,
+    author_id: Uuid,
+) -> std::result::Result<(), DbErr> {
+    for workspace in lock_invited_to(conn, author_id, sea_orm::Condition::all()).await? {
+        cancel_issued_by(conn, workspace.id, author_id).await?;
+    }
+    Ok(())
+}
+
+/// The workspaces among `which` where `author_id` has invitations pending,
+/// locked in id order before any of those is touched: deleting a workspace
+/// takes its row first, then its invitations by cascade.
+async fn lock_invited_to<C: ConnectionTrait>(
+    conn: &C,
+    author_id: Uuid,
+    which: sea_orm::Condition,
+) -> std::result::Result<Vec<workspaces::Model>, DbErr> {
+    let invited_to = Query::select()
+        .column(workspace_invitations::Column::WorkspaceId)
+        .from(workspace_invitations::Entity)
+        .and_where(workspace_invitations::Column::InvitedBy.eq(author_id))
+        .and_where(workspace_invitations::Column::Status.eq(InvitationStatus::Pending.as_str()))
+        .to_owned();
+
+    workspaces::Entity::find()
+        .filter(which)
+        .filter(workspaces::Column::Id.in_subquery(invited_to))
+        .order_by_asc(workspaces::Column::Id)
+        .lock(LockType::KeyShare)
+        .all(conn)
+        .await
+}
+
+async fn cancel_issued_by<C: ConnectionTrait>(
+    conn: &C,
+    workspace_id: Uuid,
+    author_id: Uuid,
+) -> std::result::Result<(), DbErr> {
+    let theirs = workspace_invitations::Column::InvitedBy.eq(author_id);
+    cancel_pending(conn, workspace_id, theirs.into(), CancelReason::Revoked).await
+}
+
 /// Cancels, for `reason`, the pending invitations of `workspace_id` that
 /// `matching` selects. Those already past their date are recorded as expired
 /// instead, which is what they were.
+///
+/// The rows are locked in id order first: two cancellations can meet on the
+/// same ones, an invitation being one person's to have sent and another's to
+/// have received.
 async fn cancel_pending<C: ConnectionTrait>(
     conn: &C,
     workspace_id: Uuid,
     matching: sea_orm::Condition,
     reason: CancelReason,
 ) -> std::result::Result<(), DbErr> {
+    let ids: Vec<Uuid> = workspace_invitations::Entity::find()
+        .select_only()
+        .column(workspace_invitations::Column::Id)
+        .filter(workspace_invitations::Column::WorkspaceId.eq(workspace_id))
+        .filter(workspace_invitations::Column::Status.eq(InvitationStatus::Pending.as_str()))
+        .filter(matching)
+        .order_by_asc(workspace_invitations::Column::Id)
+        .lock_exclusive()
+        .into_tuple()
+        .all(conn)
+        .await?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let locked = sea_orm::Condition::all().add(workspace_invitations::Column::Id.is_in(ids));
+
     let now = Utc::now();
-    expire_pending(conn, workspace_id, matching.clone(), now).await?;
+    expire_pending(conn, workspace_id, locked.clone(), now).await?;
 
     workspace_invitations::Entity::update_many()
         .col_expr(
@@ -614,7 +735,7 @@ async fn cancel_pending<C: ConnectionTrait>(
         .col_expr(workspace_invitations::Column::ResolvedAt, Expr::value(now))
         .filter(workspace_invitations::Column::WorkspaceId.eq(workspace_id))
         .filter(workspace_invitations::Column::Status.eq(InvitationStatus::Pending.as_str()))
-        .filter(matching)
+        .filter(locked)
         .exec(conn)
         .await?;
     Ok(())
@@ -757,15 +878,46 @@ fn ensure_answerable(row: &workspace_invitations::Model) -> Result<()> {
     }
 }
 
+/// Refuses, as unknown, an invitation whose author may no longer invite to
+/// `workspace`, or is gone. One answered already, or past its date, is left
+/// to `ensure_answerable`: that is no longer for the author to decide.
+async fn ensure_author_may_invite<C: ConnectionTrait>(
+    conn: &C,
+    workspace: &workspaces::Model,
+    row: &workspace_invitations::Model,
+) -> Result<()> {
+    match effective_status(row, Utc::now()) {
+        InvitationStatus::Pending | InvitationStatus::Cancelled => {}
+        InvitationStatus::Accepted | InvitationStatus::Declined | InvitationStatus::Expired => {
+            return Ok(());
+        }
+    }
+
+    let author_access = match row.invited_by {
+        Some(author) => inviting_access(conn, workspace, author)
+            .await
+            .map_err(WorkspaceError::from)?,
+        None => None,
+    };
+    author_access
+        .map(|_| ())
+        .ok_or(WorkspaceInvitationError::InvitationNotFound)
+}
+
 /// Accepts an invitation as its invitee, from the pending list or by the
 /// mail's link: adds `user_id` as a guest with the invited role, recording
 /// the author, and closes the invitation as accepted by them. Someone who
 /// left the team held to a lower role here gets that role instead.
 ///
-/// The workspace row is locked first, as creation and archiving lock it,
-/// then the invitation, so of two acceptances only one finds it pending,
-/// and an archive is either seen (the invitation is cancelled) or waits.
+/// The workspace row is locked before the invitation, as creation and
+/// archiving lock it, so of two acceptances only one finds it pending, and
+/// an archive is either seen (the invitation is cancelled) or waits.
 /// Refused when the invitee has meanwhile joined the team or become a guest.
+///
+/// An invitation whose author may no longer invite here is
+/// `InvitationNotFound`, whether it was cancelled for that or is somehow
+/// still pending. The change that ends their right cancels it, so it waits
+/// on the invitation locked here, or this waits on it and sees the right gone.
 pub async fn accept(
     db: &DatabaseConnection,
     by: InvitationRef<'_>,
@@ -774,12 +926,15 @@ pub async fn accept(
     let found = find_for_invitee(db, by, user_id, false).await?;
 
     let txn = db.begin().await?;
+    // The invitee and the author: the guest's row refers to both.
+    departure_service::lock_accounts(&txn, [user_id].into_iter().chain(found.invited_by)).await?;
     let workspace = workspaces::Entity::find_by_id(found.workspace_id)
         .lock(LockType::NoKeyUpdate)
         .one(&txn)
         .await?
         .ok_or(WorkspaceInvitationError::InvitationNotFound)?;
     let row = find_for_invitee(&txn, InvitationRef::Id(found.id), user_id, true).await?;
+    ensure_author_may_invite(&txn, &workspace, &row).await?;
     ensure_answerable(&row)?;
     let team_id = team_of(&workspace)?;
     workspace_service::ensure_writable(&workspace)?;

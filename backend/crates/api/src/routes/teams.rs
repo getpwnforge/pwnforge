@@ -212,7 +212,7 @@ async fn list_members(
     request_body = ChangeMemberRoleRequest,
     security(("access_token" = [])),
     responses(
-        (status = 200, description = "Member role updated", body = TeamMemberResponse),
+        (status = 200, description = "Member role updated. The invitations they sent, to the team or as guests to its workspaces, are cancelled where the new role no longer allows them", body = TeamMemberResponse),
         (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
         (status = 403, description = "Insufficient role, or an Admin touching the Captain role", body = SimpleErrorResponse),
         (status = 404, description = "Team, target member not found, or caller not a member", body = SimpleErrorResponse),
@@ -250,7 +250,7 @@ async fn change_member_role(
     tag = "Teams",
     security(("access_token" = [])),
     responses(
-        (status = 204, description = "Member removed"),
+        (status = 204, description = "Member removed, and the invitations they sent cancelled, to the team and as guests to its workspaces"),
         (status = 403, description = "Insufficient role, or an Admin removing the Captain", body = SimpleErrorResponse),
         (status = 404, description = "Team, target member not found, or caller not a member", body = SimpleErrorResponse),
         (status = 409, description = "The Captain cannot leave. captain_must_transfer: the team has other members, transfer the role first. captain_must_delete_team: the Captain is the only member, delete the team instead", body = SimpleErrorResponse),

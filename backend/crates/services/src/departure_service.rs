@@ -9,7 +9,8 @@
 //!
 //! Every function here takes a transaction, since each of them is one part of
 //! a departure or of a return. The rows are locked in one order, whoever
-//! locks them: accounts, team, member, workspaces by id, workspace members.
+//! locks them: accounts, team, member, workspaces by id, workspace members,
+//! invitations.
 
 use std::str::FromStr;
 
@@ -29,14 +30,31 @@ use domain::entities::{
 
 use crate::invitation_service;
 
-/// Locks the accounts a membership change refers to, then its team, before
-/// anything else of that change. False when the team is gone.
+/// Locks the accounts a change refers to, before anything else of it.
 ///
-/// The accounts first, `FOR KEY SHARE`: the rows written afterwards refer to
-/// them, so their foreign keys take this same lock. Taken late, it would wait
-/// on an account being deleted while that deletion waits on the member row
-/// held here. An account already gone is skipped, and the caller finds what
-/// went with it missing.
+/// `FOR KEY SHARE`: the rows written afterwards refer to them, so their
+/// foreign keys take this same lock. Taken late, it would wait on an account
+/// being deleted while that deletion waits on a row held here. An account
+/// already gone is skipped, and the caller finds what went with it missing.
+pub(crate) async fn lock_accounts(
+    txn: &DatabaseTransaction,
+    accounts: impl IntoIterator<Item = Uuid>,
+) -> Result<(), DbErr> {
+    users::Entity::find()
+        .select_only()
+        .column(users::Column::Id)
+        .filter(users::Column::Id.is_in(accounts))
+        .order_by_asc(users::Column::Id)
+        .lock(LockType::KeyShare)
+        .into_tuple::<Uuid>()
+        .all(txn)
+        .await?;
+    Ok(())
+}
+
+/// Locks the accounts a membership change refers to (see `lock_accounts`),
+/// then its team, before anything else of that change. False when the team is
+/// gone.
 ///
 /// `team_lock` is `NoKeyUpdate` for a departure and a return, which run one
 /// at a time on a team: a second return would otherwise read the departure
@@ -50,15 +68,7 @@ pub(crate) async fn lock_accounts_then_team(
     team_id: Uuid,
     team_lock: LockType,
 ) -> Result<bool, DbErr> {
-    users::Entity::find()
-        .select_only()
-        .column(users::Column::Id)
-        .filter(users::Column::Id.is_in(accounts))
-        .order_by_asc(users::Column::Id)
-        .lock(LockType::KeyShare)
-        .into_tuple::<Uuid>()
-        .all(txn)
-        .await?;
+    lock_accounts(txn, accounts).await?;
 
     Ok(teams::Entity::find_by_id(team_id)
         .lock(team_lock)

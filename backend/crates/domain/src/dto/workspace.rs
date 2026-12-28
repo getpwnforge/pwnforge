@@ -597,7 +597,8 @@ impl InvitationStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CancelReason {
-    /// The Captain, an Admin or the author withdrew it.
+    /// The Captain, an Admin or the author withdrew it, or it ended with the
+    /// author's right to invite or with the guest's access.
     Revoked,
     /// The workspace was archived while it was pending.
     WorkspaceArchived,

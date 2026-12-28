@@ -82,14 +82,30 @@ holder is on the team, so off the team only a guest may have one.
 - **An invitation to a team lasts as long as its author's right to issue it.**
   Leaving, being removed, dropping below Admin or having one's account deleted
   deletes the ones they issued, generic and targeted.
+- **So does a guest invitation to a workspace.** Its rule is the one that lets
+  someone invite there, on the team and at least Member on that workspace
+  (`workspace_invitation_service::inviting_access`), read again after every
+  change that can end it: leaving or being removed, a lower team role, an
+  exclusion, one's own included, a lower override or the end of a higher one,
+  the account's deletion. What they have pending there is then cancelled, as
+  `revoked`, its address erased. Accepting reads the rule once more, and answers
+  the usual `404` when the author no longer passes it. Guests already admitted
+  stay.
 
 A departure and a return lock in one order: accounts, team, member, the team's
-workspaces by id, then `workspace_members`. The invitation is read again once
-the team is locked, since a departure may have landed after the first read.
-`left_at` and `team_invitations.created_at` are both the database's clock; an
-application-side date on either would make their comparison meaningless. A new
-way to join a team goes through `team_service::add_member`, which ends the
-departure; inserting the row directly would leave the restrictions unapplied.
+workspaces by id, `workspace_members`, then invitations. The invitation to the
+team is read again once the team is locked, since a departure may have landed
+after the first read. `left_at` and `team_invitations.created_at` are both the
+database's clock; an application-side date on either would make their comparison
+meaningless. A new way to join a team goes through `team_service::add_member`,
+which ends the departure; inserting the row directly would leave the
+restrictions unapplied.
+
+Sending or accepting a guest invitation locks the accounts it involves before
+the workspace, and sending one locks its author's `team_members` row: a change
+to their access is either seen, or comes after and finds the invitation. A new
+way to change someone's access on a workspace calls
+`workspace_invitation_service::close_without_right` once it is written.
 
 Removing a guest cancels the other invitations to that workspace still pending
 for them, for the same reason: access that was taken away comes back by a new

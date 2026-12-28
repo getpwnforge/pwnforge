@@ -1237,6 +1237,9 @@ fn below_admin(membership: Membership) -> bool {
 /// locked first, so member writes on one workspace run one at a time and an
 /// archive landing meanwhile is seen; the caller's and the target's rows
 /// next, so neither role is read stale (see `locked_member`).
+///
+/// The invitations the target has pending here are cancelled with the write
+/// that ends their right to invite.
 pub async fn write_member(
     db: &DatabaseConnection,
     workspace_id: Uuid,
@@ -1298,6 +1301,7 @@ pub async fn write_member(
             remove_member_override(&txn, workspace_id, target_id).await?
         }
     }
+    workspace_invitation_service::close_without_right(&txn, &workspace, target_id).await?;
 
     txn.commit().await?;
     Ok(())
@@ -1310,7 +1314,8 @@ pub async fn write_member(
 ///
 /// A self-exclusion is lifted like any other, by the Captain or an Admin
 /// (see `write_member`): leaving is not undone by the one who left. The
-/// Captain cannot leave, since every workspace of the team is theirs.
+/// Captain cannot leave, since every workspace of the team is theirs. The
+/// invitations they have pending here are cancelled as they go.
 pub async fn leave_workspace(
     db: &DatabaseConnection,
     workspace_id: Uuid,
@@ -1332,6 +1337,7 @@ pub async fn leave_workspace(
         None if me.is_guest() => remove_guest(&txn, workspace_id, user_id).await?,
         None => return Err(WorkspaceError::WorkspaceNotFound),
     }
+    workspace_invitation_service::close_without_right(&txn, &workspace, user_id).await?;
 
     txn.commit().await?;
     Ok(())
