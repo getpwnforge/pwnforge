@@ -1,0 +1,152 @@
+// backend/crates/services/src/work_slots.rs
+
+//! Bounds on the work that takes megabytes per request, for the whole
+//! process.
+//!
+//! The rate limits count requests over time and the router's concurrency
+//! limit counts requests in flight. Neither counts memory, nor what is still
+//! running on the blocking pool after its request was answered: a
+//! `spawn_blocking` task cannot be cancelled. A slot is held for as long as
+//! the memory is.
+//!
+//! The counts come from the 512 MB `docker-compose.yml` gives the backend.
+//! Argon2 takes 19 MiB each, so four at once take 76
+//! (`password_service::HASHES`). The rest is for the avatars, the request
+//! bodies and the admin CLI, which runs in the same container and hashes once.
+//!
+//! A slot bounds what is in use, not what the allocator keeps once it is
+//! freed. The image sets `MALLOC_MMAP_THRESHOLD_` for that (see the
+//! `Dockerfile`): without it, glibc keeps 19 MiB for every thread that ever
+//! hashed, and tokio has more of those than there are slots.
+
+use std::time::Duration;
+
+use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::task::JoinHandle;
+
+/// Every slot stayed taken for as long as a request may wait for one.
+#[derive(Debug, thiserror::Error)]
+#[error("the server is too busy for this work")]
+pub struct Busy;
+
+/// One slot, given back when dropped.
+pub type Permit = SemaphorePermit<'static>;
+
+/// How many of one kind of work run at once, and how long a request waits
+/// for its turn. First come, first served.
+pub struct WorkSlots {
+    slots: Semaphore,
+    wait: Duration,
+}
+
+impl WorkSlots {
+    /// None would refuse all the work there is, sign-ins included. In a
+    /// `static`, a count of zero does not compile.
+    pub const fn new(count: usize, wait: Duration) -> Self {
+        assert!(count > 0, "at least one slot");
+        Self {
+            slots: Semaphore::const_new(count),
+            wait,
+        }
+    }
+
+    /// Waits for a slot, and holds it until the permit is dropped.
+    pub async fn acquire(&'static self) -> Result<Permit, Busy> {
+        match tokio::time::timeout(self.wait, self.slots.acquire()).await {
+            Ok(Ok(permit)) => Ok(permit),
+            // Never closed, so only the wait can run out.
+            Ok(Err(_)) | Err(_) => Err(Busy),
+        }
+    }
+
+    /// Runs `work` on the blocking pool once a slot is free.
+    ///
+    /// The slot goes with the work, not with the caller: one that stops
+    /// waiting on the handle, on a timeout or because its client left, does
+    /// not free memory the work still holds.
+    pub async fn spawn_blocking<T: Send + 'static>(
+        &'static self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<JoinHandle<T>, Busy> {
+        let slot = self.acquire().await?;
+        Ok(tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            work()
+        }))
+    }
+
+    /// The slots free right now.
+    pub fn free(&self) -> usize {
+        self.slots.available_permits()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// Slots of the test's own: the ones the services use are shared by
+    /// every test of the binary.
+    fn slots(count: usize, wait: Duration) -> &'static WorkSlots {
+        Box::leak(Box::new(WorkSlots::new(count, wait)))
+    }
+
+    #[tokio::test]
+    async fn a_full_house_refuses_after_the_wait() {
+        let wait = Duration::from_millis(50);
+        let slots = slots(1, wait);
+        let held = slots.acquire().await.expect("the first slot is free");
+
+        let started = std::time::Instant::now();
+        assert!(slots.acquire().await.is_err());
+        assert!(started.elapsed() >= wait);
+
+        drop(held);
+        assert!(slots.acquire().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_waiting_request_gets_the_slot_that_comes_free() {
+        let slots = slots(1, Duration::from_secs(60));
+        let held = slots.acquire().await.expect("the first slot is free");
+        let waiting = tokio::spawn(async { slots.acquire().await.is_ok() });
+        tokio::task::yield_now().await;
+
+        drop(held);
+        assert!(waiting.await.expect("the wait must not panic"));
+    }
+
+    /// Dropping the handle is what a timeout or a client that left does.
+    #[tokio::test]
+    async fn an_abandoned_task_keeps_its_slot_until_it_ends() {
+        let slots = slots(1, Duration::from_millis(50));
+        let (finish, wait_for_it) = mpsc::channel::<()>();
+        let handle = slots
+            .spawn_blocking(move || wait_for_it.recv())
+            .await
+            .expect("the first slot is free");
+        drop(handle);
+
+        assert_eq!(slots.free(), 0, "the work is still running");
+        assert!(slots.acquire().await.is_err());
+
+        finish.send(()).expect("the task must still be running");
+        while slots.free() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_panic_gives_the_slot_back() {
+        let slots = slots(1, Duration::from_millis(50));
+        let outcome = slots
+            .spawn_blocking(|| panic!("a decoder bug"))
+            .await
+            .expect("the slot is free")
+            .await;
+
+        assert!(outcome.is_err_and(|error| error.is_panic()));
+        assert_eq!(slots.free(), 1);
+    }
+}

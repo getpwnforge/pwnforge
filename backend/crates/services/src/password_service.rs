@@ -1,11 +1,13 @@
-// crates/api/src/services/password_service.rs
+// crates/services/src/password_service.rs
 use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use argon2::{Algorithm, Argon2, Params, Version};
 use rand::Rng;
 use sha1::{Digest, Sha1};
-use std::sync::{LazyLock, OnceLock};
+use std::sync::OnceLock;
 use std::time::Duration;
 use thiserror::Error;
+
+use crate::work_slots::{Busy, WorkSlots};
 
 const API_URL: &str = "https://api.pwnedpasswords.com/range";
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -19,6 +21,13 @@ const ARGON2_ITERATIONS: u32 = 2;
 const ARGON2_PARALLELISM: u32 = 1;
 const OUTPUT_HASH_LENGTH: usize = 32; // 32 bytes
 
+/// Every Argon2 computation of the process, whatever asks for it: each one
+/// fills 19 MiB (see `work_slots` for the budget they share).
+///
+/// The wait is short of the request's own 30 seconds, twice over for a
+/// password change, which verifies then hashes.
+pub static HASHES: WorkSlots = WorkSlots::new(4, Duration::from_secs(5));
+
 /// Errors that can occur during password hashing and verification.
 #[derive(Debug, Error)]
 pub enum PasswordError {
@@ -30,6 +39,11 @@ pub enum PasswordError {
 
     #[error("password task failed to complete")]
     Join(#[from] tokio::task::JoinError),
+
+    /// Too many hashes under way. The same answer whatever the password and
+    /// whoever the account: nothing was computed.
+    #[error(transparent)]
+    Busy(#[from] Busy),
 }
 
 #[derive(Debug, Error)]
@@ -63,16 +77,19 @@ fn hasher() -> &'static Argon2<'static> {
 ///
 /// # Errors
 ///
-/// Returns [`PasswordError::Phc`] if the hash is malformed, or
-/// [`PasswordError::Join`] if the blocking task panicked.
+/// Returns [`PasswordError::Hashing`] if hashing fails,
+/// [`PasswordError::Join`] if the blocking task panicked, or
+/// [`PasswordError::Busy`] if no slot came free in time.
 pub async fn hash_password(password: String) -> Result<String, PasswordError> {
-    tokio::task::spawn_blocking(move || {
-        let hash = hasher()
-            .hash_password(password.as_bytes())
-            .map_err(PasswordError::from)?;
-        Ok(hash.to_string())
-    })
-    .await?
+    HASHES
+        .spawn_blocking(move || {
+            let hash = hasher()
+                .hash_password(password.as_bytes())
+                .map_err(PasswordError::from)?;
+            Ok(hash.to_string())
+        })
+        .await?
+        .await?
 }
 
 /// Checks a password against the Pwned Passwords range API using k-anonymity.
@@ -101,33 +118,43 @@ pub async fn is_compromised(password: &str) -> Result<bool, HibpError> {
         .any(|(candidate, count)| candidate == suffix && count.trim() != "0"))
 }
 
-/// Verifies a plaintext password against a hashed password using Argon2id.
+/// Verifies a plaintext password against an account's hash, or against none
+/// when no account matched: `None` never verifies, and costs what a wrong
+/// password does (see `NO_ACCOUNT_HASH`).
 ///
 /// Runs on a blocking thread pool: verification takes 50-100ms of CPU with the
 /// configured parameters and would otherwise stall the async executor.
 ///
 /// # Errors
 ///
-/// Returns [`PasswordError::Phc`] if the hash is malformed, or
-/// [`PasswordError::Join`] if the blocking task panicked.
-pub async fn verify_password(password: String, hash: String) -> Result<bool, PasswordError> {
-    tokio::task::spawn_blocking(move || {
-        let parsed_hash = PasswordHash::new(&hash).map_err(PasswordError::from)?;
-        Ok(hasher()
-            .verify_password(password.as_bytes(), &parsed_hash)
-            .is_ok())
-    })
-    .await?
+/// Returns [`PasswordError::Phc`] if the hash is malformed,
+/// [`PasswordError::Join`] if the blocking task panicked, or
+/// [`PasswordError::Busy`] if no slot came free in time.
+pub async fn verify_password(
+    password: String,
+    hash: Option<String>,
+) -> Result<bool, PasswordError> {
+    HASHES
+        .spawn_blocking(move || {
+            let parsed_hash = PasswordHash::new(hash.as_deref().unwrap_or(NO_ACCOUNT_HASH))
+                .map_err(PasswordError::from)?;
+            let matches = hasher()
+                .verify_password(password.as_bytes(), &parsed_hash)
+                .is_ok();
+            Ok(matches && hash.is_some())
+        })
+        .await?
+        .await?
 }
 
-/// A valid Argon2 hash of a random secret, used to keep the login timing
-/// identical whether or not the account exists. Computed once, on first use.
-pub static DUMMY_HASH: LazyLock<String> = LazyLock::new(|| {
-    hasher()
-        .hash_password(b"dummy-password-never-matches")
-        .expect("hashing the dummy password must never fail")
-        .to_string()
-});
+/// What a password is verified against when no account matches, so that the
+/// time says nothing about whether one exists. The hash of random bytes
+/// nobody kept.
+///
+/// Written out rather than computed at first use: that first sign-in would
+/// take twice as long as the others, and use memory outside `HASHES`. A test
+/// holds its parameters to those of `hasher`.
+const NO_ACCOUNT_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$hEaSd5ujesdo7oVnAW2PXg$LdOPWhzmGyJBLVKPHPeClX26xhW1MOTVegt+PfXpmPs";
 
 /// Produces a valid Argon2 hash of random bytes. Used to lock an account out
 /// without leaving a sentinel value in the column: verify_password keeps its
@@ -148,7 +175,7 @@ mod tests {
     async fn hash_then_verify_succeeds() {
         let hash = hash_password("correct horse battery".into()).await.unwrap();
         assert!(
-            verify_password("correct horse battery".into(), hash)
+            verify_password("correct horse battery".into(), Some(hash))
                 .await
                 .unwrap()
         );
@@ -157,7 +184,7 @@ mod tests {
     #[tokio::test]
     async fn wrong_password_fails() {
         let hash = hash_password("correct horse battery".into()).await.unwrap();
-        assert!(!verify_password("wrong".into(), hash).await.unwrap());
+        assert!(!verify_password("wrong".into(), Some(hash)).await.unwrap());
     }
 
     #[tokio::test]
@@ -169,8 +196,38 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_hash_returns_error() {
-        let result = verify_password("whatever".into(), "not-a-phc-string".into()).await;
+        let result = verify_password("whatever".into(), Some("not-a-phc-string".into())).await;
         assert!(matches!(result, Err(PasswordError::Phc(_))));
+    }
+
+    /// The hash read when no account matches costs what a real one does: the
+    /// same algorithm, version, memory, passes, lanes and output length.
+    #[tokio::test]
+    async fn the_hash_of_no_account_costs_what_a_real_one_does() {
+        let real = hash_password("a real password".into()).await.unwrap();
+        let real = PasswordHash::new(&real).unwrap();
+        let none = PasswordHash::new(NO_ACCOUNT_HASH).unwrap();
+
+        assert_eq!(none.algorithm, real.algorithm);
+        assert_eq!(none.version, real.version);
+        assert_eq!(none.params, real.params);
+        assert_eq!(
+            none.salt.map(|salt| salt.len()),
+            real.salt.map(|salt| salt.len())
+        );
+        assert_eq!(
+            none.hash.map(|hash| hash.len()),
+            real.hash.map(|hash| hash.len())
+        );
+    }
+
+    #[tokio::test]
+    async fn no_account_never_verifies() {
+        assert!(
+            !verify_password("anything at all".into(), None)
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]

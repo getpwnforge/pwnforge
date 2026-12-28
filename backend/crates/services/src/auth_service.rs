@@ -442,12 +442,9 @@ async fn authenticate(
         (user, None)
     };
 
-    // Use a dummy hash if the user does not exist, to avoid leaking existence information via timing.
-    let hash = user
-        .as_ref()
-        .map(|u| u.password_hash.clone())
-        .unwrap_or_else(|| password_service::DUMMY_HASH.clone());
-
+    // Run whether or not an account matched, so that neither the time nor a
+    // refusal for lack of a slot says which.
+    let hash = user.as_ref().map(|u| u.password_hash.clone());
     let valid_password = password_service::verify_password(payload.password, hash).await?;
 
     let user = match (user, valid_password) {
@@ -806,7 +803,7 @@ pub async fn password_change(
         return Err(AuthError::PasswordUnchanged);
     }
 
-    if !password_service::verify_password(old_password, user.password_hash).await? {
+    if !password_service::verify_password(old_password, Some(user.password_hash)).await? {
         return Err(AuthError::InvalidCredentials);
     }
 

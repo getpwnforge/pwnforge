@@ -10,10 +10,11 @@ use services::{
     alert_service::AlertError, auth_service::AuthError, auth_token_service::AuthTokenError,
     avatar_service::AvatarError, blocked_email_service::BlockedEmailError,
     contact_service::ContactError, email_service::EmailError, instance_service::InstanceError,
-    legal_service::LegalError, permissions_service::PermissionsError,
-    session_service::SessionError, setup_service::SetupError, slug_service,
-    storage_service::StorageError, team_service::TeamError,
-    workspace_invitation_service::WorkspaceInvitationError, workspace_service::WorkspaceError,
+    legal_service::LegalError, password_service::PasswordError,
+    permissions_service::PermissionsError, session_service::SessionError,
+    setup_service::SetupError, slug_service, storage_service::StorageError,
+    team_service::TeamError, workspace_invitation_service::WorkspaceInvitationError,
+    workspace_service::WorkspaceError,
 };
 use std::collections::HashMap;
 
@@ -261,7 +262,9 @@ fn auth_response(err: AuthError) -> Response {
             (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
         }
         AuthError::Turnstile(_) => (StatusCode::BAD_REQUEST, "turnstile_failed"),
-        AuthError::LimiterUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable"),
+        AuthError::LimiterUnavailable | AuthError::Password(PasswordError::Busy(_)) => {
+            (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable")
+        }
         // Answered before this match (see `into_response`).
         AuthError::RateLimited { .. } => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
         // Internal failures: log the cause, return an opaque code.
@@ -412,6 +415,9 @@ fn setup_response(err: &SetupError) -> Response {
         }
         SetupError::Auth(AuthError::InvalidEmail) => {
             (StatusCode::UNPROCESSABLE_ENTITY, "invalid_email")
+        }
+        SetupError::Password(PasswordError::Busy(_)) => {
+            (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable")
         }
 
         _ => {
@@ -819,6 +825,23 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body_of(response).await["error"], "service_unavailable");
+    }
+
+    /// No slot for the Argon2 work is a load condition: 503 on every route
+    /// that does some, never the 500 of a failure.
+    #[tokio::test]
+    async fn a_lack_of_slots_is_503_service_unavailable() {
+        use services::work_slots::Busy;
+
+        for error in [
+            AppError::Auth(AuthError::Password(PasswordError::Busy(Busy))),
+            AppError::Setup(SetupError::Password(PasswordError::Busy(Busy))),
+        ] {
+            let name = error.to_string();
+            let response = error.into_response();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{name}");
+            assert_eq!(body_of(response).await["error"], "service_unavailable");
+        }
     }
 
     /// A notification the mail provider refuses is the provider's answer,

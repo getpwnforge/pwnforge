@@ -271,6 +271,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "service_unavailable: too many passwords being checked, whether the account exists or not",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -399,7 +409,7 @@
             }
           },
           "503": {
-            "description": "service_unavailable: the rate limiter cannot be reached",
+            "description": "service_unavailable: too many passwords being hashed, or the rate limiter cannot be reached",
             "content": {
               "application/json": {
                 "schema": {
@@ -550,6 +560,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "service_unavailable: too many passwords being hashed; the token is still good",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -674,7 +694,7 @@
             }
           },
           "503": {
-            "description": "Rate limit unavailable",
+            "description": "service_unavailable: too many passwords being hashed, or the rate limiter cannot be reached",
             "content": {
               "application/json": {
                 "schema": {
@@ -1358,7 +1378,7 @@
             }
           },
           "503": {
-            "description": "Rate limit unavailable",
+            "description": "service_unavailable: too many passwords being hashed, or the rate limiter cannot be reached",
             "content": {
               "application/json": {
                 "schema": {

@@ -59,7 +59,7 @@ pub fn router() -> Router<AppState> {
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed, invalid_body, invalid_email, email_domain_not_allowed or password_compromised; an address no mail can go to (a..b@example.test, a@[127.0.0.1]) is validation_failed, as a malformed one", body = UnprocessableErrorResponse),
         (status = 429, description = "Rate limited", body = RateLimitedErrorResponse),
-        (status = 503, description = "Rate limit unavailable", body = SimpleErrorResponse),
+        (status = 503, description = "service_unavailable: too many passwords being hashed, or the rate limiter cannot be reached", body = SimpleErrorResponse),
     )
 )]
 async fn register(
@@ -125,6 +125,7 @@ async fn register(
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "invalid_body: the body is JSON of the wrong shape", body = UnprocessableErrorResponse),
         (status = 429, description = "Rate limited", body = RateLimitedErrorResponse),
+        (status = 503, description = "service_unavailable: too many passwords being checked, whether the account exists or not", body = SimpleErrorResponse),
     )
 )]
 async fn login(
@@ -336,6 +337,7 @@ async fn password_forgot(
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed, invalid_body, password_compromised, token_invalid, token_expired or token_consumed", body = UnprocessableErrorResponse),
         (status = 429, description = "Rate limited", body = RateLimitedErrorResponse),
+        (status = 503, description = "service_unavailable: too many passwords being hashed; the token is still good", body = SimpleErrorResponse),
     )
 )]
 async fn password_reset(
@@ -386,7 +388,7 @@ async fn password_reset(
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed, invalid_body, password_compromised or password_unchanged", body = UnprocessableErrorResponse),
         (status = 429, description = "Rate limited: 10 attempts an hour per account", body = RateLimitedErrorResponse),
-        (status = 503, description = "service_unavailable: the rate limiter cannot be reached", body = SimpleErrorResponse),
+        (status = 503, description = "service_unavailable: too many passwords being hashed, or the rate limiter cannot be reached", body = SimpleErrorResponse),
     )
 )]
 async fn password_change(

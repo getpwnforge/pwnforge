@@ -34,6 +34,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder /app/target/release/api /usr/local/bin/api
 COPY --from=builder /app/target/release/pwnforge-admin /usr/local/bin/pwnforge-admin
 
+# Any buffer over 128 KiB is given back to the system as soon as it is freed.
+# This is glibc's own starting value, but setting it stops glibc from raising
+# it: left alone, every thread that hashed one password keeps the 19 MiB it
+# took, however few hash at once.
+# The memory budget in crates/services/src/work_slots.rs relies on it.
+ENV MALLOC_MMAP_THRESHOLD_=131072
+
 USER pwnforge
 EXPOSE 3000
 ENTRYPOINT ["/usr/local/bin/api"]

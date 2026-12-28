@@ -1,0 +1,284 @@
+//! The Argon2 slots, all held by the test: what each flow that needs one then
+//! answers.
+//!
+//! A binary of its own, since the slots are the process's: a test holding
+//! them would refuse the work of every other one beside it. For the same
+//! reason there is one test here. CI provisions Postgres
+//! and Redis and sets their URLs; locally the dev compose exposes them.
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use domain::dto::auth::{LoginRequest, RegisterRequest, SessionContext};
+use domain::dto::legal::LegalAcceptanceInput;
+use domain::dto::setup::SetupRequest;
+use domain::entities::{instance_settings, user_emails, users};
+use domain::legal::{CURRENT_PRIVACY_VERSION, CURRENT_TERMS_VERSION};
+use domain::types::TokenKind;
+use migration::MigratorTrait;
+use redis::aio::ConnectionManager;
+use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
+use services::audit_service::AuditContext;
+use services::auth_service::{self, AuthError};
+use services::background::BackgroundTasks;
+use services::instance_service::SETTINGS_ID;
+use services::password_service::{HASHES, PasswordError, hash_password};
+use services::rate_limit_service::login_identifier_blocked;
+use services::setup_service::{self, SetupError};
+use services::work_slots::{Permit, WorkSlots};
+use services::{admin_service, auth_token_service};
+use uuid::Uuid;
+
+#[path = "common/config.rs"]
+mod config;
+#[path = "common/scratch.rs"]
+mod scratch;
+
+use config::config;
+use scratch::in_scratch_database;
+
+const PASSWORD: &str = "Correct-Horse-Battery-42!";
+
+async fn take_all(slots: &'static WorkSlots) -> Vec<Permit> {
+    let mut held = Vec::new();
+    while slots.free() > 0 {
+        held.push(slots.acquire().await.expect("a slot is free"));
+    }
+    held
+}
+
+async fn redis() -> ConnectionManager {
+    let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
+    ConnectionManager::new(redis::Client::open(url).expect("a valid Redis URL"))
+        .await
+        .expect("a Redis instance must be reachable")
+}
+
+fn context() -> SessionContext {
+    SessionContext {
+        user_agent: None,
+        ip_address: None,
+    }
+}
+
+fn audit() -> AuditContext {
+    AuditContext {
+        actor_id: None,
+        ip_address: None,
+        user_agent: None,
+    }
+}
+
+async fn login(db: &DatabaseConnection, name: &str, password: &str) -> Result<(), AuthError> {
+    auth_service::login(
+        db,
+        &mut redis().await,
+        &config(),
+        LoginRequest {
+            username_or_email: name.to_owned(),
+            password: password.to_owned(),
+            turnstile_token: String::new(),
+        },
+        &jsonwebtoken::EncodingKey::from_secret(&[b'x'; 32]),
+        context(),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+    )
+    .await
+    .map(|_| ())
+}
+
+fn is_busy(outcome: Result<(), AuthError>) -> bool {
+    matches!(outcome, Err(AuthError::Password(PasswordError::Busy(_))))
+}
+
+/// Every flow that runs Argon2 is refused while the slots are taken, after
+/// the same wait, and a sign-in is refused alike whether its account exists,
+/// its password is right, or neither. The refusal counts as no failed
+/// password, and the same calls go through once the slots are back.
+#[tokio::test]
+async fn no_flow_runs_argon2_without_a_slot() {
+    in_scratch_database(|db| async move {
+        migration::Migrator::up(&db, None)
+            .await
+            .expect("migrations must apply");
+
+        let name = format!("u{}", &Uuid::now_v7().simple().to_string()[1..]);
+        let user = users::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            username: Set(name.clone()),
+            password_hash: Set(hash_password(PASSWORD.to_owned()).await.expect("a hash")),
+            locale: Set("en".to_owned()),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .expect("the account inserts")
+        .id;
+        let email = user_emails::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            user_id: Set(user),
+            email: Set(format!("{name}@example.test")),
+            is_primary: Set(true),
+            verified_at: Set(Some(Utc::now().into())),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .expect("the address inserts")
+        .id;
+        let reset = auth_token_service::issue(&db, user, email, TokenKind::PasswordReset)
+            .await
+            .expect("the reset link is issued");
+        let unknown = format!("n{}", &name[1..]);
+
+        let (config, redis_conn, background) = (config(), redis().await, BackgroundTasks::new());
+        let admin = audit();
+        let register = async || {
+            auth_service::register(
+                &db,
+                &redis_conn,
+                &config,
+                &background,
+                RegisterRequest {
+                    email: format!("r{name}@example.test"),
+                    username: format!("r{}", &name[1..]),
+                    password: PASSWORD.to_owned(),
+                    legal: LegalAcceptanceInput {
+                        terms_version: CURRENT_TERMS_VERSION.to_owned(),
+                        privacy_version: CURRENT_PRIVACY_VERSION.to_owned(),
+                    },
+                    turnstile_token: String::new(),
+                },
+                context(),
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+            )
+            .await
+        };
+        let change = async |new: &str| {
+            auth_service::password_change(
+                &db,
+                &config,
+                user,
+                None,
+                PASSWORD.to_owned(),
+                new.to_owned(),
+                context(),
+            )
+            .await
+        };
+        let setup = async || {
+            setup_service::complete(
+                &db,
+                &config,
+                &audit(),
+                SetupRequest {
+                    admin_username: format!("s{}", &name[1..]),
+                    admin_email: format!("s{name}@example.test"),
+                    admin_password: PASSWORD.to_owned(),
+                    default_locale: "en".to_owned(),
+                    default_timezone: "Europe/Paris".to_owned(),
+                    allow_public_signup: true,
+                    hide_landing_page: false,
+                },
+            )
+            .await
+        };
+
+        // Before the setup has run, for its own flow, then as if it had, for
+        // registration: both need the slots taken.
+        let held = take_all(&HASHES).await;
+        let refused = setup().await;
+        assert!(
+            matches!(refused, Err(SetupError::Password(PasswordError::Busy(_)))),
+            "setup: got {:?}",
+            refused.err()
+        );
+        instance_settings::ActiveModel {
+            id: Set(SETTINGS_ID),
+            setup_completed_at: Set(Some(Utc::now().into())),
+            ..Default::default()
+        }
+        .update(&db)
+        .await
+        .expect("the setup must be marked as run");
+
+        let timed = async |name: &str, password: &str| {
+            let started = Instant::now();
+            let outcome = login(&db, name, password).await;
+            (is_busy(outcome), started.elapsed())
+        };
+        let (right, wrong, nobody, registered, changed, reset_done, forced) = tokio::join!(
+            timed(&name, PASSWORD),
+            timed(&name, "Not-The-Password-42!"),
+            timed(&unknown, PASSWORD),
+            register(),
+            change("Another-Horse-Battery-43!"),
+            auth_service::password_reset(
+                &db,
+                &config,
+                &reset,
+                "Another-Horse-Battery-43!".to_owned(),
+                context(),
+            ),
+            admin_service::force_password_reset(&db, &config, &admin, user, None),
+        );
+        for (case, (busy, took)) in [("right", right), ("wrong", wrong), ("nobody", nobody)] {
+            assert!(
+                busy,
+                "{case}: the sign-in must be refused for lack of a slot"
+            );
+            assert!(
+                took >= Duration::from_secs(5) && took < Duration::from_secs(8),
+                "{case}: waited {took:?}"
+            );
+        }
+        assert!(is_busy(registered), "register");
+        assert!(is_busy(changed), "password change");
+        assert!(is_busy(reset_done), "password reset");
+        assert!(forced.is_err(), "forced reset");
+
+        // Refused is not failed: nothing counts towards the lock of an
+        // identifier. Its window opens on the first failure, so ten refusals
+        // would have to fill it, and one leaves no key at all.
+        drop(held);
+        for _ in 0..9 {
+            assert!(matches!(
+                login(&db, &name, "Not-The-Password-42!").await,
+                Err(AuthError::InvalidCredentials)
+            ));
+        }
+        assert!(
+            matches!(
+                login_identifier_blocked(&mut redis().await, &name).await,
+                Ok(services::rate_limit_service::RateLimitDecision::Allowed)
+            ),
+            "nine failures and a refusal must leave one attempt"
+        );
+
+        login(&db, &name, PASSWORD)
+            .await
+            .expect("the same sign-in goes through with a slot");
+        assert!(matches!(
+            login(&db, &unknown, PASSWORD).await,
+            Err(AuthError::InvalidCredentials)
+        ));
+        register().await.expect("so does the registration");
+        // Its link survived the refusal, unspent.
+        auth_service::password_reset(
+            &db,
+            &config,
+            &reset,
+            "Another-Horse-Battery-43!".to_owned(),
+            context(),
+        )
+        .await
+        .expect("and the reset");
+
+        background
+            .wait_until(tokio::time::Instant::now() + Duration::from_secs(10))
+            .await;
+        db.close().await.ok();
+    })
+    .await;
+}

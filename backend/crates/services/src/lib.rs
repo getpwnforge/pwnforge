@@ -30,6 +30,7 @@ pub mod team_service;
 pub mod token_service;
 pub mod turnstile_service;
 mod url;
+pub mod work_slots;
 pub mod workspace_invitation_service;
 pub mod workspace_service;
 

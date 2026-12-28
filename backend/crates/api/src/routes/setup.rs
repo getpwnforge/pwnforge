@@ -214,7 +214,7 @@ async fn validate_admin(
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed, invalid_body, invalid_timezone, invalid_email, email_domain_not_allowed or password_compromised; an address no mail can go to (a..b@example.test, a@[127.0.0.1]) is validation_failed, as a malformed one", body = UnprocessableErrorResponse),
         (status = 429, description = "Rate limited", body = RateLimitedErrorResponse),
-        (status = 503, description = "Rate limit unavailable", body = SimpleErrorResponse),
+        (status = 503, description = "service_unavailable: too many passwords being hashed, or the rate limiter cannot be reached", body = SimpleErrorResponse),
     )
 )]
 async fn complete(

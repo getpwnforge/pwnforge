@@ -1973,6 +1973,15 @@ export interface operations {
                     "application/json": components["schemas"]["RateLimitedErrorResponse"];
                 };
             };
+            /** @description service_unavailable: too many passwords being checked, whether the account exists or not */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
         };
     };
     logout: {
@@ -2087,7 +2096,7 @@ export interface operations {
                     "application/json": components["schemas"]["RateLimitedErrorResponse"];
                 };
             };
-            /** @description service_unavailable: the rate limiter cannot be reached */
+            /** @description service_unavailable: too many passwords being hashed, or the rate limiter cannot be reached */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2221,6 +2230,15 @@ export interface operations {
                     "application/json": components["schemas"]["RateLimitedErrorResponse"];
                 };
             };
+            /** @description service_unavailable: too many passwords being hashed; the token is still good */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
         };
     };
     refresh: {
@@ -2326,7 +2344,7 @@ export interface operations {
                     "application/json": components["schemas"]["RateLimitedErrorResponse"];
                 };
             };
-            /** @description Rate limit unavailable */
+            /** @description service_unavailable: too many passwords being hashed, or the rate limiter cannot be reached */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2869,7 +2887,7 @@ export interface operations {
                     "application/json": components["schemas"]["RateLimitedErrorResponse"];
                 };
             };
-            /** @description Rate limit unavailable */
+            /** @description service_unavailable: too many passwords being hashed, or the rate limiter cannot be reached */
             503: {
                 headers: {
                     [name: string]: unknown;
