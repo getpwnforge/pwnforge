@@ -1,5 +1,5 @@
-//! At most three invitation mails a day to one address, counted across every
-//! team and every workspace. Past that, the invitation is still created and
+//! At most three invitation mails a day to one mailbox, however its address is
+//! written, counted across every team and every workspace. Past that, the invitation is still created and
 //! the answer is the same; only the mail is not sent. The cap fails closed:
 //! when it cannot be read, no mail goes out, and the invitation is still
 //! created.
@@ -17,6 +17,7 @@ use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
 use sea_orm::{ActiveModelTrait, Database, DatabaseConnection, EntityTrait, Set};
 use services::invitation_service::MailOutcome;
+use services::rate_limit_service::{self, RateLimitDecision};
 use services::{team_service, token_service, workspace_invitation_service};
 use uuid::Uuid;
 
@@ -215,6 +216,71 @@ async fn the_fourth_invitation_mail_to_an_address_in_a_day_is_not_sent() {
         third_answer, fourth_answer,
         "the author is answered the same whether the mail went out or not"
     );
+}
+
+/// Another way to write the address of one mailbox is not another address: a
+/// tag, Gmail's dots, its other name, a full-width letter in the domain.
+#[tokio::test]
+async fn the_spellings_of_one_mailbox_share_its_cap() {
+    let db = connect().await;
+    let mut redis = connect_redis().await;
+    let id = Uuid::now_v7().simple().to_string();
+
+    for spellings in [
+        [
+            format!("a{id}@example.test"),
+            format!("a{id}+one@example.test"),
+            format!("A{id}+two@Example.Test"),
+            format!("a{id}+three@\u{ff45}xample.test"),
+        ],
+        [
+            format!("a{id}@gmail.com"),
+            format!("a.{id}@gmail.com"),
+            format!("a{id}+one@googlemail.com"),
+            format!("a.{id}+two@\u{ff47}mail.com"),
+        ],
+    ] {
+        let mut outcomes = Vec::new();
+        for address in &spellings {
+            let captain = create_user(&db).await;
+            let (team, _) = team_and_workspace(&db, captain).await;
+            outcomes.push(invite_to_team(&db, &mut redis, team, captain, address).await);
+        }
+        let _: () = redis
+            .del(cap_key(&spellings[0]))
+            .await
+            .expect("DEL must answer");
+        assert_eq!(
+            outcomes,
+            vec![
+                Some(MailOutcome::Sent),
+                Some(MailOutcome::Sent),
+                Some(MailOutcome::Sent),
+                Some(MailOutcome::AddressCapReached),
+            ],
+            "{spellings:?}"
+        );
+    }
+}
+
+/// A domain that has no ASCII form does not lift the cap.
+#[tokio::test]
+async fn an_address_whose_domain_cannot_be_converted_is_still_capped() {
+    let mut redis = connect_redis().await;
+    let address = format!("{}@xn--a.test", unique("odd"));
+
+    let mut allowed = 0;
+    for _ in 0..5 {
+        if let RateLimitDecision::Allowed =
+            rate_limit_service::check_unsolicited_mail_to_address(&mut redis, &address)
+                .await
+                .expect("the limiter must answer while Redis is up")
+        {
+            allowed += 1;
+        }
+    }
+    let _: () = redis.del(cap_key(&address)).await.expect("DEL must answer");
+    assert_eq!(allowed, 3);
 }
 
 /// The cap cannot be read: no mail, and the invitation is still created.

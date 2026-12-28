@@ -111,8 +111,9 @@ const INVITE_WINDOW_SECS: i64 = 60 * 60;
 // Mail an address receives because someone else named it: an invitation,
 // from any team or workspace, or a notice that someone tried to register
 // with it. One budget for all of them, whoever sends them: the bound that
-// stops anyone from flooding one inbox. Past it the request is answered as
-// usual, only its mail is not sent.
+// stops anyone from flooding one inbox, however the address is written (see
+// `mailbox`). Past it the request is answered as usual, only its mail is not
+// sent.
 const UNSOLICITED_MAIL_ADDRESS_LIMIT: isize = 3;
 const UNSOLICITED_MAIL_ADDRESS_WINDOW_SECS: i64 = 24 * 60 * 60;
 
@@ -617,14 +618,50 @@ fn invite_scope_key(scope: &str, path: &str, scope_id: Uuid) -> String {
     format!("ratelimit:invite:{scope}:{path}:{scope}:{scope_id}")
 }
 
-/// Hashed, as the login and password-reset keys are: the address is PII.
-/// Trimmed and lowercased first, as the citext columns compare it, so
-/// changing its case does not buy a fresh budget.
+/// Hashed, as the login and password-reset keys are: the address is PII. By
+/// mailbox, so that writing the address another way does not buy a fresh
+/// budget.
 fn unsolicited_mail_address_key(email: &str) -> String {
     format!(
         "ratelimit:mail:address:{}",
-        hash_opaque_token(&email.trim().to_lowercase())
+        hash_opaque_token(&mailbox(email))
     )
+}
+
+/// One name for the mailbox behind an address, whichever way it is written.
+/// For counting only: mail goes to the address as it was given, and accounts
+/// are found by it.
+///
+/// - Case: ignored, as the citext columns do.
+/// - Domain: in its ASCII form. `ｇmail.com`, with a full-width letter, is
+///   accepted as an address and is `gmail.com`.
+/// - `+tag`: dropped, for every domain. Where `+` is an ordinary character,
+///   `a+b@` and `a+c@` are two people who share one budget; a list of the
+///   providers that do it would leave everyone else's own domain out.
+/// - Dots: dropped for Gmail, which ignores them, under either of its names.
+///   They count everywhere else, Google Workspace included.
+///
+/// There is always a name: a domain with no ASCII form leaves the lowercased
+/// address, so that no odd address is ever without a cap.
+fn mailbox(email: &str) -> String {
+    let email = email.trim().to_lowercase();
+    canonical_mailbox(&email).unwrap_or(email)
+}
+
+fn canonical_mailbox(email: &str) -> Option<String> {
+    let (local, domain) = email.rsplit_once('@')?;
+    // The conversion a mail client does (IDNA), as the URL parser has it.
+    let url = reqwest::Url::parse(&format!("http://{domain}/")).ok()?;
+    let domain = url.host_str()?.trim_end_matches('.');
+
+    let base = match local.split_once('+') {
+        Some((base, _tag)) if !base.is_empty() => base,
+        _ => local,
+    };
+    Some(match domain {
+        "gmail.com" | "googlemail.com" => format!("{}@gmail.com", base.replace('.', "")),
+        _ => format!("{base}@{domain}"),
+    })
 }
 
 /// Reads a fixed window without counting this request: limited once the
@@ -671,4 +708,75 @@ async fn check_window(
     }
 
     Ok(RateLimitDecision::Allowed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_mailbox_has_one_name_however_it_is_written() {
+        for (name, spellings) in [
+            (
+                "ada@example.test",
+                &[
+                    "ada@example.test",
+                    " Ada@Example.Test ",
+                    "ada+ctf@example.test",
+                    "ada+a+b@example.test",
+                    "ada+@example.test",
+                    "ada@example.test.",
+                    // Full-width `e`, then a full-width dot.
+                    "ada@\u{ff45}xample.test",
+                    "ada@example\u{ff0e}test",
+                ][..],
+            ),
+            (
+                "adalovelace@gmail.com",
+                &[
+                    "adalovelace@gmail.com",
+                    "ada.lovelace@gmail.com",
+                    "a.d.a.lovelace+ctf@gmail.com",
+                    "Ada.Lovelace@GoogleMail.com",
+                    "ada.lovelace@\u{ff47}mail.com",
+                ],
+            ),
+            (
+                "ada@xn--bcher-kva.example",
+                &["ada@b\u{fc}cher.example", "ada@xn--bcher-kva.example"],
+            ),
+        ] {
+            for spelling in spellings {
+                assert_eq!(mailbox(spelling), name, "{spelling}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_mailboxes_keep_two_names() {
+        for (one, other) in [
+            // Dots are Gmail's rule alone.
+            ("ada.lovelace@example.test", "adalovelace@example.test"),
+            ("ada@example.test", "ada@mail.example.test"),
+            ("ada@example.test", "eve@example.test"),
+            // Nothing before the plus: it is the name.
+            ("+ada@example.test", "+eve@example.test"),
+        ] {
+            assert_ne!(mailbox(one), mailbox(other), "{one} {other}");
+        }
+    }
+
+    /// No ASCII form for the domain: the address itself, in lower case, never
+    /// an error and never one name for all of them.
+    #[test]
+    fn an_address_that_cannot_be_converted_is_its_own_name() {
+        for (address, name) in [
+            ("Ada+Ctf@exa mple.test", "ada+ctf@exa mple.test"),
+            ("Ada@xn--a.test", "ada@xn--a.test"),
+            ("Ada@", "ada@"),
+            ("Ada", "ada"),
+        ] {
+            assert_eq!(mailbox(address), name, "{address}");
+        }
+    }
 }

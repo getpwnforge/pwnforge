@@ -193,12 +193,16 @@ has all of its addresses, and counted one by one they would be as many budgets.
 
 The invitation limits are per flow (team or workspace, by username or by
 address), each with one window per author and one per team or workspace.
-Under them sits one more, on the address mailed: three unsolicited mails a
+Under them sits one more, on the mailbox reached: three unsolicited mails a
 day, whoever causes them, invitations and sign-up notices counted together.
 That one never refuses the request, since a refusal would tell the author
 the address was being flooded: past it, or when it cannot be read, the
 request is answered as usual and only its mail is not sent. Its key holds
-the address hashed.
+the address hashed, reduced to what names the mailbox
+(`rate_limit_service::mailbox`): no `+tag`, no dots for Gmail, the domain in
+its ASCII form. Each of those would otherwise be a fresh budget for the same
+inbox. The key alone is reduced: the mail goes to the address as given, and an
+address that cannot be reduced is counted as it is, never left uncounted.
 
 A window keyed on something a victim owns, an identifier or an address,
 counts only the requests that got past the checks that justify it. Anyone

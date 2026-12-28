@@ -558,8 +558,8 @@ async fn reject_invitation_by_id(
 #[cfg(test)]
 mod tests {
     use crate::test_support::{
-        add_team_member, app, avatar_status, avatar_stored, create_team, create_team_workspace,
-        create_user, db, request_as, suspend, upload_avatar,
+        MailSink, add_team_member, app, app_with_config, avatar_status, avatar_stored, create_team,
+        create_team_workspace, create_user, db, request_as, suspend, upload_avatar,
     };
     use axum::http::StatusCode;
     use domain::dto::team::TeamRole;
@@ -2412,5 +2412,31 @@ mod tests {
         for (status, body) in answers(&token).await {
             assert_eq!(status, StatusCode::OK, "{body}");
         }
+    }
+
+    /// The cap counts mailboxes, but the mail goes to the address the author
+    /// wrote: the tag and the dots are the invitee's to sort by.
+    #[tokio::test]
+    async fn an_invitation_is_mailed_to_the_address_as_written() {
+        let db = db().await;
+        let sink = MailSink::start().await;
+        let app = app_with_config(&db, sink.config()).await;
+        let captain = create_user(&db).await;
+        let team = create_team(&db, captain).await;
+        let address = format!("Ada.{}+Ctf@gmail.com", Uuid::now_v7().simple());
+
+        let (status, body) = invite(
+            &app,
+            &db,
+            team,
+            captain,
+            json!({ "default_role": "member", "invited_email": address }),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let mails = sink.wait_for(1).await;
+        assert_eq!(mails.len(), 1);
+        assert_eq!(mails[0].to, [address]);
     }
 }
