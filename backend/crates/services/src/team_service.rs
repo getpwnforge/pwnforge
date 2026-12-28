@@ -5,10 +5,11 @@ use std::str::FromStr;
 
 use chrono::{DateTime, Duration, Utc};
 use redis::aio::ConnectionManager;
-use sea_orm::sea_query::{Expr, Query};
+use sea_orm::sea_query::{Expr, LockType, Query};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait,
-    ExprTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection,
+    DatabaseTransaction, EntityTrait, ExprTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    QuerySelect, Set, TransactionTrait,
 };
 use uuid::Uuid;
 
@@ -20,9 +21,7 @@ use domain::dto::team::{
     TeamInvitationResponse, TeamLinkResponse, TeamMemberResponse, TeamPatch, TeamResponse,
     TeamRole,
 };
-use domain::entities::{
-    team_invitations, team_members, teams, user_emails, users, workspace_members, workspaces,
-};
+use domain::entities::{team_invitations, team_members, teams, user_emails, users, workspaces};
 
 use crate::audit_service::{self, AuditContext, AuditError};
 use crate::config::Config;
@@ -31,7 +30,7 @@ use crate::instance_service::InstanceError;
 use crate::invitation_service::{self, CreatedInvitation, InvitationMail, MailOutcome};
 use crate::object_purge_service::{self, ObjectsToPurge};
 use crate::storage_service::{AvatarKind, ObjectStore};
-use crate::{auth_service, slug_service, token_service};
+use crate::{auth_service, departure_service, slug_service, token_service};
 
 #[derive(Debug, thiserror::Error)]
 pub enum TeamError {
@@ -454,15 +453,19 @@ pub async fn get_team_member(
     })
 }
 
-/// Inserts a `team_members` row. Used both by direct addition and by
-/// invitation acceptance (token or id), which records the invitation's
-/// author as `invited_by`.
+/// Inserts a `team_members` row, for an invitation accepted by token or by
+/// id, recording the invitation's author as `invited_by`. Someone returning
+/// to the team finds the workspace restrictions they left with (see
+/// `departure_service::restore`).
+///
+/// Takes a transaction, in which the caller has locked the accounts and the
+/// team (see `departure_service::lock_accounts_then_team`).
 ///
 /// Never as Captain. A team gets its Captain when it is created and changes
 /// it by transfer; joining as one would hand the team to a second person
 /// without the first ever giving it up, and the database allows one.
-pub async fn add_member<C: ConnectionTrait>(
-    db: &C,
+pub async fn add_member(
+    txn: &DatabaseTransaction,
     team_id: Uuid,
     user_id: Uuid,
     role: TeamRole,
@@ -473,7 +476,7 @@ pub async fn add_member<C: ConnectionTrait>(
     }
 
     let existing_member = team_members::Entity::find_by_id((team_id, user_id))
-        .one(db)
+        .one(txn)
         .await?;
 
     if existing_member.is_some() {
@@ -487,8 +490,10 @@ pub async fn add_member<C: ConnectionTrait>(
         invited_by: Set(invited_by),
         ..Default::default()
     }
-    .insert(db)
+    .insert(txn)
     .await?;
+
+    departure_service::restore(txn, team_id, user_id, role).await?;
 
     Ok(new_member)
 }
@@ -530,20 +535,33 @@ pub async fn change_member_role(
     Ok(updated_member)
 }
 
+/// Ends a member's membership, whether they leave or are removed.
+///
+/// Their access to the team's workspaces ends with it, except what they were
+/// admitted to as a guest. The restrictions they had there are kept aside and
+/// apply again if they return (see `departure_service`), and returning takes
+/// an invitation that names them, issued after this by an Admin (see
+/// `departure_service::may_bring_back`).
+///
+/// The invitations to this team still addressed to them go too: they could no
+/// longer bring them back and would hold the place of the next one.
 pub async fn remove_member(
     db: &DatabaseConnection,
     team_id: Uuid,
     user_id: Uuid,
 ) -> Result<(), TeamError> {
-    // One transaction, because the two deletes are one fact: this person is
-    // no longer on this team. Committing the first alone leaves an override
-    // row with no membership behind it, which
+    // One transaction, because it is one fact: this person is no longer on
+    // this team. Committing the membership's end alone would leave their
+    // workspace rows with no membership behind them, which
     // `permissions_service::effective_role` still reads and still honours,
-    // since it consults the override before it consults team membership. The
-    // person would keep their access to the team's workspaces after being
-    // removed from the team, and would not appear on any members list while
-    // holding it.
+    // since it consults the override before it consults team membership.
     let txn = db.begin().await?;
+
+    if !departure_service::lock_accounts_then_team(&txn, [user_id], team_id, LockType::NoKeyUpdate)
+        .await?
+    {
+        return Err(TeamError::MemberNotFound);
+    }
 
     // Locked for the same reason as in `change_member_role`: a transfer
     // naming this member Captain meanwhile is either seen here, or waits and
@@ -571,44 +589,13 @@ pub async fn remove_member(
         });
     }
 
-    let result = team_members::Entity::delete_by_id((team_id, user_id))
+    team_members::Entity::delete_by_id((team_id, user_id))
         .exec(&txn)
         .await?;
 
-    if result.rows_affected == 0 {
-        return Err(TeamError::MemberNotFound);
-    }
-
-    let workspace_ids: Vec<Uuid> = workspaces::Entity::find()
-        .filter(workspaces::Column::TeamId.eq(team_id))
-        .all(&txn)
-        .await?
-        .into_iter()
-        .map(|workspace| workspace.id)
-        .collect();
-
-    // Exclusions go too, not just granted roles. An exclusion subtracts from
-    // inherited access, so without the inheritance it names nothing: keeping
-    // it would make this a silent tombstone, and someone who rejoined later
-    // would be the only person not seeing a workspace their colleagues see,
-    // with nothing left to say why.
-    //
-    // Guest rows stay, and that is what bounds this delete to the rows team
-    // membership actually created. A guest grant is made independently of the
-    // team and is not something leaving it asked to revoke: someone admitted
-    // as a guest, who then joined the team and later left, must come out the
-    // far side with the access they walked in with. The orphan this cleanup
-    // exists to prevent is a row with no team membership behind it, which is
-    // `is_guest = false` by definition, so excluding guests costs the
-    // guarantee nothing.
-    if !workspace_ids.is_empty() {
-        workspace_members::Entity::delete_many()
-            .filter(workspace_members::Column::UserId.eq(user_id))
-            .filter(workspace_members::Column::WorkspaceId.is_in(workspace_ids))
-            .filter(workspace_members::Column::IsGuest.eq(false))
-            .exec(&txn)
-            .await?;
-    }
+    let role = TeamRole::from_str(&member.role).unwrap_or(TeamRole::Viewer);
+    departure_service::record(&txn, team_id, user_id, role).await?;
+    departure_service::revoke_at_departure(&txn, team_id, user_id).await?;
 
     txn.commit().await?;
 
@@ -1269,7 +1256,8 @@ pub async fn list_active_invitations(
 
 /// Pending targeted invitations for this user, across all teams: those that
 /// name the account, and those sent to an address it has verified, matched
-/// now rather than when they were sent.
+/// now rather than when they were sent. For a team they left, only what could
+/// bring them back (see `departure_service::may_bring_back`).
 pub async fn list_pending_invitations_for_user(
     db: &DatabaseConnection,
     user_id: Uuid,
@@ -1280,6 +1268,7 @@ pub async fn list_pending_invitations_for_user(
             team_invitations::Column::InvitedEmail,
             user_id,
         ))
+        .filter(departure_service::may_bring_back(user_id))
         .filter(not_expired())
         .order_by_asc(team_invitations::Column::CreatedAt)
         .find_also_related(teams::Entity)
@@ -1345,7 +1334,8 @@ enum Answering<'a> {
 /// The invitation `by` names, if `user_id` may answer it: an addressed one
 /// for the account it names, or for an account holding its address verified
 /// now; a generic link, which names nobody, for whoever holds its token, and
-/// never by id.
+/// never by id. Someone who left the team needs more than that (see
+/// `departure_service::may_bring_back`).
 ///
 /// Anything else is `InvitationNotFound`, the answer an unknown id or token
 /// gets, body included, read in the same one query: whoever is not the
@@ -1374,7 +1364,11 @@ async fn find_answerable<C: ConnectionTrait>(
             ),
     };
 
-    query.one(conn).await?.ok_or(TeamError::InvitationNotFound)
+    query
+        .filter(departure_service::may_bring_back(user_id))
+        .one(conn)
+        .await?
+        .ok_or(TeamError::InvitationNotFound)
 }
 
 /// Uses the invitation up, inside the acceptance's transaction. An addressed
@@ -1417,16 +1411,38 @@ async fn consume<C: ConnectionTrait>(
     Ok(())
 }
 
-/// Joins `user_id` to the invitation's team, recording its author, in one
-/// transaction with the invitation being used up.
+/// Joins `user_id` to the team of the invitation `by` names, recording its
+/// author, in one transaction with the invitation being used up.
+///
+/// The invitation is read twice. First to learn its team, then again once the
+/// team is locked: a departure that landed in between decides which
+/// invitations this person may still answer, and only the second read sees
+/// it.
 async fn join_by(
     db: &DatabaseConnection,
-    invitation: &team_invitations::Model,
+    by: Answering<'_>,
     user_id: Uuid,
 ) -> Result<TeamResponse, TeamError> {
-    let txn = db.begin().await?;
+    let found = find_answerable(db, by, user_id).await?;
 
-    consume(&txn, invitation).await?;
+    let txn = db.begin().await?;
+    let accounts = [user_id].into_iter().chain(found.created_by);
+    if !departure_service::lock_accounts_then_team(
+        &txn,
+        accounts,
+        found.team_id,
+        LockType::NoKeyUpdate,
+    )
+    .await?
+    {
+        return Err(TeamError::InvitationNotFound);
+    }
+
+    let invitation = find_answerable(&txn, by, user_id).await?;
+    if invitation.expires_at < chrono::Utc::now() {
+        return Err(TeamError::InvitationExpired);
+    }
+    consume(&txn, &invitation).await?;
 
     let role = TeamRole::from_str(&invitation.default_role).unwrap_or(TeamRole::Viewer);
     add_member(
@@ -1458,13 +1474,7 @@ pub async fn accept_invitation_by_token(
     token: &str,
     user_id: Uuid,
 ) -> Result<TeamResponse, TeamError> {
-    let invitation = find_answerable(db, Answering::Token(token), user_id).await?;
-
-    if invitation.expires_at < chrono::Utc::now() {
-        return Err(TeamError::InvitationExpired);
-    }
-
-    join_by(db, &invitation, user_id).await
+    join_by(db, Answering::Token(token), user_id).await
 }
 
 /// Acceptance from the invitee's pending list.
@@ -1473,13 +1483,7 @@ pub async fn accept_invitation_by_id(
     invitation_id: Uuid,
     user_id: Uuid,
 ) -> Result<TeamResponse, TeamError> {
-    let invitation = find_answerable(db, Answering::Id(invitation_id), user_id).await?;
-
-    if invitation.expires_at < chrono::Utc::now() {
-        return Err(TeamError::InvitationExpired);
-    }
-
-    join_by(db, &invitation, user_id).await
+    join_by(db, Answering::Id(invitation_id), user_id).await
 }
 
 pub async fn reject_invitation_by_id(

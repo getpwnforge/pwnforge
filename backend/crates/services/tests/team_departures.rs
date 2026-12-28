@@ -1,0 +1,961 @@
+//! Leaving a team and coming back to it: what a departure keeps, and
+//! which invitation ends it.
+//!
+//! The rule, one test per part of it: someone who leaves a team, or is
+//! removed from it, has no access left, and finds the restrictions they left
+//! with when they return. Returning takes an invitation that names them,
+//! issued after they left by an Admin of the team or its Captain.
+//!
+//! The races at the end hold a row another connection needs, and wait until
+//! Postgres reports the other side waiting on it: no fixed delay.
+//!
+//! Every test works in a throwaway database. CI provisions the instance and
+//! sets `DATABASE_URL`; locally the dev compose exposes one.
+
+use std::sync::Arc;
+
+use chrono::{Duration, Utc};
+use domain::dto::team::{CreateInvitationRequest, CreatedTeamInvitation, TeamResponse, TeamRole};
+use domain::dto::workspace::Membership;
+use domain::entities::{
+    departed_workspace_restrictions, team_departures, team_invitations, team_members, teams,
+    user_emails, users, workspace_members, workspaces,
+};
+use migration::MigratorTrait;
+use redis::aio::ConnectionManager;
+use sea_orm::{
+    ActiveModelTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QuerySelect, Set,
+    TransactionTrait,
+};
+use services::permissions_service;
+use services::team_service::{self, TeamError};
+use services::token_service::generate_opaque_token;
+use services::workspace_service::{self, MemberWrite, WorkspaceError};
+use uuid::Uuid;
+
+#[path = "common/config.rs"]
+mod config;
+#[path = "common/locks.rs"]
+mod locks;
+#[path = "common/scratch.rs"]
+mod scratch;
+
+use locks::{backend_pid, wait_for_blocked};
+use scratch::in_scratch_database;
+
+/// A team with its Captain, an Admin, a Member, the person who leaves, and
+/// one workspace.
+struct Fixture {
+    team: Uuid,
+    workspace: workspaces::Model,
+    captain: Uuid,
+    admin: Uuid,
+    member: Uuid,
+    person: Uuid,
+}
+
+async fn create_user(db: &DatabaseConnection) -> Uuid {
+    let id = Uuid::now_v7();
+    users::ActiveModel {
+        id: Set(id),
+        username: Set(username(id)),
+        password_hash: Set("not-a-real-hash".to_owned()),
+        locale: Set("en".to_owned()),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("the fixture user must insert")
+    .id
+}
+
+fn username(id: Uuid) -> String {
+    format!("u{}", &id.simple().to_string()[1..])
+}
+
+async fn add(db: &DatabaseConnection, team: Uuid, user: Uuid, role: TeamRole) {
+    team_members::ActiveModel {
+        team_id: Set(team),
+        user_id: Set(user),
+        role: Set(role.as_str().to_owned()),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("the fixture member must insert");
+}
+
+async fn create_workspace(db: &DatabaseConnection, team: Uuid) -> workspaces::Model {
+    let id = Uuid::now_v7();
+    workspaces::ActiveModel {
+        id: Set(id),
+        team_id: Set(Some(team)),
+        slug: Set(format!("departures-{}", id.simple())),
+        name: Set("Departures".to_owned()),
+        color: Set("ember".to_owned()),
+        r#type: Set("event".to_owned()),
+        mode: Set("team".to_owned()),
+        default_writeup_visibility: Set("draft".to_owned()),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("the fixture workspace must insert")
+}
+
+async fn fixture(db: &DatabaseConnection, role: TeamRole) -> Fixture {
+    migration::Migrator::up(db, None)
+        .await
+        .expect("migrations must apply");
+
+    let captain = create_user(db).await;
+    let id = Uuid::now_v7();
+    let team = teams::ActiveModel {
+        id: Set(id),
+        slug: Set(format!("departures-{}", id.simple())),
+        name: Set("Departures".to_owned()),
+        color: Set("ember".to_owned()),
+        created_by: Set(Some(captain)),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("the fixture team must insert")
+    .id;
+    let (admin, member, person) = (
+        create_user(db).await,
+        create_user(db).await,
+        create_user(db).await,
+    );
+    add(db, team, captain, TeamRole::Captain).await;
+    add(db, team, admin, TeamRole::Admin).await;
+    add(db, team, member, TeamRole::Member).await;
+    add(db, team, person, role).await;
+
+    Fixture {
+        team,
+        workspace: create_workspace(db, team).await,
+        captain,
+        admin,
+        member,
+        person,
+    }
+}
+
+async fn redis() -> ConnectionManager {
+    let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
+    ConnectionManager::new(redis::Client::open(url).expect("a valid Redis URL"))
+        .await
+        .expect("a Redis instance must be reachable")
+}
+
+async fn write(db: &DatabaseConnection, f: &Fixture, write: MemberWrite) {
+    workspace_service::write_member(db, f.workspace.id, f.captain, f.person, write)
+        .await
+        .expect("the Captain may write to anyone's access");
+}
+
+async fn leave(db: &DatabaseConnection, f: &Fixture) {
+    team_service::remove_member(db, f.team, f.person)
+        .await
+        .expect("the departure must succeed");
+}
+
+async fn issue(
+    db: &DatabaseConnection,
+    f: &Fixture,
+    author: Uuid,
+    role: TeamRole,
+    username: Option<String>,
+) -> Result<CreatedTeamInvitation, TeamError> {
+    team_service::create_invitation(
+        db,
+        &mut redis().await,
+        &config::config(),
+        f.team,
+        author,
+        CreateInvitationRequest {
+            default_role: role,
+            expires_at: None,
+            max_uses: None,
+            username,
+            invited_email: None,
+        },
+    )
+    .await
+    .map(|created| created.invitation)
+}
+
+/// A generic link of `author`'s, by its token.
+async fn link(db: &DatabaseConnection, f: &Fixture, author: Uuid, role: TeamRole) -> String {
+    match issue(db, f, author, role, None).await {
+        Ok(CreatedTeamInvitation::Link(link)) => link.token,
+        other => panic!("a generic link must be issued, got {other:?}"),
+    }
+}
+
+/// An invitation naming the person who left, by its id.
+async fn named(db: &DatabaseConnection, f: &Fixture, author: Uuid, role: TeamRole) -> Uuid {
+    match issue(db, f, author, role, Some(username(f.person))).await {
+        Ok(CreatedTeamInvitation::Targeted(invitation)) => invitation.id,
+        other => panic!("a targeted invitation must be issued, got {other:?}"),
+    }
+}
+
+/// An invitation written as a row: for an author the service would refuse,
+/// or an address, whose mail this suite has no use for.
+async fn invitation_row(
+    db: &DatabaseConnection,
+    f: &Fixture,
+    author: Option<Uuid>,
+    user: Option<Uuid>,
+    email: Option<&str>,
+) -> Uuid {
+    team_invitations::ActiveModel {
+        id: Set(Uuid::now_v7()),
+        team_id: Set(f.team),
+        created_by: Set(author),
+        default_role: Set("member".to_owned()),
+        invited_user_id: Set(user),
+        invited_email: Set(email.map(str::to_owned)),
+        max_uses: Set(Some(1)),
+        expires_at: Set((Utc::now() + Duration::days(7)).into()),
+        token: Set(generate_opaque_token().hash),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("the fixture invitation must insert")
+    .id
+}
+
+async fn verify(db: &DatabaseConnection, user: Uuid, email: &str) {
+    user_emails::ActiveModel {
+        id: Set(Uuid::now_v7()),
+        user_id: Set(user),
+        email: Set(email.to_owned()),
+        is_primary: Set(true),
+        verified_at: Set(Some(Utc::now().into())),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("the fixture address must insert");
+}
+
+/// The way back the rule leaves open: named by the Captain, after leaving.
+async fn come_back(db: &DatabaseConnection, f: &Fixture, role: TeamRole) {
+    let invitation = named(db, f, f.captain, role).await;
+    let team = team_service::accept_invitation_by_id(db, invitation, f.person)
+        .await
+        .expect("a targeted invitation issued since the departure must bring them back");
+    assert_eq!(team.my_role, role);
+}
+
+async fn access(db: &DatabaseConnection, f: &Fixture) -> Membership {
+    permissions_service::effective_role(db, f.person, &f.workspace)
+        .await
+        .expect("resolving the role must succeed")
+}
+
+async fn on_team(db: &DatabaseConnection, f: &Fixture) -> bool {
+    team_members::Entity::find_by_id((f.team, f.person))
+        .one(db)
+        .await
+        .expect("the lookup must succeed")
+        .is_some()
+}
+
+async fn own_row(db: &DatabaseConnection, f: &Fixture) -> Option<workspace_members::Model> {
+    workspace_members::Entity::find_by_id((f.workspace.id, f.person))
+        .one(db)
+        .await
+        .expect("the lookup must succeed")
+}
+
+/// What the departure keeps for the fixture's workspace.
+async fn kept(db: &DatabaseConnection, f: &Fixture) -> Option<String> {
+    departed_workspace_restrictions::Entity::find_by_id((f.workspace.id, f.person))
+        .one(db)
+        .await
+        .expect("the lookup must succeed")
+        .map(|row| row.role)
+}
+
+async fn departed(db: &DatabaseConnection, f: &Fixture) -> bool {
+    team_departures::Entity::find_by_id((f.team, f.person))
+        .one(db)
+        .await
+        .expect("the lookup must succeed")
+        .is_some()
+}
+
+fn assert_unknown(outcome: Result<TeamResponse, TeamError>, what: &str) {
+    assert!(
+        matches!(outcome, Err(TeamError::InvitationNotFound)),
+        "{what} must read as unknown, got {outcome:?}"
+    );
+}
+
+// ---- What a departure keeps -----------------------------------------------
+
+#[tokio::test]
+async fn an_exclusion_survives_leaving_and_returning() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        write(&db, &f, MemberWrite::Exclude).await;
+
+        leave(&db, &f).await;
+        assert_eq!(own_row(&db, &f).await, None);
+        assert_eq!(kept(&db, &f).await.as_deref(), Some("excluded"));
+        assert_eq!(access(&db, &f).await, Membership::None);
+
+        // Whatever role they return with.
+        come_back(&db, &f, TeamRole::Admin).await;
+        assert_eq!(access(&db, &f).await, Membership::Excluded);
+        assert!(!departed(&db, &f).await);
+        assert_eq!(kept(&db, &f).await, None);
+    })
+    .await;
+}
+
+/// Off the team they are on no list, the exclusions' included; back on it,
+/// their exclusion is listed again, where an Admin can lift it.
+#[tokio::test]
+async fn a_departed_person_is_on_no_list() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        write(&db, &f, MemberWrite::Exclude).await;
+        let excluded = async |db: &DatabaseConnection| {
+            workspace_service::list_exclusions(db, &f.workspace)
+                .await
+                .expect("the exclusions must list")
+                .iter()
+                .any(|member| member.user_id == f.person)
+        };
+        assert!(excluded(&db).await);
+
+        leave(&db, &f).await;
+        assert!(!excluded(&db).await);
+        let members = workspace_service::list_effective_members(&db, &f.workspace)
+            .await
+            .expect("the members must list");
+        assert!(members.iter().all(|member| member.user_id != f.person));
+        let team_count = team_service::member_count(&db, f.team).await;
+        assert_eq!(team_count.expect("the count must succeed"), 3);
+
+        come_back(&db, &f, TeamRole::Member).await;
+        assert!(excluded(&db).await);
+        write(&db, &f, MemberWrite::LiftExclusion).await;
+        assert_eq!(access(&db, &f).await, Membership::Active(TeamRole::Member));
+    })
+    .await;
+}
+
+/// Leaving ends what raised them: a Viewer given Member on one workspace,
+/// back as an Admin, is an Admin there.
+#[tokio::test]
+async fn an_elevating_override_is_dropped() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Viewer).await;
+        write(&db, &f, MemberWrite::SetRole(TeamRole::Member)).await;
+
+        leave(&db, &f).await;
+        assert_eq!(kept(&db, &f).await, None);
+
+        come_back(&db, &f, TeamRole::Admin).await;
+        assert_eq!(access(&db, &f).await, Membership::Active(TeamRole::Admin));
+    })
+    .await;
+}
+
+/// An override equal to the team role holds nobody back yet, and does as
+/// soon as the team role goes up: it is a restriction too.
+#[tokio::test]
+async fn an_override_equal_to_the_team_role_is_kept() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        write(&db, &f, MemberWrite::SetRole(TeamRole::Member)).await;
+
+        leave(&db, &f).await;
+        come_back(&db, &f, TeamRole::Admin).await;
+
+        assert_eq!(access(&db, &f).await, Membership::Active(TeamRole::Member));
+    })
+    .await;
+}
+
+/// Kept from an Admin, a Member override would raise a Viewer.
+#[tokio::test]
+async fn a_kept_override_never_raises_a_lower_return() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Admin).await;
+        write(&db, &f, MemberWrite::SetRole(TeamRole::Member)).await;
+        leave(&db, &f).await;
+        assert_eq!(kept(&db, &f).await.as_deref(), Some("member"));
+
+        come_back(&db, &f, TeamRole::Viewer).await;
+
+        assert_eq!(access(&db, &f).await, Membership::Active(TeamRole::Viewer));
+        assert_eq!(own_row(&db, &f).await, None);
+    })
+    .await;
+}
+
+/// The departure ends with the return: an exclusion lifted since is not
+/// brought back by leaving a second time.
+#[tokio::test]
+async fn a_lifted_exclusion_stays_lifted_after_another_departure() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        write(&db, &f, MemberWrite::Exclude).await;
+        leave(&db, &f).await;
+        come_back(&db, &f, TeamRole::Member).await;
+        write(&db, &f, MemberWrite::LiftExclusion).await;
+
+        leave(&db, &f).await;
+        assert_eq!(kept(&db, &f).await, None);
+        come_back(&db, &f, TeamRole::Member).await;
+
+        assert_eq!(access(&db, &f).await, Membership::Active(TeamRole::Member));
+    })
+    .await;
+}
+
+/// A member whose departure is still recorded, having come back through an
+/// instance that did not know of it, can leave, and leaves with the rows
+/// they have now.
+#[tokio::test]
+async fn a_departure_still_on_record_is_replaced() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        write(&db, &f, MemberWrite::Exclude).await;
+        leave(&db, &f).await;
+        add(&db, f.team, f.person, TeamRole::Member).await;
+        write(&db, &f, MemberWrite::SetRole(TeamRole::Viewer)).await;
+
+        leave(&db, &f).await;
+
+        assert_eq!(kept(&db, &f).await.as_deref(), Some("viewer"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn deleting_an_account_removes_its_departures() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        write(&db, &f, MemberWrite::Exclude).await;
+        leave(&db, &f).await;
+
+        users::Entity::delete_by_id(f.person)
+            .exec(&db)
+            .await
+            .expect("a departure must not hold the account back");
+
+        assert!(!departed(&db, &f).await);
+        assert_eq!(kept(&db, &f).await, None);
+    })
+    .await;
+}
+
+// ---- Which invitation brings someone back ---------------------------------
+
+/// A generic link names nobody, so it says nothing about someone who left:
+/// not one from before, not one from after. It still takes anyone else.
+#[tokio::test]
+async fn a_generic_link_never_brings_a_departed_member_back() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        let before = link(&db, &f, f.captain, TeamRole::Member).await;
+        leave(&db, &f).await;
+        let after = link(&db, &f, f.captain, TeamRole::Member).await;
+
+        for token in [&before, &after] {
+            assert_unknown(
+                team_service::accept_invitation_by_token(&db, token, f.person).await,
+                "a generic link, to someone who left",
+            );
+            let preview = team_service::preview_invitation(&db, token, f.person).await;
+            assert!(matches!(preview, Err(TeamError::InvitationNotFound)));
+        }
+        assert!(!on_team(&db, &f).await);
+
+        let newcomer = create_user(&db).await;
+        team_service::accept_invitation_by_token(&db, &before, newcomer)
+            .await
+            .expect("the link must still take someone who never left");
+    })
+    .await;
+}
+
+/// Sent before they left to an address they verify afterwards, so the
+/// departure could not tell it was theirs: only its date refuses it.
+#[tokio::test]
+async fn a_targeted_invitation_older_than_the_departure_is_refused() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        let old = invitation_row(&db, &f, Some(f.captain), None, Some("p@example.test")).await;
+        leave(&db, &f).await;
+        verify(&db, f.person, "p@example.test").await;
+
+        assert_unknown(
+            team_service::accept_invitation_by_id(&db, old, f.person).await,
+            "an invitation older than the departure",
+        );
+        let pending = team_service::list_pending_invitations_for_user(&db, f.person)
+            .await
+            .expect("the pending list must load");
+        assert!(pending.is_empty(), "and must not be offered either");
+        let refused = team_service::reject_invitation_by_id(&db, old, f.person).await;
+        assert!(matches!(refused, Err(TeamError::InvitationNotFound)));
+    })
+    .await;
+}
+
+/// The invitations addressed to them go with the departure, so the next one
+/// is not refused as already pending.
+#[tokio::test]
+async fn a_departure_frees_the_place_of_the_next_invitation() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        let old = invitation_row(&db, &f, Some(f.captain), Some(f.person), None).await;
+        leave(&db, &f).await;
+
+        let row = team_invitations::Entity::find_by_id(old).one(&db).await;
+        assert_eq!(row.expect("the lookup must succeed"), None);
+        come_back(&db, &f, TeamRole::Member).await;
+    })
+    .await;
+}
+
+/// Newer than the departure and naming them, an invitation still has to come
+/// from someone who may invite now.
+#[tokio::test]
+async fn only_an_admins_invitation_brings_someone_back() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        leave(&db, &f).await;
+        let outsider = create_user(&db).await;
+
+        for (author, who) in [
+            (None, "nobody"),
+            (Some(f.member), "a Member"),
+            (Some(outsider), "someone off the team"),
+        ] {
+            let id = invitation_row(&db, &f, author, Some(f.person), None).await;
+            assert_unknown(
+                team_service::accept_invitation_by_id(&db, id, f.person).await,
+                who,
+            );
+            team_invitations::Entity::delete_by_id(id)
+                .exec(&db)
+                .await
+                .expect("the fixture invitation must go");
+        }
+
+        let id = invitation_row(&db, &f, Some(f.admin), Some(f.person), None).await;
+        team_service::accept_invitation_by_id(&db, id, f.person)
+            .await
+            .expect("an Admin's invitation must bring them back");
+        assert!(on_team(&db, &f).await);
+    })
+    .await;
+}
+
+// ---- Races ----------------------------------------------------------------
+
+/// Holds the person's membership row, as any write to their access does
+/// first.
+async fn hold_member(gate: &DatabaseTransaction, f: &Fixture, user: Uuid) {
+    team_members::Entity::find_by_id((f.team, user))
+        .lock_exclusive()
+        .one(gate)
+        .await
+        .expect("the lock must be granted")
+        .expect("the member must be there");
+}
+
+type Task<T> = tokio::task::JoinHandle<T>;
+
+fn spawn_departure(
+    db: &DatabaseConnection,
+    f: &Arc<Fixture>,
+    user: Uuid,
+) -> Task<Result<(), TeamError>> {
+    let (db, team) = (db.clone(), f.team);
+    tokio::spawn(async move { team_service::remove_member(&db, team, user).await })
+}
+
+fn spawn_exclusion(db: &DatabaseConnection, f: &Arc<Fixture>) -> Task<Result<(), WorkspaceError>> {
+    let (db, f) = (db.clone(), Arc::clone(f));
+    tokio::spawn(async move {
+        workspace_service::write_member(
+            &db,
+            f.workspace.id,
+            f.captain,
+            f.person,
+            MemberWrite::Exclude,
+        )
+        .await
+    })
+}
+
+fn spawn_accept(
+    db: &DatabaseConnection,
+    invitation: Uuid,
+    user: Uuid,
+) -> Task<Result<TeamResponse, TeamError>> {
+    let db = db.clone();
+    tokio::spawn(async move { team_service::accept_invitation_by_id(&db, invitation, user).await })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exclusion_landing_before_the_departure_is_kept() {
+    in_scratch_database(|db| async move {
+        let f = Arc::new(fixture(&db, TeamRole::Member).await);
+        let gate = db.begin().await.expect("begin");
+        let holder = backend_pid(&gate).await;
+        hold_member(&gate, &f, f.person).await;
+
+        let exclusion = spawn_exclusion(&db, &f);
+        wait_for_blocked(&db, holder, 1).await;
+        let departure = spawn_departure(&db, &f, f.person);
+        wait_for_blocked(&db, holder, 2).await;
+        gate.commit().await.expect("commit");
+
+        exclusion
+            .await
+            .expect("no panic")
+            .expect("the exclusion came first");
+        departure
+            .await
+            .expect("no panic")
+            .expect("the departure follows it");
+        assert_eq!(own_row(&db, &f).await, None);
+        assert_eq!(kept(&db, &f).await.as_deref(), Some("excluded"));
+        assert_eq!(access(&db, &f).await, Membership::None);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exclusion_landing_after_the_departure_finds_no_member() {
+    in_scratch_database(|db| async move {
+        let f = Arc::new(fixture(&db, TeamRole::Member).await);
+        let gate = db.begin().await.expect("begin");
+        let holder = backend_pid(&gate).await;
+        hold_member(&gate, &f, f.person).await;
+
+        let departure = spawn_departure(&db, &f, f.person);
+        wait_for_blocked(&db, holder, 1).await;
+        let exclusion = spawn_exclusion(&db, &f);
+        wait_for_blocked(&db, holder, 2).await;
+        gate.commit().await.expect("commit");
+
+        departure
+            .await
+            .expect("no panic")
+            .expect("the departure came first");
+        let refused = exclusion.await.expect("no panic");
+        assert!(
+            matches!(refused, Err(WorkspaceError::MemberNotFound)),
+            "got {refused:?}"
+        );
+        assert_eq!(own_row(&db, &f).await, None, "no row may be left behind");
+        assert_eq!(kept(&db, &f).await, None);
+        assert_eq!(access(&db, &f).await, Membership::None);
+    })
+    .await;
+}
+
+/// The join reads its invitation as a member who may use it, then waits on
+/// its author's account while the departure goes through.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_join_started_before_the_departure_is_refused() {
+    in_scratch_database(|db| async move {
+        let f = Arc::new(fixture(&db, TeamRole::Member).await);
+        write(&db, &f, MemberWrite::Exclude).await;
+        let token = link(&db, &f, f.captain, TeamRole::Member).await;
+        let gate = db.begin().await.expect("begin");
+        let holder = backend_pid(&gate).await;
+        users::Entity::find_by_id(f.captain)
+            .lock_exclusive()
+            .one(&gate)
+            .await
+            .expect("the lock must be granted");
+
+        let (other, person) = (db.clone(), f.person);
+        let join = tokio::spawn(async move {
+            team_service::accept_invitation_by_token(&other, &token, person).await
+        });
+        wait_for_blocked(&db, holder, 1).await;
+        leave(&db, &f).await;
+        gate.commit().await.expect("commit");
+
+        assert_unknown(join.await.expect("no panic"), "a link read before leaving");
+        assert!(!on_team(&db, &f).await);
+        assert_eq!(kept(&db, &f).await.as_deref(), Some("excluded"));
+    })
+    .await;
+}
+
+/// Dated when it happens, not when its transaction began: an invitation sent
+/// while it waited is older than it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invitation_sent_while_the_departure_waited_is_older() {
+    in_scratch_database(|db| async move {
+        let f = Arc::new(fixture(&db, TeamRole::Member).await);
+        let gate = db.begin().await.expect("begin");
+        let holder = backend_pid(&gate).await;
+        hold_member(&gate, &f, f.person).await;
+        let departure = spawn_departure(&db, &f, f.person);
+        wait_for_blocked(&db, holder, 1).await;
+
+        let sent = invitation_row(&db, &f, Some(f.captain), None, Some("p@example.test")).await;
+        gate.commit().await.expect("commit");
+        departure
+            .await
+            .expect("no panic")
+            .expect("the departure must succeed");
+        verify(&db, f.person, "p@example.test").await;
+
+        assert_unknown(
+            team_service::accept_invitation_by_id(&db, sent, f.person).await,
+            "an invitation sent before the departure landed",
+        );
+    })
+    .await;
+}
+
+/// Departures and returns run one at a time on a team. The lock held here is
+/// one a mere reference to the team does not wait on.
+async fn hold_team(db: &DatabaseConnection, f: &Fixture) -> (DatabaseTransaction, i32) {
+    let gate = db.begin().await.expect("begin");
+    let holder = backend_pid(&gate).await;
+    teams::Entity::find_by_id(f.team)
+        .lock_shared()
+        .one(&gate)
+        .await
+        .expect("the lock must be granted");
+    (gate, holder)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_departure_waits_for_the_team_row() {
+    in_scratch_database(|db| async move {
+        let f = Arc::new(fixture(&db, TeamRole::Member).await);
+        let (gate, holder) = hold_team(&db, &f).await;
+
+        let departure = spawn_departure(&db, &f, f.person);
+        wait_for_blocked(&db, holder, 1).await;
+        gate.commit().await.expect("commit");
+
+        departure
+            .await
+            .expect("no panic")
+            .expect("the departure must go through afterwards");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_join_waits_for_the_team_row() {
+    in_scratch_database(|db| async move {
+        let f = Arc::new(fixture(&db, TeamRole::Member).await);
+        leave(&db, &f).await;
+        let invitation = named(&db, &f, f.captain, TeamRole::Member).await;
+        let (gate, holder) = hold_team(&db, &f).await;
+
+        let join = spawn_accept(&db, invitation, f.person);
+        wait_for_blocked(&db, holder, 1).await;
+        gate.commit().await.expect("commit");
+
+        join.await
+            .expect("no panic")
+            .expect("the return must go through afterwards");
+    })
+    .await;
+}
+
+/// An account deletion holds the account, then deletes its memberships by
+/// cascade. A change to a membership waiting on that account must not hold
+/// it, or the two wait on each other.
+async fn finds_the_account_gone(
+    db: &DatabaseConnection,
+    f: &Fixture,
+    change: impl Future<Output = Result<(), TeamError>> + Send + 'static,
+) {
+    let deletion = db.begin().await.expect("begin");
+    let holder = backend_pid(&deletion).await;
+    users::Entity::find_by_id(f.person)
+        .lock_exclusive()
+        .one(&deletion)
+        .await
+        .expect("the lock must be granted");
+
+    let change = tokio::spawn(change);
+    wait_for_blocked(db, holder, 1).await;
+    users::Entity::delete_by_id(f.person)
+        .exec(&deletion)
+        .await
+        .expect("the deletion must not wait on what waits on it");
+    deletion.commit().await.expect("commit");
+
+    let gone = change.await.expect("no panic");
+    assert!(
+        matches!(gone, Err(TeamError::MemberNotFound)),
+        "got {gone:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_departure_waiting_on_the_account_holds_no_member_row() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Admin).await;
+        let (other, team, person) = (db.clone(), f.team, f.person);
+        finds_the_account_gone(&db, &f, async move {
+            team_service::remove_member(&other, team, person).await
+        })
+        .await;
+    })
+    .await;
+}
+
+/// Holds the workspace as its deletion does before the cascade reaches the
+/// rows that refer to it.
+async fn deleting_the_workspace(
+    db: &DatabaseConnection,
+    f: &Fixture,
+) -> (DatabaseTransaction, i32) {
+    let deletion = db.begin().await.expect("begin");
+    let holder = backend_pid(&deletion).await;
+    workspaces::Entity::find_by_id(f.workspace.id)
+        .lock_exclusive()
+        .one(&deletion)
+        .await
+        .expect("the lock must be granted");
+    (deletion, holder)
+}
+
+async fn finish_deleting(deletion: DatabaseTransaction, f: &Fixture) {
+    workspaces::Entity::delete_by_id(f.workspace.id)
+        .exec(&deletion)
+        .await
+        .expect("the deletion must not wait on what waits on it");
+    deletion.commit().await.expect("commit");
+}
+
+/// Neither a deadlock nor a reference to a workspace that is gone: the
+/// departure waits before it touches a row of that workspace, then goes on
+/// without it, and keeps what concerns the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_departure_beside_a_workspace_deletion_goes_through() {
+    in_scratch_database(|db| async move {
+        let f = Arc::new(fixture(&db, TeamRole::Member).await);
+        let other = create_workspace(&db, f.team).await;
+        write(&db, &f, MemberWrite::Exclude).await;
+        workspace_service::exclude_member(&db, other.id, f.person)
+            .await
+            .expect("the exclusion must be written");
+        let (deletion, holder) = deleting_the_workspace(&db, &f).await;
+
+        let departure = spawn_departure(&db, &f, f.person);
+        wait_for_blocked(&db, holder, 1).await;
+        finish_deleting(deletion, &f).await;
+
+        departure
+            .await
+            .expect("no panic")
+            .expect("the departure must go through");
+        let kept = departed_workspace_restrictions::Entity::find()
+            .all(&db)
+            .await
+            .expect("the lookup must succeed");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].workspace_id, other.id);
+    })
+    .await;
+}
+
+/// The same for a return, off the workspace or a guest of it. The deletion
+/// has already reached what the departure kept, the first thing its cascade
+/// finds, when the return begins.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_return_beside_a_workspace_deletion_goes_through() {
+    in_scratch_database(|db| async move {
+        for guest in [false, true] {
+            let f = Arc::new(fixture(&db, TeamRole::Member).await);
+            write(&db, &f, MemberWrite::SetRole(TeamRole::Viewer)).await;
+            leave(&db, &f).await;
+            if guest {
+                workspace_service::set_member_override(
+                    &db,
+                    f.workspace.id,
+                    f.person,
+                    TeamRole::Viewer,
+                    true,
+                )
+                .await
+                .expect("the guest must be admitted");
+            }
+            let invitation = named(&db, &f, f.captain, TeamRole::Member).await;
+            let (deletion, holder) = deleting_the_workspace(&db, &f).await;
+            departed_workspace_restrictions::Entity::find_by_id((f.workspace.id, f.person))
+                .lock_exclusive()
+                .one(&deletion)
+                .await
+                .expect("the lock must be granted");
+
+            let join = spawn_accept(&db, invitation, f.person);
+            wait_for_blocked(&db, holder, 1).await;
+            finish_deleting(deletion, &f).await;
+
+            join.await
+                .expect("no panic")
+                .expect("the return must go through");
+            assert!(on_team(&db, &f).await);
+            assert!(!departed(&db, &f).await);
+        }
+    })
+    .await;
+}
+
+/// A team's deletion takes the team first, as a departure and a return do.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_departure_and_a_return_beside_the_teams_deletion_find_nothing() {
+    in_scratch_database(|db| async move {
+        let f = Arc::new(fixture(&db, TeamRole::Member).await);
+        write(&db, &f, MemberWrite::Exclude).await;
+        leave(&db, &f).await;
+        let invitation = named(&db, &f, f.captain, TeamRole::Member).await;
+        let deletion = db.begin().await.expect("begin");
+        let holder = backend_pid(&deletion).await;
+        teams::Entity::find_by_id(f.team)
+            .lock_exclusive()
+            .one(&deletion)
+            .await
+            .expect("the lock must be granted");
+
+        let departure = spawn_departure(&db, &f, f.member);
+        wait_for_blocked(&db, holder, 1).await;
+        let join = spawn_accept(&db, invitation, f.person);
+        wait_for_blocked(&db, holder, 2).await;
+        teams::Entity::delete_by_id(f.team)
+            .exec(&deletion)
+            .await
+            .expect("the deletion must not wait on what waits on it");
+        deletion.commit().await.expect("commit");
+
+        let departure = departure.await.expect("no panic");
+        assert!(
+            matches!(departure, Err(TeamError::MemberNotFound)),
+            "got {departure:?}"
+        );
+        assert_unknown(
+            join.await.expect("no panic"),
+            "an invitation to a team gone",
+        );
+    })
+    .await;
+}

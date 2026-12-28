@@ -17,7 +17,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use domain::dto::team::TeamRole;
 use domain::dto::workspace::Membership;
 use domain::entities::{
-    team_members, teams, users, workspace_favorites, workspace_members, workspaces,
+    departed_workspace_restrictions, team_members, teams, users, workspace_favorites,
+    workspace_members, workspaces,
 };
 use migration::MigratorTrait;
 use sea_orm::{
@@ -197,11 +198,11 @@ async fn leaving_a_team_takes_the_workspace_overrides_with_it() {
     );
 }
 
-/// An exclusion goes too. It subtracts from inherited access, so with the
-/// inheritance gone it names nothing; keeping it would silently deny the
-/// workspace to whoever rejoined the team later, with nothing left to say why.
+/// An exclusion leaves the workspace too: nobody off the team holds a row
+/// there but a guest. It is kept with the departure instead, which is what
+/// puts it back if they return (see `team_departures.rs`).
 #[tokio::test]
-async fn leaving_a_team_also_clears_an_exclusion() {
+async fn leaving_a_team_takes_an_exclusion_off_the_workspace() {
     let db = connect().await;
     let f = fixture(&db).await;
 
@@ -217,18 +218,19 @@ async fn leaving_a_team_also_clears_an_exclusion() {
         override_row(&db, f.workspace.id, f.member_id)
             .await
             .is_none(),
-        "the exclusion must not outlive the team membership"
+        "the exclusion must not stay on the workspace"
     );
-
-    // Rejoining gets the inherited access back, rather than a stale denial.
-    add_team_member(&db, f.team_id, f.member_id, TeamRole::Member).await;
-
+    let kept = departed_workspace_restrictions::Entity::find_by_id((f.workspace.id, f.member_id))
+        .one(&db)
+        .await
+        .expect("the lookup must succeed")
+        .expect("the departure must keep the exclusion");
+    assert_eq!(kept.role, "excluded");
     assert_eq!(
         permissions_service::effective_role(&db, f.member_id, &f.workspace)
             .await
             .expect("resolving the role must succeed"),
-        Membership::Active(TeamRole::Member),
-        "rejoining must restore inherited access, not resurrect the exclusion"
+        Membership::None
     );
 }
 

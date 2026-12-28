@@ -450,7 +450,7 @@ async fn revoke_invitation(
         (status = 200, description = "Joined the team", body = TeamResponse),
         (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
-        (status = 404, description = "invitation_not_found: one body for an unknown token and for an invitation addressed to another account (or to an address the caller has not verified), expired or not", body = SimpleErrorResponse),
+        (status = 404, description = "invitation_not_found: one body for an unknown token, for an invitation addressed to another account (or to an address the caller has not verified), expired or not, and for one that cannot bring back a former member of the team: a generic link, or an invitation older than their departure", body = SimpleErrorResponse),
         (status = 409, description = "already_member", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed, invalid_body, or, to the invitee or the holder of a generic link, invitation_expired or invitation_max_uses_reached", body = UnprocessableErrorResponse),
@@ -497,7 +497,7 @@ async fn list_pending_invitations(
         (status = 200, description = "What the invitation behind a link offers: the team's name, the author, the role and the expiry", body = TeamInvitationPreview),
         (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
-        (status = 404, description = "invitation_not_found: the same for an unknown token, an expired or used-up invitation, and one addressed to another account", body = SimpleErrorResponse),
+        (status = 404, description = "invitation_not_found: the same for an unknown token, an expired or used-up invitation, one addressed to another account, and one that cannot bring back a former member of the team", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed or invalid_body", body = UnprocessableErrorResponse),
     )
@@ -521,7 +521,7 @@ async fn preview_invitation(
     security(("access_token" = [])),
     responses(
         (status = 200, description = "Invitation accepted", body = TeamResponse),
-        (status = 404, description = "invitation_not_found: one body for an unknown id and for an invitation addressed to another account (or to an address the caller has not verified), expired or not. A generic link is not reached by id", body = SimpleErrorResponse),
+        (status = 404, description = "invitation_not_found: one body for an unknown id, for an invitation addressed to another account (or to an address the caller has not verified), expired or not, and for one older than the caller's departure from the team. A generic link is not reached by id", body = SimpleErrorResponse),
         (status = 409, description = "already_member", body = SimpleErrorResponse),
         (status = 422, description = "invitation_expired, to the invitee alone", body = UnprocessableErrorResponse),
     )
@@ -543,7 +543,7 @@ async fn accept_invitation_by_id(
     security(("access_token" = [])),
     responses(
         (status = 204, description = "Invitation rejected"),
-        (status = 404, description = "invitation_not_found: one body for an unknown id and for an invitation addressed to another account (or to an address the caller has not verified), expired or not. A generic link is not reached by id", body = SimpleErrorResponse),
+        (status = 404, description = "invitation_not_found: one body for an unknown id, for an invitation addressed to another account (or to an address the caller has not verified), expired or not, and for one older than the caller's departure from the team. A generic link is not reached by id", body = SimpleErrorResponse),
     )
 )]
 async fn reject_invitation_by_id(
@@ -2108,5 +2108,206 @@ mod tests {
             avatar_status(&app, invitee, "teams", team_id, avatar).await,
             StatusCode::OK
         );
+    }
+
+    // ---- Leaving, and coming back ----------------------------------------
+
+    /// A team of a Captain, an Admin, a Member and the person who leaves,
+    /// and one workspace, all driven through the routes.
+    struct Departure {
+        app: axum::Router,
+        db: DatabaseConnection,
+        team: String,
+        workspace: String,
+        captain: Uuid,
+        admin: Uuid,
+        person: Uuid,
+    }
+
+    impl Departure {
+        async fn new() -> Self {
+            let db = db().await;
+            let app = app(&db).await;
+            let captain = create_user(&db).await;
+            let (team_id, members) = team_with(
+                &db,
+                captain,
+                &[TeamRole::Admin, TeamRole::Member, TeamRole::Member],
+            )
+            .await;
+            let workspace = create_team_workspace(&db, team_id, "Departures").await;
+
+            Self {
+                app,
+                team: format!("/api/v1/teams/{}", slug_of(&db, team_id).await),
+                workspace: format!("/api/v1/workspaces/{}", workspace.slug),
+                db,
+                captain,
+                admin: members[0],
+                person: members[2],
+            }
+        }
+
+        async fn ask(
+            &self,
+            caller: Uuid,
+            method: &str,
+            uri: &str,
+            body: Option<serde_json::Value>,
+        ) -> (StatusCode, serde_json::Value) {
+            request_as(&self.app, method, uri, Some(caller), body).await
+        }
+
+        /// `ask`, for a request that must succeed.
+        async fn done(
+            &self,
+            caller: Uuid,
+            method: &str,
+            uri: &str,
+            body: Option<serde_json::Value>,
+        ) -> serde_json::Value {
+            let (status, body) = self.ask(caller, method, uri, body).await;
+            assert!(status.is_success(), "{method} {uri}: {status} {body}");
+            body
+        }
+
+        async fn exclude(&self) {
+            let uri = format!("{}/members/{}/exclusion", self.workspace, self.person);
+            self.done(self.captain, "POST", &uri, None).await;
+        }
+
+        /// Off the team, by their own request or an Admin's.
+        async fn leave(&self, caller: Uuid) {
+            let uri = format!("{}/members/{}", self.team, self.person);
+            self.done(caller, "DELETE", &uri, None).await;
+        }
+
+        /// A generic link's token.
+        async fn link(&self, role: &str) -> String {
+            let uri = format!("{}/invitations", self.team);
+            let link = self
+                .done(
+                    self.captain,
+                    "POST",
+                    &uri,
+                    Some(json!({ "default_role": role })),
+                )
+                .await;
+            link["token"]
+                .as_str()
+                .expect("a link has a token")
+                .to_owned()
+        }
+
+        async fn username(&self) -> String {
+            users::Entity::find_by_id(self.person)
+                .one(&self.db)
+                .await
+                .expect("the lookup must succeed")
+                .expect("the user exists")
+                .username
+        }
+
+        /// Named by the Captain since they left, and back as `role`.
+        async fn come_back(&self, role: &str) {
+            let uri = format!("{}/invitations", self.team);
+            let body = json!({ "default_role": role, "username": self.username().await });
+            let sent = self.done(self.captain, "POST", &uri, Some(body)).await;
+            let id = sent["id"].as_str().expect("an id");
+            let pending = self
+                .done(
+                    self.person,
+                    "GET",
+                    "/api/v1/teams/invitations/pending",
+                    None,
+                )
+                .await;
+            assert_eq!(pending[0]["id"], json!(id));
+            let uri = format!("/api/v1/teams/invitations/{id}/accept");
+            let team = self.done(self.person, "POST", &uri, None).await;
+            assert_eq!(team["my_role"], json!(role));
+        }
+
+        /// Refused by the link `token` exactly as by one nobody ever made,
+        /// when joining and when looking.
+        async fn assert_link_unknown(&self, token: &str) {
+            for uri in ["/api/v1/teams/join", "/api/v1/teams/invitations/preview"] {
+                let answer = async |token: &str| {
+                    self.ask(self.person, "POST", uri, Some(json!({ "token": token })))
+                        .await
+                };
+                let refused = answer(token).await;
+                assert_eq!(refused.0, StatusCode::NOT_FOUND, "{uri}");
+                assert_eq!(refused, answer(&"A".repeat(token.len())).await, "{uri}");
+            }
+        }
+
+        async fn sees_workspace(&self) -> (StatusCode, serde_json::Value) {
+            let (status, body) = self.ask(self.person, "GET", &self.workspace, None).await;
+            (status, body["my_role"].clone())
+        }
+    }
+
+    /// Excluded, they leave: the team's link does not take them back, and a
+    /// named invitation brings them back excluded.
+    #[tokio::test]
+    async fn an_excluded_member_who_leaves_comes_back_excluded() {
+        let d = Departure::new().await;
+        let token = d.link("member").await;
+        d.exclude().await;
+        d.leave(d.person).await;
+
+        d.assert_link_unknown(&token).await;
+        d.come_back("admin").await;
+
+        assert_eq!(d.sees_workspace().await.0, StatusCode::NOT_FOUND);
+        let uri = format!("{}/exclusions", d.workspace);
+        let excluded = d.done(d.captain, "GET", &uri, None).await;
+        assert_eq!(excluded[0]["user_id"], json!(d.person));
+    }
+
+    /// Held to Viewer on a workspace, they leave, and come back held to it.
+    #[tokio::test]
+    async fn a_lowered_member_who_leaves_comes_back_lowered() {
+        let d = Departure::new().await;
+        let token = d.link("member").await;
+        let uri = format!("{}/members/{}", d.workspace, d.person);
+        d.done(d.captain, "PATCH", &uri, Some(json!({ "role": "viewer" })))
+            .await;
+        d.leave(d.person).await;
+
+        d.assert_link_unknown(&token).await;
+        d.come_back("member").await;
+
+        assert_eq!(d.sees_workspace().await, (StatusCode::OK, json!("viewer")));
+    }
+
+    /// Demoted on the team, they leave: a link that gives the old role does
+    /// not give it back.
+    #[tokio::test]
+    async fn a_demoted_member_does_not_regain_the_role_by_a_link() {
+        let d = Departure::new().await;
+        let token = d.link("member").await;
+        let uri = format!("{}/members/{}", d.team, d.person);
+        d.done(d.captain, "PATCH", &uri, Some(json!({ "role": "viewer" })))
+            .await;
+        d.leave(d.person).await;
+
+        d.assert_link_unknown(&token).await;
+        d.come_back("viewer").await;
+        assert_eq!(d.sees_workspace().await, (StatusCode::OK, json!("viewer")));
+    }
+
+    /// Removed by an Admin, they are refused like someone who left: by a
+    /// link from before, and by one made since.
+    #[tokio::test]
+    async fn someone_removed_does_not_return_by_a_link() {
+        let d = Departure::new().await;
+        let before = d.link("member").await;
+        d.leave(d.admin).await;
+        let after = d.link("member").await;
+
+        d.assert_link_unknown(&before).await;
+        d.assert_link_unknown(&after).await;
     }
 }

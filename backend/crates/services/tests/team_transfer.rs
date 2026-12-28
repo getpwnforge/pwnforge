@@ -15,7 +15,10 @@ use chrono::Utc;
 use domain::dto::team::TeamRole;
 use domain::entities::{instance_audit_logs, team_members, teams, users};
 use migration::MigratorTrait;
-use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set,
+    TransactionTrait,
+};
 use services::audit_service::AuditContext;
 use services::team_service::{self, TeamError, TransferBy};
 use uuid::Uuid;
@@ -230,7 +233,9 @@ async fn adding_a_member_as_captain_is_refused() {
         let joining = create_user(&db, false).await;
         let team = create_team(&db, &[(captain, "captain")]).await;
 
-        let outcome = team_service::add_member(&db, team, joining, TeamRole::Captain, None).await;
+        let txn = db.begin().await.expect("begin");
+        let outcome = team_service::add_member(&txn, team, joining, TeamRole::Captain, None).await;
+        txn.rollback().await.expect("rollback");
 
         assert!(
             matches!(outcome, Err(TeamError::CaptainMustTransfer)),

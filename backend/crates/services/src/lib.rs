@@ -10,6 +10,7 @@ pub mod blocked_email_service;
 pub mod challenge_service;
 pub mod config;
 pub mod contact_service;
+mod departure_service;
 pub mod email_service;
 pub mod instance_service;
 pub mod invitation_service;

@@ -58,6 +58,32 @@ quietly becomes a side door around it. (Read-only covers the content, not who
 reaches it: excluding a member or removing a guest stays possible on an archived
 workspace, while a write that can grant or change access is refused.)
 
+## Leaving a team lifts no restriction
+
+Someone who leaves a team, or is removed from it, loses every access the team
+gave them, and what restricted them waits for their return. `team_departures`
+records who left and when, `departed_workspace_restrictions` the workspaces they
+were excluded from or held to a role no higher than their team role. Nothing of
+it stays in `workspace_members`: a row there grants access whether or not its
+holder is on the team, so off the team only a guest may have one.
+
+- **Back on the team**, the restrictions apply again, whatever role they return
+  with. One that would now raise them is dropped. The Captain or an Admin lifts
+  them the usual way.
+- **Coming back takes an invitation that names them**, by account or by an
+  address they have verified, issued after they left, by someone who is an Admin
+  or the Captain at the time it is accepted. A generic link never does it: it
+  names nobody, so it does not say that anyone decided they may return. The
+  answer is the `404` an unknown link gets.
+
+A departure and a return lock in one order: accounts, team, member, the team's
+workspaces by id, then `workspace_members`. The invitation is read again once
+the team is locked, since a departure may have landed after the first read.
+`left_at` and `team_invitations.created_at` are both the database's clock; an
+application-side date on either would make their comparison meaningless. A new
+way to join a team goes through `team_service::add_member`, which ends the
+departure; inserting the row directly would leave the restrictions unapplied.
+
 ## Rate limits fail open only where a secret sits underneath
 
 When the limiter itself is unavailable, whether Redis is down or the network

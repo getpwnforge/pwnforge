@@ -3293,7 +3293,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description invitation_not_found: the same for an unknown token, an expired or used-up invitation, and one addressed to another account */
+            /** @description invitation_not_found: the same for an unknown token, an expired or used-up invitation, one addressed to another account, and one that cannot bring back a former member of the team */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -3342,7 +3342,7 @@ export interface operations {
                     "application/json": components["schemas"]["TeamResponse"];
                 };
             };
-            /** @description invitation_not_found: one body for an unknown id and for an invitation addressed to another account (or to an address the caller has not verified), expired or not. A generic link is not reached by id */
+            /** @description invitation_not_found: one body for an unknown id, for an invitation addressed to another account (or to an address the caller has not verified), expired or not, and for one older than the caller's departure from the team. A generic link is not reached by id */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -3389,7 +3389,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description invitation_not_found: one body for an unknown id and for an invitation addressed to another account (or to an address the caller has not verified), expired or not. A generic link is not reached by id */
+            /** @description invitation_not_found: one body for an unknown id, for an invitation addressed to another account (or to an address the caller has not verified), expired or not, and for one older than the caller's departure from the team. A generic link is not reached by id */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -3440,7 +3440,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description invitation_not_found: one body for an unknown token and for an invitation addressed to another account (or to an address the caller has not verified), expired or not */
+            /** @description invitation_not_found: one body for an unknown token, for an invitation addressed to another account (or to an address the caller has not verified), expired or not, and for one that cannot bring back a former member of the team: a generic link, or an invitation older than their departure */
             404: {
                 headers: {
                     [name: string]: unknown;

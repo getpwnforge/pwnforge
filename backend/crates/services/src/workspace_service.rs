@@ -815,7 +815,7 @@ pub async fn list_effective_members(
         // quietly, it is one that cannot arise. Two guards make that true,
         // one at each end of the row's life: `set_member_override` refuses to
         // write a non-guest override for someone who is not on the team, and
-        // `team_service::remove_member` deletes these rows in the same
+        // `team_service::remove_member` moves these rows out in the same
         // transaction that ends the membership.
         //
         // It matters that they cannot, because skipping such a row would deny
@@ -877,8 +877,8 @@ pub async fn list_effective_members(
 /// member route refuses it; an archived one is still read.
 ///
 /// One query. Only team members carry the exclusion: `exclude_member`
-/// refuses anyone else, and `team_service::remove_member` deletes a member's
-/// rows with their membership.
+/// refuses anyone else, and someone who leaves the team takes theirs off this
+/// list with their membership (see `departure_service::record`).
 pub async fn list_exclusions(
     db: &DatabaseConnection,
     workspace: &workspaces::Model,
