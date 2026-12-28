@@ -225,10 +225,21 @@ services:
     restart: unless-stopped
     user: "1001:1001"
     read_only: true
+    # Counted in the memory limit below. nginx keeps the request bodies it is
+    # still receiving in /tmp: without a size, clients sending slowly could
+    # fill the whole limit there. Ten avatars of 5 MB fit. Full, it refuses the
+    # bodies over 16 KB with a 500, and the rest of the site still answers.
     tmpfs:
-      - /tmp
+      - /tmp:size=56m
       - /var/cache/nginx:size=32m
       - /var/run
+    # The kernel's buffers of each connection, at least, by default and at most.
+    # Counted in the memory limit too, and up to 6 MB (received) and 4 MB (sent)
+    # unless told otherwise. nginx can only set those of its clients, not those
+    # of its connections to the backend.
+    sysctls:
+      net.ipv4.tcp_rmem: "4096 32768 65536"
+      net.ipv4.tcp_wmem: "4096 16384 131072"
     # nginx listens on 8080, so it needs no NET_BIND_SERVICE.
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -247,7 +258,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 64m
+          # At most, measured: 56 MB of request bodies in /tmp, and about 50
+          # for the connections nginx.main.conf allows.
+          memory: 128m
           cpus: "0.25"
     networks:
       - internal

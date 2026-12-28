@@ -132,6 +132,13 @@ of work, or a larger count, has to fit in.
   costs the same Argon2 computation (`password_service::NO_ACCOUNT_HASH`). A
   refusal counts as no failed attempt.
 
+nginx, in front, holds no slot but has a budget too. The bodies it is receiving
+sit in a sized `/tmp`, and what each connection costs, in nginx and in the
+kernel, is multiplied by a fixed number of connections: `worker_processes` times
+`worker_connections` in `frontend/nginx.main.conf`, those to the backend
+included, and the `tcp_rmem` and `tcp_wmem` of `docker-compose.yml`. Raising any
+of them takes a new measure against the container's memory limit.
+
 ## Rate limits fail open only where a secret sits underneath
 
 When the limiter itself is unavailable, whether Redis is down or the network

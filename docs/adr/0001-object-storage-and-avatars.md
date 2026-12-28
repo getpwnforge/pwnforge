@@ -189,6 +189,16 @@ So, as a constraint and not a TODO:
    in memory, bounded by an explicit `limit` precisely so that nobody uses it
    without thinking about it. Serving an attachment will mean handing the
    `ByteStream` to the response body rather than collecting it.
+4. **nginx must not hold them either.** It reads a whole body before it passes
+   it on, in a 56 MB tmpfs counted in a 128 MB container: two attachments do
+   not fit. The route needs a `location` of its own in `frontend/nginx.conf`,
+   with its own `client_max_body_size` and `proxy_request_buffering off`. The
+   socket buffers of `docker-compose.yml`, sized for 5 MB, slow a distant client
+   down, and each transfer holds two of the 256 connections of
+   `frontend/nginx.main.conf` for as long as it lasts. The backend then waits
+   on the slowest client itself, which nginx spares it today: the route needs
+   its own bound on a stalled read, and more than the 30 seconds every other
+   request has.
 
 Avatars stay buffered, 5 MB each: a body limit at the same value, the slots
 above and a dedicated rate limit bound them.
