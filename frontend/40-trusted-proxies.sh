@@ -101,7 +101,7 @@ for entry in $list; do
     elif [ -n "$problem" ]; then
         fail \
             "TRUSTED_PROXIES=\"$trusted\" (with HTTP_BIND=\"$bind\"): \"$entry\" is refused, $problem." \
-            "Give the address of each proxy, as in TRUSTED_PROXIES=\"172.30.5.10\", or a range, as in \"172.30.5.0/24\"."
+            "Give the address of each proxy, as in TRUSTED_PROXIES=\"172.30.5.10\"."
     fi
     printf 'set_real_ip_from %s;\n' "$address" >>"$out"
 done
