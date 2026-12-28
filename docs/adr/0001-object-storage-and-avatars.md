@@ -74,7 +74,9 @@ An avatar is never stored as it was received. The pipeline is:
    to the decoder before `decode()`, so it refuses while reading the header
    instead of allocating first.
 4. **Resize to 256px and 64px, re-encode as WebP.** Only the re-encoded outputs
-   reach the bucket. The original is never stored.
+   reach the bucket. The original is never stored. An image too narrow for the
+   rendition is cropped to its centre square before it is enlarged, so nothing
+   on the way is larger than the image or the rendition.
 
 The `image` crate is compiled with `default-features = false` and exactly the
 three formats on the allowlist. The other decoders are not merely refused at

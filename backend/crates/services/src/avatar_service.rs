@@ -5,11 +5,15 @@ use crate::storage_service::{
 };
 use chrono::Utc;
 use domain::entities::{teams, users, workspaces};
-use image::{ExtendedColorType, ImageEncoder, ImageReader, codecs::webp::WebPEncoder};
+use image::{
+    DynamicImage, ExtendedColorType, ImageEncoder, ImageReader, codecs::webp::WebPEncoder,
+    imageops::FilterType,
+};
 use sea_orm::{
     ActiveValue::Set, ConnectionTrait, DatabaseConnection, EntityTrait, QuerySelect,
     TransactionTrait, sea_query::LockType,
 };
+use std::borrow::Cow;
 use std::io::Cursor;
 use std::time::Duration;
 use uuid::Uuid;
@@ -463,13 +467,10 @@ fn render_blocking(bytes: &[u8]) -> Result<RenderedAvatar, AvatarError> {
 /// `resize_to_fill` crops rather than letterboxes, which is what an avatar
 /// wants: every rendition is exactly square, so the frontend never has to
 /// reason about aspect ratio.
-fn encode_square_webp(
-    image: &image::DynamicImage,
-    size: AvatarSize,
-) -> Result<Vec<u8>, AvatarError> {
+fn encode_square_webp(image: &DynamicImage, size: AvatarSize) -> Result<Vec<u8>, AvatarError> {
     let edge = size.pixels();
-    let resized = image
-        .resize_to_fill(edge, edge, image::imageops::FilterType::Lanczos3)
+    let resized = without_excess(image, edge)
+        .resize_to_fill(edge, edge, FilterType::Lanczos3)
         .to_rgba8();
 
     let mut out = Vec::new();
@@ -489,11 +490,29 @@ fn encode_square_webp(
     Ok(out)
 }
 
+/// The image to fill a square of `edge` from: its centre square when filling
+/// means enlarging it, the image itself otherwise.
+///
+/// `resize_to_fill` scales the whole image before it crops, so a strip one
+/// pixel high would be enlarged along its whole length to keep a square of
+/// it: two million pixels wide for 8000. Cropped first, nothing larger than
+/// the image or the rendition is ever allocated. An image that is only
+/// reduced never grows on the way, so it keeps the path, and the exact
+/// pixels, it always had.
+fn without_excess(image: &DynamicImage, edge: u32) -> Cow<'_, DynamicImage> {
+    let (width, height) = (image.width(), image.height());
+    let side = width.min(height);
+    if side >= edge || width == height {
+        return Cow::Borrowed(image);
+    }
+    Cow::Owned(image.crop_imm((width - side) / 2, (height - side) / 2, side, side))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::storage_service::{MemoryStore, avatar_version_prefix};
-    use image::{DynamicImage, ImageFormat, RgbaImage};
+    use image::{ImageBuffer, ImageFormat, Rgba, RgbaImage};
 
     /// A real encoded image of the given format, built rather than checked in,
     /// so the fixtures cannot drift from what the decoder accepts.
@@ -647,25 +666,92 @@ mod tests {
         ));
     }
 
-    /// Negative: a decompression bomb. The header declares 40000×40000, which
-    /// is 6.4 GB of RGBA, in a file of a few kilobytes. The decoder must
-    /// refuse from the header rather than allocating.
+    /// Negative: past the dimension ceiling, by one pixel, whichever side is.
+    /// The decoder must refuse from the header rather than allocating.
     ///
     /// Pinned with a real encoded PNG rather than a hand-built header so the
     /// test exercises the limit and not our ability to forge a chunk.
     #[tokio::test]
     async fn a_decompression_bomb_is_refused() {
-        // 12000 is past MAX_DIMENSION (8000) but small enough to encode here.
-        let bomb = encoded(ImageFormat::Png, 12000, 4);
+        for (width, height) in [(MAX_DIMENSION + 1, 4), (4, MAX_DIMENSION + 1)] {
+            let error = render(encoded(ImageFormat::Png, width, height))
+                .await
+                .expect_err("past MAX_DIMENSION must be refused");
 
-        let error = render(bomb)
-            .await
-            .expect_err("past MAX_DIMENSION must be refused");
+            assert!(
+                matches!(error, AvatarError::Undecodable),
+                "expected Undecodable, got {error}"
+            );
+        }
+    }
 
-        assert!(
-            matches!(error, AvatarError::Undecodable),
-            "expected Undecodable, got {error}"
-        );
+    /// Sixteen bits per channel, for the images that weigh twice as much.
+    fn sixteen_bits(width: u32, height: u32) -> DynamicImage {
+        DynamicImage::ImageRgba16(ImageBuffer::from_fn(width, height, |x, y| {
+            Rgba([
+                (x % 256) as u16 * 257,
+                (y % 256) as u16 * 257,
+                0x8000,
+                0xffff,
+            ])
+        }))
+    }
+
+    /// The narrowest images of the largest size, both ways round and at both
+    /// depths. What is resized is never larger than the image: before that
+    /// held, each of these took gigabytes, so the check comes first and this
+    /// test fails without allocating them.
+    #[tokio::test]
+    async fn a_strip_is_cropped_before_it_is_enlarged() {
+        for (width, height) in [(MAX_DIMENSION, 1), (1, MAX_DIMENSION)] {
+            let eight = DynamicImage::ImageRgba8(sixteen_bits(width, height).to_rgba8());
+            for image in [eight, sixteen_bits(width, height)] {
+                let depth = image.color();
+                for size in [AvatarSize::Large, AvatarSize::Small] {
+                    let source = without_excess(&image, size.pixels());
+                    assert_eq!(
+                        (source.width(), source.height()),
+                        (1, 1),
+                        "{width}x{height} {depth:?}"
+                    );
+                }
+
+                let mut png = Vec::new();
+                image
+                    .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+                    .expect("fixture must encode");
+                let rendered = render(png).await.expect("a strip is still an image");
+                let large = image::load_from_memory(&rendered.large).expect("output must be WebP");
+                assert_eq!((large.width(), large.height()), (256, 256));
+
+                // The centre pixel, and not the start of the strip.
+                let centre = image
+                    .crop_imm((width - 1) / 2, (height - 1) / 2, 1, 1)
+                    .to_rgba8();
+                assert_eq!(large.to_rgba8().get_pixel(128, 128), centre.get_pixel(0, 0));
+            }
+        }
+    }
+
+    /// An image at least as large as the rendition on both sides renders to
+    /// the pixels `resize_to_fill` gives on its own, and so does a square.
+    #[test]
+    fn an_ordinary_image_renders_as_it_always_did() {
+        for (width, height) in [(1024, 768), (768, 1024), (640, 256), (512, 512), (40, 40)] {
+            let image = sixteen_bits(width, height);
+            for size in [AvatarSize::Large, AvatarSize::Small] {
+                let edge = size.pixels();
+                let expected = image
+                    .resize_to_fill(edge, edge, FilterType::Lanczos3)
+                    .to_rgba8();
+                let rendered = image::load_from_memory(
+                    &encode_square_webp(&image, size).expect("the render must encode"),
+                )
+                .expect("output must be WebP")
+                .to_rgba8();
+                assert!(rendered == expected, "{width}x{height} at {edge}");
+            }
+        }
     }
 
     /// The limits are what actually bound the decoder, since the timeout
