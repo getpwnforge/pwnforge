@@ -91,6 +91,10 @@ application-side date on either would make their comparison meaningless. A new
 way to join a team goes through `team_service::add_member`, which ends the
 departure; inserting the row directly would leave the restrictions unapplied.
 
+Removing a guest cancels the other invitations to that workspace still pending
+for them, for the same reason: access that was taken away comes back by a new
+decision, not by an older invitation.
+
 ## Rate limits fail open only where a secret sits underneath
 
 When the limiter itself is unavailable, whether Redis is down or the network

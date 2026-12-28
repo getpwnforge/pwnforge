@@ -236,7 +236,7 @@ async fn lift_exclusion(
     ),
     security(("access_token" = [])),
     responses(
-        (status = 204, description = "The guest no longer has access. Allowed on an archived workspace, since it only takes access away"),
+        (status = 204, description = "The guest no longer has access, and their other pending invitations to this workspace are cancelled (cancel_reason revoked). Allowed on an archived workspace, since it only takes access away"),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 403, description = "insufficient_role: below Admin. target_is_self", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it. member_not_found: neither on the team nor a guest", body = SimpleErrorResponse),

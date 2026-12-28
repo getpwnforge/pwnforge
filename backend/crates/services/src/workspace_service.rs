@@ -1127,7 +1127,8 @@ pub enum MemberWrite {
     /// A team member's exclusion lifted, back to their team role. A role
     /// override is left alone.
     LiftExclusion,
-    /// A guest out of the workspace.
+    /// A guest out of the workspace, their other pending invitations to it
+    /// cancelled.
     RemoveGuest,
 }
 
@@ -1288,7 +1289,11 @@ pub async fn write_member(
         // Nothing to undo when the row holds the other kind, or nothing.
         MemberWrite::ClearRoleOverride if target.row.is_none() || target.is_excluded() => {}
         MemberWrite::LiftExclusion if !target.is_excluded() => {}
-        MemberWrite::RemoveGuest => remove_guest(&txn, workspace_id, target_id).await?,
+        MemberWrite::RemoveGuest => {
+            remove_guest(&txn, workspace_id, target_id).await?;
+            workspace_invitation_service::close_on_guest_removal(&txn, workspace_id, target_id)
+                .await?;
+        }
         MemberWrite::ClearRoleOverride | MemberWrite::LiftExclusion => {
             remove_member_override(&txn, workspace_id, target_id).await?
         }

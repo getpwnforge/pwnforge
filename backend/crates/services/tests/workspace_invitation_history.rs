@@ -23,6 +23,7 @@ use services::background::Shutdown;
 use services::workspace_invitation_service::{
     self as invitations, InvitationRef, WorkspaceInvitationError,
 };
+use services::workspace_service::MemberWrite;
 use services::{token_service, workspace_service};
 use uuid::Uuid;
 
@@ -469,5 +470,57 @@ async fn the_table_refuses_an_address_on_a_closed_row_and_a_second_pending_one()
         err.to_string()
             .contains("idx_workspace_invitations_pending_per_email"),
         "got {err}"
+    );
+}
+
+/// Removing a guest closes what would admit them again: the invitations
+/// still pending for their account or an address of theirs. Someone else's
+/// stays, and so does one to them that an earlier answer closed.
+#[tokio::test]
+async fn removing_a_guest_cancels_their_other_invitations() {
+    let db = connect().await;
+    let f = fixture(&db).await;
+    let email = format!("{}@example.test", unique("wih"));
+    let guest = create_user_with_address(&db, &email).await;
+    let later = Utc::now() + Duration::days(7);
+    let (used, _) = pending(&db, &f, Target::User(guest), later).await;
+    invitations::accept(&db, InvitationRef::Id(used), guest)
+        .await
+        .expect("the guest must be admitted");
+    let (by_account, _) = pending(&db, &f, Target::User(guest), later).await;
+    let (by_address, _) = pending(&db, &f, Target::Email(&email), later).await;
+    let (someone_elses, _) = pending(&db, &f, Target::User(create_user(&db).await), later).await;
+
+    workspace_service::write_member(
+        &db,
+        f.workspace.id,
+        f.captain,
+        guest,
+        MemberWrite::RemoveGuest,
+    )
+    .await
+    .expect("the Captain must be able to remove a guest");
+
+    let row = async |id: Uuid| {
+        workspace_invitations::Entity::find_by_id(id)
+            .one(&db)
+            .await
+            .expect("the lookup must succeed")
+            .expect("the row stays as history")
+    };
+    for id in [by_account, by_address] {
+        let row = row(id).await;
+        assert_eq!(row.status, "cancelled");
+        assert_eq!(row.cancel_reason.as_deref(), Some("revoked"));
+        assert_eq!(row.invited_email, None);
+        assert!(row.resolved_at.is_some());
+    }
+    assert_eq!(row(used).await.status, "accepted");
+    assert_eq!(row(someone_elses).await.status, "pending");
+
+    let refused = invitations::accept(&db, InvitationRef::Id(by_account), guest).await;
+    assert!(
+        matches!(refused, Err(WorkspaceInvitationError::NotPending)),
+        "got {refused:?}"
     );
 }

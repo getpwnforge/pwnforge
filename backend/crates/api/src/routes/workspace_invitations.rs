@@ -1517,4 +1517,49 @@ mod tests {
             StatusCode::OK
         );
     }
+
+    /// A guest removed does not come back by an invitation sent before: the
+    /// ones still pending are cancelled with their access.
+    #[tokio::test]
+    async fn removing_a_guest_cancels_what_is_pending_for_them() {
+        let db = db().await;
+        let app = app(&db).await;
+        let f = fixture(&db).await;
+        let guest = create_user(&db).await;
+        let address = verified_address(&db, guest).await;
+        let accept = async |id: &str| {
+            let uri = format!("/api/v1/workspaces/invitations/{id}/accept");
+            request_as(&app, "POST", &uri, Some(guest), None).await
+        };
+        let (status, by_address) = invite(
+            &app,
+            &f,
+            f.captain,
+            json!({ "role": "member", "invited_email": address }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{by_address}");
+        let by_name = invite_username(&app, &db, &f, f.captain, guest, "member").await;
+        let (status, _) = accept(by_name["id"].as_str().expect("an id")).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, _) = request_as(
+            &app,
+            "DELETE",
+            &uri(&f, &format!("/guests/{guest}")),
+            Some(f.captain),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        let id = by_address["id"].as_str().expect("an id");
+        assert_ne!(accept(id).await.0, StatusCode::OK);
+        let sent = list(&app, &f, f.captain, "").await;
+        let row = sent.iter().find(|row| row["id"] == json!(id));
+        let row = row.expect("the invitation stays as history");
+        assert_eq!(row["status"], json!("cancelled"));
+        assert_eq!(row["cancel_reason"], json!("revoked"));
+        assert_eq!(row["invited_email"], json!(null));
+    }
 }

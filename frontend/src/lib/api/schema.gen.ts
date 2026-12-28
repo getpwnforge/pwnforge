@@ -4847,7 +4847,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The guest no longer has access. Allowed on an archived workspace, since it only takes access away */
+            /** @description The guest no longer has access, and their other pending invitations to this workspace are cancelled (cancel_reason revoked). Allowed on an archived workspace, since it only takes access away */
             204: {
                 headers: {
                     [name: string]: unknown;

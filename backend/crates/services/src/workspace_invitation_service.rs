@@ -556,14 +556,47 @@ async fn close<C: ConnectionTrait>(
 }
 
 /// Cancels every pending invitation of a workspace being archived, in the
-/// archive's own transaction. Those already past their date are recorded as
-/// expired instead, which is what they were. Unarchiving brings none back.
+/// archive's own transaction. Unarchiving brings none back.
 pub(crate) async fn close_on_archive<C: ConnectionTrait>(
     conn: &C,
     workspace_id: Uuid,
 ) -> std::result::Result<(), DbErr> {
+    cancel_pending(
+        conn,
+        workspace_id,
+        sea_orm::Condition::all(),
+        CancelReason::WorkspaceArchived,
+    )
+    .await
+}
+
+/// Cancels what is still pending for a guest being removed, by account or by
+/// an address of theirs, in the removal's own transaction: it would admit
+/// them again. Inviting them back takes a new invitation.
+pub(crate) async fn close_on_guest_removal<C: ConnectionTrait>(
+    conn: &C,
+    workspace_id: Uuid,
+    guest_user_id: Uuid,
+) -> std::result::Result<(), DbErr> {
+    let theirs = invitation_service::addressed_to(
+        workspace_invitations::Column::InvitedUserId,
+        workspace_invitations::Column::InvitedEmail,
+        guest_user_id,
+    );
+    cancel_pending(conn, workspace_id, theirs, CancelReason::Revoked).await
+}
+
+/// Cancels, for `reason`, the pending invitations of `workspace_id` that
+/// `matching` selects. Those already past their date are recorded as expired
+/// instead, which is what they were.
+async fn cancel_pending<C: ConnectionTrait>(
+    conn: &C,
+    workspace_id: Uuid,
+    matching: sea_orm::Condition,
+    reason: CancelReason,
+) -> std::result::Result<(), DbErr> {
     let now = Utc::now();
-    expire_pending(conn, workspace_id, sea_orm::Condition::all(), now).await?;
+    expire_pending(conn, workspace_id, matching.clone(), now).await?;
 
     workspace_invitations::Entity::update_many()
         .col_expr(
@@ -572,7 +605,7 @@ pub(crate) async fn close_on_archive<C: ConnectionTrait>(
         )
         .col_expr(
             workspace_invitations::Column::CancelReason,
-            Expr::value(CancelReason::WorkspaceArchived.as_str()),
+            Expr::value(reason.as_str()),
         )
         .col_expr(
             workspace_invitations::Column::InvitedEmail,
@@ -581,6 +614,7 @@ pub(crate) async fn close_on_archive<C: ConnectionTrait>(
         .col_expr(workspace_invitations::Column::ResolvedAt, Expr::value(now))
         .filter(workspace_invitations::Column::WorkspaceId.eq(workspace_id))
         .filter(workspace_invitations::Column::Status.eq(InvitationStatus::Pending.as_str()))
+        .filter(matching)
         .exec(conn)
         .await?;
     Ok(())
