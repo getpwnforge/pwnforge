@@ -315,6 +315,19 @@ pub(crate) async fn create_user(db: &sea_orm::DatabaseConnection) -> Uuid {
     .id
 }
 
+/// Suspends `user` with no end date, or lifts it. On the row alone, not in the
+/// request gate's cache: for what others may do while they are suspended.
+pub(crate) async fn suspend(db: &sea_orm::DatabaseConnection, user: Uuid, suspended: bool) {
+    users::ActiveModel {
+        id: Set(user),
+        suspended_at: Set(suspended.then(|| chrono::Utc::now().into())),
+        ..Default::default()
+    }
+    .update(db)
+    .await
+    .expect("the account must be written");
+}
+
 pub(crate) fn cookie_for(user_id: Uuid) -> String {
     let token = services::jwt_service::generate_access_token(
         user_id,

@@ -3,7 +3,7 @@
 // What team and workspace invitations share: which invitations an account is
 // the invitee of, and how an invitation's mail goes out.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use redis::aio::ConnectionManager;
@@ -20,6 +20,7 @@ use crate::config::Config;
 use crate::email_service::{self, InvitationKind};
 use crate::instance_service::{self, InstanceError};
 use crate::rate_limit_service::{self, RateLimitDecision};
+use crate::suspension_cache;
 
 /// The addresses `user_id` has verified, as a subquery.
 ///
@@ -55,6 +56,39 @@ where
             .add(account.is_null())
             .add(email.in_subquery(verified_addresses_of(user_id))),
     )
+}
+
+/// The accounts among `authors`, the authors of invitations, that are barred
+/// from the instance: suspended, or their deletion scheduled. Read by the same
+/// rule as the request gate, on the database and not on its cache.
+///
+/// They keep their role meanwhile, so the invitation keeps its author's right
+/// to have sent it, and is not cancelled: its invitee neither sees it nor may
+/// accept it until the suspension ends or the deletion is called off. An
+/// author whose account is gone is not barred; what becomes of their
+/// invitations is decided when it goes.
+pub(crate) async fn barred_authors<C: ConnectionTrait>(
+    conn: &C,
+    authors: impl IntoIterator<Item = Uuid>,
+) -> Result<HashSet<Uuid>, DbErr> {
+    let mut authors: Vec<Uuid> = authors.into_iter().collect();
+    authors.sort_unstable();
+    authors.dedup();
+
+    Ok(suspension_cache::read_many(conn, authors)
+        .await?
+        .into_iter()
+        .filter(|(_, state)| state.as_error().is_some())
+        .map(|(author, _)| author)
+        .collect())
+}
+
+/// `barred_authors`, for the author of one invitation.
+pub(crate) async fn author_is_barred<C: ConnectionTrait>(
+    conn: &C,
+    author: Option<Uuid>,
+) -> Result<bool, DbErr> {
+    Ok(!barred_authors(conn, author).await?.is_empty())
 }
 
 /// The usernames of `ids`, for the author and invitee columns of a listing.

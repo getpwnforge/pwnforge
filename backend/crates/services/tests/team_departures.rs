@@ -8,7 +8,8 @@
 //! invitation to the team goes when its author may issue none any more, and
 //! so does a guest invitation to one of its workspaces. The ones addressed to
 //! whoever leaves go too, and one the departure could not know was theirs
-//! admits them no more than those.
+//! admits them no more than those. An author barred from the instance keeps
+//! theirs, but nobody may accept them meanwhile, nor sees them listed.
 //!
 //! The races at the end hold a row another connection needs, and wait until
 //! Postgres reports the other side waiting on it: no fixed delay.
@@ -1356,6 +1357,225 @@ async fn a_guest_invitation_older_than_the_departure_admits_nobody() {
         assert_eq!(listed(&db, f.person).await, [since]);
         let accepted = accept_guest(&db, (since, f.person)).await;
         assert!(accepted.is_ok(), "got {accepted:?}");
+    })
+    .await;
+}
+
+// ---- An author barred from the instance -----------------------------------
+
+/// What keeps an account out of the instance, or no longer does.
+#[derive(Debug, Clone, Copy, Default)]
+struct Bar {
+    suspended_since: Option<Duration>,
+    suspended_for: Option<Duration>,
+    deleted_in: Option<Duration>,
+}
+
+/// Every way an account is barred.
+fn bars() -> [Bar; 3] {
+    let hour = Some(Duration::hours(1));
+    [
+        Bar {
+            suspended_since: hour,
+            ..Default::default()
+        },
+        Bar {
+            suspended_since: hour,
+            suspended_for: hour,
+            ..Default::default()
+        },
+        Bar {
+            deleted_in: Some(Duration::days(30)),
+            ..Default::default()
+        },
+    ]
+}
+
+async fn bar(db: &DatabaseConnection, user: Uuid, bar: Bar) {
+    let now = Utc::now();
+    users::ActiveModel {
+        id: Set(user),
+        suspended_at: Set(bar.suspended_since.map(|since| (now - since).into())),
+        suspended_until: Set(bar.suspended_for.map(|left| (now + left).into())),
+        purge_scheduled_at: Set(bar.deleted_in.map(|left| (now + left).into())),
+        ..Default::default()
+    }
+    .update(db)
+    .await
+    .expect("the account must be written");
+}
+
+/// Refused without being cancelled, so that it is good again once the author
+/// is let back in.
+#[tokio::test]
+async fn a_guest_invitation_waits_while_its_author_is_barred() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        for state in bars() {
+            let sent = send(&db, &f.workspace, f.person).await;
+            let other_author = send(&db, &f.workspace, f.member).await;
+            bar(&db, f.person, state).await;
+
+            for invitation in [sent.by_name, sent.by_address] {
+                let before = sent_row(&db, invitation.0).await;
+                assert_no_such_invitation(&accept_guest(&db, invitation).await);
+                assert_eq!(sent_row(&db, invitation.0).await, before, "{state:?}");
+                assert_eq!(before.status, InvitationStatus::Pending.as_str());
+            }
+            assert_still_good(&db, &other_author).await;
+
+            bar(&db, f.person, Bar::default()).await;
+            assert_still_good(&db, &sent).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_team_invitation_waits_while_its_author_is_barred() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        for state in bars() {
+            let (invitee, newcomer) = (create_user(&db).await, create_user(&db).await);
+            let named = invitation_row(&db, &f, Some(f.admin), Some(invitee), None).await;
+            let link = link(&db, &f, f.admin, TeamRole::Member).await;
+            bar(&db, f.admin, state).await;
+
+            let what = format!("{state:?}");
+            assert_unknown(
+                team_service::accept_invitation_by_id(&db, named, invitee).await,
+                &what,
+            );
+            assert_unknown(
+                team_service::accept_invitation_by_token(&db, &link, newcomer).await,
+                &what,
+            );
+            let preview = team_service::preview_invitation(&db, &link, newcomer).await;
+            assert!(
+                matches!(preview, Err(TeamError::InvitationNotFound)),
+                "{what}"
+            );
+
+            bar(&db, f.admin, Bar::default()).await;
+            team_service::preview_invitation(&db, &link, newcomer)
+                .await
+                .expect("the link is shown again");
+            team_service::accept_invitation_by_id(&db, named, invitee)
+                .await
+                .expect("the named invitation is good again");
+            team_service::accept_invitation_by_token(&db, &link, newcomer)
+                .await
+                .expect("and so is the link");
+        }
+    })
+    .await;
+}
+
+/// Off the invitee's lists, which the counts and the badges are made from,
+/// and back on them once the author is let back in. The lists the team
+/// manages its invitations from show them all along.
+#[tokio::test]
+async fn an_invitee_does_not_see_the_invitations_of_a_barred_author() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Admin).await;
+        let address = "invitee@example.test";
+        let invitee = create_user(&db).await;
+        verify(&db, invitee, address).await;
+        let second = create_workspace(&db, f.team).await;
+        let third = create_workspace(&db, f.team).await;
+
+        let guest = [
+            guest_invitation_row(&db, &f.workspace, f.person, Some(invitee), None).await,
+            guest_invitation_row(&db, &second, f.person, None, Some(address)).await,
+        ];
+        let guest_by_another =
+            guest_invitation_row(&db, &third, f.captain, Some(invitee), None).await;
+        let team = [
+            invitation_row(&db, &f, Some(f.person), Some(invitee), None).await,
+            invitation_row(&db, &f, Some(f.person), None, Some(address)).await,
+        ];
+        let elsewhere = fixture(&db, TeamRole::Member).await;
+        let team_by_another = invitation_row(
+            &db,
+            &elsewhere,
+            Some(elsewhere.captain),
+            Some(invitee),
+            None,
+        )
+        .await;
+
+        let guest_list = async || listed(&db, invitee).await;
+        let team_list = async || -> Vec<Uuid> {
+            team_service::list_pending_invitations_for_user(&db, invitee)
+                .await
+                .expect("the list must be readable")
+                .into_iter()
+                .map(|invitation| invitation.id)
+                .collect()
+        };
+        let managed = async || {
+            let mut guest = Vec::new();
+            for workspace in [&f.workspace, &second, &third] {
+                guest.extend(
+                    guest_invitations::list_invitations(&db, workspace, f.captain)
+                        .await
+                        .expect("the list must be readable")
+                        .into_iter()
+                        .map(|row| (row.id, row.status)),
+                );
+            }
+            let team: Vec<Uuid> = team_service::list_active_invitations(&db, f.team)
+                .await
+                .expect("the list must be readable")
+                .into_iter()
+                .map(|row| row.id)
+                .collect();
+            (guest, team)
+        };
+
+        let (all_guest, all_team, all_managed) =
+            (guest_list().await, team_list().await, managed().await);
+        assert_eq!(all_guest, [guest[0], guest[1], guest_by_another]);
+        assert_eq!(all_team, [team[0], team[1], team_by_another]);
+        assert_eq!((all_managed.0.len(), all_managed.1.len()), (3, 2));
+
+        for state in bars() {
+            bar(&db, f.person, state).await;
+            assert_eq!(guest_list().await, [guest_by_another], "{state:?}");
+            assert_eq!(team_list().await, [team_by_another], "{state:?}");
+            assert_eq!(managed().await, all_managed, "{state:?}");
+
+            bar(&db, f.person, Bar::default()).await;
+            assert_eq!(guest_list().await, all_guest, "{state:?}");
+            assert_eq!(team_list().await, all_team, "{state:?}");
+        }
+    })
+    .await;
+}
+
+/// A suspension with an end is over by itself: nothing clears the account.
+#[tokio::test]
+async fn a_suspension_past_its_end_bars_no_invitation() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Admin).await;
+        let sent = send(&db, &f.workspace, f.person).await;
+        let link = link(&db, &f, f.person, TeamRole::Member).await;
+        bar(
+            &db,
+            f.person,
+            Bar {
+                suspended_since: Some(Duration::hours(2)),
+                suspended_for: Some(Duration::hours(-1)),
+                deleted_in: None,
+            },
+        )
+        .await;
+
+        assert_still_good(&db, &sent).await;
+        let newcomer = create_user(&db).await;
+        team_service::accept_invitation_by_token(&db, &link, newcomer)
+            .await
+            .expect("the link must be good");
     })
     .await;
 }

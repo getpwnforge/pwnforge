@@ -793,7 +793,8 @@ async fn cancel_pending<C: ConnectionTrait>(
 /// Pending invitations for `user_id`, across workspaces: those naming the
 /// account, and those sent to an address it has verified, matched now. Not
 /// for a workspace whose team they left while excluded from it, nor one sent
-/// before they left that team: neither could be accepted.
+/// before they left that team, nor one whose author is barred from the instance
+/// for now (see `invitation_service::barred_authors`): none could be accepted.
 pub async fn list_pending_for_user(
     db: &DatabaseConnection,
     user_id: Uuid,
@@ -813,8 +814,14 @@ pub async fn list_pending_for_user(
         .all(db)
         .await?;
 
+    let authors = rows.iter().filter_map(|(row, _)| row.invited_by);
+    let barred = invitation_service::barred_authors(db, authors).await?;
     let rows: Vec<_> = rows
         .into_iter()
+        .filter(|(row, _)| {
+            row.invited_by
+                .is_none_or(|author| !barred.contains(&author))
+        })
         .filter_map(|(row, workspace)| workspace.map(|workspace| (row, workspace)))
         .collect();
 
@@ -932,8 +939,10 @@ fn ensure_answerable(row: &workspace_invitations::Model) -> Result<()> {
 }
 
 /// Refuses, as unknown, an invitation whose author may no longer invite to
-/// `workspace`, or is gone. One answered already, or past its date, is left
-/// to `ensure_answerable`: that is no longer for the author to decide.
+/// `workspace`, is gone, or is barred from the instance for now (see
+/// `invitation_service::author_is_barred`). One answered already, or past its
+/// date, is left to `ensure_answerable`: that is no longer for the author to
+/// decide.
 async fn ensure_author_may_invite<C: ConnectionTrait>(
     conn: &C,
     workspace: &workspaces::Model,
@@ -952,9 +961,11 @@ async fn ensure_author_may_invite<C: ConnectionTrait>(
             .map_err(WorkspaceError::from)?,
         None => None,
     };
-    author_access
-        .map(|_| ())
-        .ok_or(WorkspaceInvitationError::InvitationNotFound)
+    if author_access.is_none() || invitation_service::author_is_barred(conn, row.invited_by).await?
+    {
+        return Err(WorkspaceInvitationError::InvitationNotFound);
+    }
+    Ok(())
 }
 
 /// Accepts an invitation as its invitee, from the pending list or by the
@@ -971,6 +982,9 @@ async fn ensure_author_may_invite<C: ConnectionTrait>(
 /// `InvitationNotFound`, whether it was cancelled for that or is somehow
 /// still pending. The change that ends their right cancels it, so it waits
 /// on the invitation locked here, or this waits on it and sees the right gone.
+/// One whose author is suspended, or whose account is scheduled for deletion,
+/// gets the same answer but stays pending, and can be accepted again once that
+/// is over.
 pub async fn accept(
     db: &DatabaseConnection,
     by: InvitationRef<'_>,
@@ -1059,15 +1073,18 @@ pub async fn decline(db: &DatabaseConnection, invitation_id: Uuid, user_id: Uuid
 /// workspace's name, the author's username, the role and the expiry.
 ///
 /// Only for the account it is for, and only while it can be answered: an
-/// unknown token, someone else's, and one expired or already answered all
-/// get the same `InvitationNotFound`.
+/// unknown token, someone else's, one expired or already answered, and one
+/// whose author is barred from the instance all get the same
+/// `InvitationNotFound`.
 pub async fn preview(
     db: &DatabaseConnection,
     token: &str,
     user_id: Uuid,
 ) -> Result<WorkspaceInvitationPreview> {
     let row = find_for_invitee(db, InvitationRef::Token(token), user_id, false).await?;
-    if effective_status(&row, Utc::now()) != InvitationStatus::Pending {
+    if effective_status(&row, Utc::now()) != InvitationStatus::Pending
+        || invitation_service::author_is_barred(db, row.invited_by).await?
+    {
         return Err(WorkspaceInvitationError::InvitationNotFound);
     }
 

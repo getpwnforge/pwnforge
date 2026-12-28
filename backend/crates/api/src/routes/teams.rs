@@ -559,7 +559,7 @@ async fn reject_invitation_by_id(
 mod tests {
     use crate::test_support::{
         add_team_member, app, avatar_status, avatar_stored, create_team, create_team_workspace,
-        create_user, db, request_as, upload_avatar,
+        create_user, db, request_as, suspend, upload_avatar,
     };
     use axum::http::StatusCode;
     use domain::dto::team::TeamRole;
@@ -2378,6 +2378,39 @@ mod tests {
             let since = d.done(d.captain, "POST", &uri, Some(body)).await;
             assert_eq!(accept(&since).await.0, StatusCode::OK);
             assert_eq!(d.sees_workspace().await, (StatusCode::OK, json!("member")));
+        }
+    }
+
+    /// While the author is suspended, their link is answered as one nobody
+    /// ever made; once they are back, it takes people again.
+    #[tokio::test]
+    async fn a_link_of_a_suspended_author_reads_as_unknown_until_they_are_back() {
+        let d = Departure::new().await;
+        d.leave(d.person).await;
+        let token = d.link("member").await;
+        let newcomer = create_user(&d.db).await;
+        let answers = async |token: &str| {
+            let body = Some(json!({ "token": token }));
+            [
+                d.ask(
+                    newcomer,
+                    "POST",
+                    "/api/v1/teams/invitations/preview",
+                    body.clone(),
+                )
+                .await,
+                d.ask(newcomer, "POST", "/api/v1/teams/join", body).await,
+            ]
+        };
+
+        suspend(&d.db, d.captain, true).await;
+        let refused = answers(&token).await;
+        assert_eq!(refused[0].0, StatusCode::NOT_FOUND);
+        assert_eq!(refused, answers(&"A".repeat(token.len())).await);
+
+        suspend(&d.db, d.captain, false).await;
+        for (status, body) in answers(&token).await {
+            assert_eq!(status, StatusCode::OK, "{body}");
         }
     }
 }

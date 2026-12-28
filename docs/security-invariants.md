@@ -99,6 +99,13 @@ holder is on the team, so off the team only a guest may have one.
   as for the team itself, an invitation has to be issued after `left_at`,
   however it names them. It is off their list too. One sent after they left is
   a new decision and is good, within the restrictions kept above.
+- **An author barred from the instance ends nothing.** While their account is
+  suspended, or its deletion scheduled, their invitations to a team or to a
+  workspace are answered with the usual `404`, on acceptance and on preview, and
+  are off the invitee's lists, which the counts and badges are made from
+  (`invitation_service::barred_authors`, on the database and not on the gate's
+  cache). They stay pending, listed as such where the team manages them, and are
+  good again if that is lifted before they expire.
 
 A departure and a return lock in one order: accounts, team, member, the team's
 workspaces by id, `workspace_members`, then invitations. The invitation to the

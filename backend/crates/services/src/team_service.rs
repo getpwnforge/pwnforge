@@ -1309,7 +1309,9 @@ pub async fn list_active_invitations(
 /// Pending targeted invitations for this user, across all teams: those that
 /// name the account, and those sent to an address it has verified, matched
 /// now rather than when they were sent. For a team they left, only what could
-/// bring them back (see `departure_service::may_bring_back`).
+/// bring them back (see `departure_service::may_bring_back`). None whose author
+/// is barred from the instance for now (see `invitation_service::barred_authors`):
+/// it could not be accepted.
 pub async fn list_pending_invitations_for_user(
     db: &DatabaseConnection,
     user_id: Uuid,
@@ -1326,6 +1328,15 @@ pub async fn list_pending_invitations_for_user(
         .find_also_related(teams::Entity)
         .all(db)
         .await?;
+    let authors = invitations.iter().filter_map(|(row, _)| row.created_by);
+    let barred = invitation_service::barred_authors(db, authors).await?;
+    let invitations: Vec<_> = invitations
+        .into_iter()
+        .filter(|(row, _)| {
+            row.created_by
+                .is_none_or(|author| !barred.contains(&author))
+        })
+        .collect();
 
     let rows: Vec<_> = invitations.iter().map(|(row, _)| row.clone()).collect();
     let usernames = invitation_service::usernames(db, people_of(&rows)).await?;
@@ -1470,6 +1481,9 @@ async fn consume<C: ConnectionTrait>(
 /// team is locked: a departure that landed in between decides which
 /// invitations this person may still answer, and only the second read sees
 /// it.
+///
+/// Refused as unknown while its author is barred from the instance (see
+/// `invitation_service::author_is_barred`).
 async fn join_by(
     db: &DatabaseConnection,
     by: Answering<'_>,
@@ -1491,6 +1505,9 @@ async fn join_by(
     }
 
     let invitation = find_answerable(&txn, by, user_id).await?;
+    if invitation_service::author_is_barred(&txn, invitation.created_by).await? {
+        return Err(TeamError::InvitationNotFound);
+    }
     if invitation.expires_at < chrono::Utc::now() {
         return Err(TeamError::InvitationExpired);
     }
@@ -1556,9 +1573,10 @@ pub async fn reject_invitation_by_id(
 /// the author's username, the role and the expiry.
 ///
 /// Only to the account the invitation is for (anyone, for a generic link).
-/// An unknown token, an expired or used-up invitation and someone else's all
-/// get the same `InvitationNotFound`, so the preview tells nobody else
-/// anything, not even that the token exists.
+/// An unknown token, an invitation that is expired, used up or whose author
+/// is barred from the instance, and someone else's all get the same
+/// `InvitationNotFound`, so the preview tells nobody else anything, not even
+/// that the token exists.
 pub async fn preview_invitation(
     db: &DatabaseConnection,
     token: &str,
@@ -1568,7 +1586,10 @@ pub async fn preview_invitation(
     let used_up = invitation
         .max_uses
         .is_some_and(|max_uses| invitation.uses >= max_uses);
-    if invitation.expires_at <= chrono::Utc::now() || used_up {
+    if invitation.expires_at <= chrono::Utc::now()
+        || used_up
+        || invitation_service::author_is_barred(db, invitation.created_by).await?
+    {
         return Err(TeamError::InvitationNotFound);
     }
 

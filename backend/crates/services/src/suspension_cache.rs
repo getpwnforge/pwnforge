@@ -9,11 +9,16 @@
 //! then no longer put the old state back for the rest of the TTL: its fill
 //! finds the entry taken.
 
+use std::collections::HashMap;
+
 use crate::auth_service::{self, AuthError};
 use chrono::Utc;
 use domain::entities::users;
 use redis::{AsyncCommands, ExistenceCheck, SetExpiry, SetOptions, aio::ConnectionManager};
-use sea_orm::{ConnectionTrait, DbErr, EntityTrait, QuerySelect, prelude::DateTimeWithTimeZone};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, QuerySelect,
+    prelude::DateTimeWithTimeZone,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -76,6 +81,43 @@ pub async fn read<C: ConnectionTrait>(
             purge_scheduled_at,
         },
     ))
+}
+
+/// `read` for several accounts at once. One that does not exist is absent.
+pub(crate) async fn read_many<C: ConnectionTrait>(
+    db: &C,
+    user_ids: Vec<Uuid>,
+) -> Result<HashMap<Uuid, SuspensionState>, DbErr> {
+    if user_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let rows: Vec<(Uuid, _, _, _, _)> = users::Entity::find()
+        .select_only()
+        .column(users::Column::Id)
+        .column(users::Column::SuspendedAt)
+        .column(users::Column::SuspendedUntil)
+        .column(users::Column::SuspendedReason)
+        .column(users::Column::PurgeScheduledAt)
+        .filter(users::Column::Id.is_in(user_ids))
+        .into_tuple()
+        .all(db)
+        .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, suspended_at, suspended_until, suspended_reason, purge_scheduled_at)| {
+                let state = SuspensionState {
+                    suspended_at,
+                    suspended_until,
+                    suspended_reason,
+                    purge_scheduled_at,
+                };
+                (id, state)
+            },
+        )
+        .collect())
 }
 
 /// Fills the entry from a read of the database, if it is still empty. Best

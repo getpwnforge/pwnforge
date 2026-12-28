@@ -346,7 +346,7 @@ async fn reject_invitation_by_id(
 mod tests {
     use crate::test_support::{
         add_team_member, app, avatar_status, create_solo_workspace, create_team,
-        create_team_workspace, create_user, db, env_or, request_as, unique, upload_avatar,
+        create_team_workspace, create_user, db, env_or, request_as, suspend, unique, upload_avatar,
     };
     use axum::http::StatusCode;
     use chrono::{Duration, Utc};
@@ -1611,5 +1611,55 @@ mod tests {
         let row = row.expect("the invitation stays as history");
         assert_eq!(row["status"], json!("cancelled"));
         assert_eq!(row["cancel_reason"], json!("revoked"));
+    }
+    /// While the author is suspended, the invitation is answered as one that
+    /// does not exist, by id as by the mail's link, and stays pending in the
+    /// history. Once they are back, it admits its invitee.
+    #[tokio::test]
+    async fn an_invitation_of_a_suspended_author_reads_as_unknown_until_they_are_back() {
+        let db = db().await;
+        let app = app(&db).await;
+        let f = fixture(&db).await;
+        let invitee = create_user(&db).await;
+        let sent = invite_username(&app, &db, &f, f.member, invitee, "member").await;
+        let token = known_token(&db, &sent).await;
+        let answers = async |id: &str, token: &str| {
+            let by_token = Some(json!({ "token": token }));
+            let mut answers = Vec::new();
+            for (uri, body) in [
+                (
+                    "/api/v1/workspaces/invitations/preview".to_owned(),
+                    by_token.clone(),
+                ),
+                (format!("/api/v1/workspaces/invitations/{id}/accept"), None),
+                ("/api/v1/workspaces/join".to_owned(), by_token),
+            ] {
+                answers.push(request_as(&app, "POST", &uri, Some(invitee), body).await);
+            }
+            answers
+        };
+
+        let pending = async || {
+            let uri = "/api/v1/workspaces/invitations/pending";
+            request_as(&app, "GET", uri, Some(invitee), None).await.1
+        };
+
+        assert_eq!(pending().await[0]["id"], sent["id"]);
+        suspend(&db, f.member, true).await;
+        assert_eq!(pending().await, json!([]));
+        let refused = answers(&id_of(&sent), &token).await;
+        assert!(refused.iter().all(|(s, _)| *s == StatusCode::NOT_FOUND));
+        let unknown = answers(&Uuid::now_v7().to_string(), &"A".repeat(token.len())).await;
+        assert_eq!(refused, unknown);
+        let history = list(&app, &f, f.captain, "").await;
+        let row = history.iter().find(|row| row["id"] == sent["id"]);
+        assert_eq!(row.expect("it is listed")["status"], json!("pending"));
+
+        suspend(&db, f.member, false).await;
+        assert_eq!(pending().await[0]["id"], sent["id"]);
+        let back = answers(&id_of(&sent), &token).await;
+        assert_eq!(back[0].0, StatusCode::OK, "{:?}", back[0].1);
+        assert_eq!(back[1].0, StatusCode::OK, "{:?}", back[1].1);
+        assert!(sees_workspace(&app, &f, invitee).await);
     }
 }
