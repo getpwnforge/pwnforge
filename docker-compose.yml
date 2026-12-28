@@ -154,7 +154,9 @@ services:
       # through HTTP_PORT on the frontend, never through this port.
       PORT: "3000"
       CORS_ORIGIN: ${CORS_ORIGIN:?CORS_ORIGIN must be set}
-      TRUSTED_PROXY_COUNT: ${TRUSTED_PROXY_COUNT:-1}
+      # nginx, which sends a single address. Where the proxies in front of it
+      # are is TRUSTED_PROXIES, on the frontend.
+      TRUSTED_PROXY_COUNT: "1"
       PUBLIC_URL: ${PUBLIC_URL:?PUBLIC_URL must be set}
       # Required, no default: the development value, `console`, prints every
       # mail to the logs, password reset links included. A forgotten setting
@@ -253,8 +255,14 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    # Read by 40-trusted-proxies.sh, which refuses to start on a combination
+    # that would let a client pick its address. HTTP_BIND is here for that
+    # check only, so it must stay the address `ports` publishes on.
+    environment:
+      HTTP_BIND: ${HTTP_BIND:-127.0.0.1}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
     ports:
-      - "${HTTP_PORT:?HTTP_PORT must be set}:8080"
+      - "${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:?HTTP_PORT must be set}:8080"
     deploy:
       resources:
         limits:

@@ -62,9 +62,88 @@ The account you create on the `/setup` page is the instance's administration acc
 
 ### Serve it over HTTPS
 
-The stack serves plain HTTP on `HTTP_PORT`: it does not terminate TLS itself. Put a TLS-terminating reverse proxy in front of it (Caddy, Traefik, Nginx Proxy Manager, Cloudflare...), set `PUBLIC_URL` and `CORS_ORIGIN` to the `https://` address that proxy serves, and set `TRUSTED_PROXY_COUNT=2` (see `.env.example`).
+The stack serves plain HTTP on `HTTP_PORT`: it does not terminate TLS itself. Put a TLS-terminating reverse proxy in front of it (Caddy, Traefik, Nginx Proxy Manager, a Cloudflare Tunnel...), set `PUBLIC_URL` and `CORS_ORIGIN` to the `https://` address that proxy serves, and tell the stack where that proxy is, as described below.
 
 Do it before opening `/setup`. That page sends the setup token and the administrator's password, and over plain HTTP they cross the network in clear, as every later password and session cookie would. Keep `COOKIE_SECURE=true`: browsers then refuse the session cookies over plain HTTP, so an instance reached without TLS keeps no one signed in rather than exposing their sessions. The backend logs a warning at startup when `PUBLIC_URL` is not an `https://` address.
+
+#### Where the proxy runs
+
+Rate limits, sessions and the audit log all rely on the client's address. The stack takes it from the `X-Forwarded-For` header, and only when the request comes from a proxy it was told about: a visitor who reaches the port directly cannot pass for someone else. Your proxy must set that header itself, which Caddy, Traefik and Nginx Proxy Manager do on their own.
+
+**On the same machine, outside Docker.** Nothing to change: the port is published on `127.0.0.1` only, and what comes through it is believed. Point the proxy at `127.0.0.1:HTTP_PORT`, and pick another `HTTP_PORT` than 80 if the proxy needs that one.
+
+**In Docker.** `127.0.0.1` is out of its reach, so put it on a network it shares with the frontend, with a fixed address, and trust that address:
+
+```bash
+docker network create --subnet 172.30.5.0/24 --ip-range 172.30.5.128/25 proxy
+```
+
+```bash
+# .env
+TRUSTED_PROXIES=172.30.5.10
+```
+
+```yaml
+# docker-compose.override.yml, next to PwnForge's docker-compose.yml
+services:
+  frontend:
+    ports: !reset []
+    networks:
+      proxy:
+        aliases: [pwnforge]
+networks:
+  proxy:
+    external: true
+```
+
+```yaml
+# The proxy's own compose file
+services:
+  your-proxy:
+    networks:
+      proxy:
+        ipv4_address: 172.30.5.10
+networks:
+  proxy:
+    external: true
+```
+
+The proxy then reaches the site at `http://pwnforge:8080`. `--ip-range` keeps Docker from giving the proxy's address to another container while the proxy is stopped. Trust that address and not the whole network: any container in `TRUSTED_PROXIES` can choose the address it is counted under.
+
+**On another machine.** Set `HTTP_BIND` to the address the proxy reaches this machine at, `TRUSTED_PROXIES` to the proxy's address, and let only the proxy through your firewall. Docker opens the ports it publishes ahead of `ufw`: filter them at your hosting provider or in the `DOCKER-USER` chain.
+
+**Cloudflare, with no proxy of yours in between.** Never put Cloudflare's ranges in `TRUSTED_PROXIES`. All its customers share them, so a request from one of them can come from someone else's account, with an `X-Forwarded-For` of their choice. Use a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) instead: `cloudflared` is then the proxy of one of the first two cases above, and no port is open to the Internet.
+
+Publish the port through `HTTP_BIND` alone, not by rewriting `ports`: the frontend refuses to start when what it trusts is unsafe with the address it is published on, and it only knows about `HTTP_BIND`.
+
+**Do not expose the instance without a proxy**, a trial on your own network aside (`HTTP_BIND=0.0.0.0`). It would serve plain HTTP, and everyone who comes by IPv6 would count as a single client, since Docker relays them under one address.
+
+#### Nginx Proxy Manager behind Cloudflare
+
+Out of the box, Nginx Proxy Manager takes the client's address from `X-Real-IP`, which a visitor can set, and believes it from Cloudflare and from any private address. Create `/data/nginx/custom/server_proxy.conf`, which it includes in every proxy host:
+
+```nginx
+include conf.d/include/ip_ranges.conf;
+real_ip_header CF-Connecting-IP;
+```
+
+Keep both lines. The second reads the address Cloudflare gives for its visitor, alone in its header. The first trusts it from Cloudflare's and CloudFront's ranges only, which Nginx Proxy Manager keeps up to date: without it, anyone reaching the proxy from a private address, IPv6 visitors relayed by Docker included, can pick their own address. Remove `real_ip_header` from the Advanced tab of your hosts if it is there: nginx refuses it twice. Check that the list was downloaded, since an empty one brings the private addresses back: this must print a number well above zero.
+
+```bash
+docker exec your-npm-container grep -c set_real_ip_from /etc/nginx/conf.d/include/ip_ranges.conf
+```
+
+Then open ports 80 and 443 to [Cloudflare's ranges](https://www.cloudflare.com/ips/) only, keep the site's DNS record proxied, and do not make PwnForge the proxy's default host. This does not prove that a request went through your own Cloudflare account: [the ranges are shared](https://developers.cloudflare.com/fundamentals/reference/http-headers/), and another customer can set that header in some requests. For that proof, use a Cloudflare Tunnel, or [Authenticated Origin Pulls](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/) with a certificate of your own, not the shared one.
+
+#### Check the address it sees
+
+Open the site from a phone on mobile data, then look at the frontend's log:
+
+```bash
+docker compose logs --tail 20 frontend
+```
+
+Each line starts with the client's address and ends with `peer=` and the address the connection came from. The first must be the phone's public address, and the second your proxy's. If the first is a private address, one of Cloudflare's or your proxy's, a proxy is missing from the chain: every visitor then shares one set of rate limits. At startup, the same log has a `trusted-proxies:` line with what is trusted.
 
 ### Enable Turnstile (optional)
 

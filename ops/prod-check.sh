@@ -103,6 +103,10 @@ echo "prod-check: building $BACKEND_IMAGE and $FRONTEND_IMAGE"
 docker build -q -t "$BACKEND_IMAGE" "$ROOT/backend" >/dev/null
 docker build -q -t "$FRONTEND_IMAGE" "$ROOT/frontend" >/dev/null
 
+# What `make nginx-check` runs, on the image just built rather than on the
+# base image: the COPY lines of the Dockerfile are checked with the rest.
+NGINX_CHECK_IMAGE=$FRONTEND_IMAGE "$ROOT/ops/nginx-check.sh"
+
 # Test values for every variable docker-compose.yml requires. PORT is not one:
 # the compose file fixes it to 3000, the port frontend/nginx.conf proxies to.
 cat > "$TMP/env" <<EOF
@@ -114,7 +118,8 @@ JWT_SECRET=$(hex 32)
 ENCRYPTION_KEY=$(hex 32)
 PUBLIC_URL=http://127.0.0.1:$HTTP_PORT
 CORS_ORIGIN=http://127.0.0.1:$HTTP_PORT
-HTTP_PORT=127.0.0.1:$HTTP_PORT
+HTTP_BIND=127.0.0.1
+HTTP_PORT=$HTTP_PORT
 PWNFORGE_S3_ACCESS_KEY_ID=GK$(hex 12)
 PWNFORGE_S3_SECRET_ACCESS_KEY=$(hex 32)
 PWNFORGE_S3_BUCKET_ATTACHMENTS=prodcheck-attachments

@@ -24,4 +24,6 @@ FROM nginxinc/nginx-unprivileged:1.31-alpine AS runtime
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY nginx.main.conf /etc/nginx/nginx.conf
 COPY nginx.conf /etc/nginx/conf.d/default.conf
+# Run by the base image before nginx, which skips it if it is not executable.
+COPY --chmod=755 40-trusted-proxies.sh /docker-entrypoint.d/40-trusted-proxies.sh
 EXPOSE 8080

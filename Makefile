@@ -1,5 +1,5 @@
 # Makefile for PwnForge project
-.PHONY: help up down migrate seed reset-db reset-storage test test-backend lint api-types prod-check clean
+.PHONY: help up down migrate seed reset-db reset-storage test test-backend lint api-types nginx-check prod-check clean
 
 # Set the default goal to 'help' if no target is specified
 .DEFAULT_GOAL := help
@@ -116,6 +116,16 @@ api-types:
 	cd frontend && pnpm gen:api
 
 
+## nginx-check: Check whom the frontend's nginx takes the client's address from
+#
+# Runs the nginx configuration of this checkout in its base image, between
+# throwaway clients and a stand-in backend: whom it believes, what it passes
+# on, and what it refuses to start with. Needs Docker and python3, builds
+# nothing, and removes what it created. Not in CI, so run it after a change to
+# frontend/nginx*.conf, frontend/40-trusted-proxies.sh or the published port.
+nginx-check:
+	@./ops/nginx-check.sh
+
 ## prod-check: Run the production compose from local images in a throwaway project
 #
 # Builds the backend and frontend images from this checkout, starts every
@@ -124,7 +134,8 @@ api-types:
 # PRODCHECK_TIMEOUT_SECS (default 300). It removes the containers, volumes,
 # network and images it created, failure included, but the build cache stays,
 # and it touches no other container or volume. On failure it prints the
-# state of every service. The details are in ops/prod-check.sh.
+# state of every service. It also runs nginx-check, on the image it built.
+# The details are in ops/prod-check.sh.
 prod-check:
 	@./ops/prod-check.sh
 
