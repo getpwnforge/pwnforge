@@ -64,6 +64,7 @@ export const API_ERROR_CODES = [
   "invitation_max_uses_reached",
   "invitation_already_pending",
   "invitation_not_pending",
+  "invitee_excluded",
   "invited_user_not_found",
   "workspace_not_found",
   "workspace_name_not_sluggable",

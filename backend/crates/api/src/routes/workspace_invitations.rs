@@ -111,7 +111,7 @@ fn to_response(
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 403, description = "insufficient_role: a Viewer, by team role or override, or a guest", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it. invited_user_not_found: no account has this username", body = SimpleErrorResponse),
-        (status = 409, description = "workspace_is_solo, workspace_archived, already_member (on the team or a guest, by account or by an account holding the address verified), or invitation_already_pending", body = SimpleErrorResponse),
+        (status = 409, description = "workspace_is_solo, workspace_archived, already_member (on the team or a guest, by account or by an account holding the address verified), invitee_excluded (by username, to the Captain and the Admins alone: the account left the team while excluded from this workspace, and the exclusion is lifted once they are on the team again), or invitation_already_pending", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed (invitee_required, invitee_named_twice, or a malformed username or address), or invalid_body (a role other than member or viewer); an address no mail can go to (a..b@example.test, a@[127.0.0.1]) is validation_failed, as a malformed one", body = UnprocessableErrorResponse),
         (status = 429, description = "rate_limited: by username 20 an hour per author and 50 per workspace, by address 10 and 30", body = RateLimitedErrorResponse),
@@ -250,7 +250,7 @@ async fn list_pending_invitations(
         (status = 200, description = "What the invitation behind a link offers: the workspace's name, the author, the role and the expiry", body = WorkspaceInvitationPreview),
         (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
-        (status = 404, description = "invitation_not_found: the same for an unknown token, one addressed to another account (or to an address the caller has not verified), and one expired or already answered", body = SimpleErrorResponse),
+        (status = 404, description = "invitation_not_found: the same for an unknown token, one addressed to another account (or to an address the caller has not verified), one for a workspace the caller left the team excluded from, and one expired or already answered", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed or invalid_body", body = UnprocessableErrorResponse),
     )
@@ -276,7 +276,7 @@ async fn preview_invitation(
         (status = 200, description = "Joined as a guest with the invited role", body = WorkspaceResponse),
         (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
-        (status = 404, description = "invitation_not_found: the same for an unknown token and one addressed to another account (or to an address the caller has not verified)", body = SimpleErrorResponse),
+        (status = 404, description = "invitation_not_found: the same for an unknown token, one addressed to another account (or to an address the caller has not verified), and one for a workspace the caller left the team excluded from", body = SimpleErrorResponse),
         (status = 409, description = "invitation_not_pending (accepted, declined or cancelled), already_member (joined the team or became a guest meanwhile), or workspace_archived", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed, invalid_body, or invitation_expired", body = UnprocessableErrorResponse),
@@ -303,7 +303,7 @@ async fn accept_invitation_by_token(
     responses(
         (status = 200, description = "Joined as a guest with the invited role", body = WorkspaceResponse),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
-        (status = 404, description = "invitation_not_found: the same for an unknown invitation and one addressed to another account (or to an address the caller has not verified)", body = SimpleErrorResponse),
+        (status = 404, description = "invitation_not_found: the same for an unknown invitation, one addressed to another account (or to an address the caller has not verified), and one for a workspace the caller left the team excluded from", body = SimpleErrorResponse),
         (status = 409, description = "invitation_not_pending (accepted, declined or cancelled), already_member (joined the team or became a guest meanwhile), or workspace_archived", body = SimpleErrorResponse),
         (status = 422, description = "invitation_expired", body = UnprocessableErrorResponse),
     )
@@ -328,7 +328,7 @@ async fn accept_invitation_by_id(
     responses(
         (status = 204, description = "Declined: kept in the history as declined, its address erased"),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
-        (status = 404, description = "invitation_not_found: the same for an unknown invitation and one addressed to another account (or to an address the caller has not verified)", body = SimpleErrorResponse),
+        (status = 404, description = "invitation_not_found: the same for an unknown invitation, one addressed to another account (or to an address the caller has not verified), and one for a workspace the caller left the team excluded from", body = SimpleErrorResponse),
         (status = 409, description = "invitation_not_pending: already accepted, declined or cancelled", body = SimpleErrorResponse),
         (status = 422, description = "invitation_expired", body = UnprocessableErrorResponse),
     )

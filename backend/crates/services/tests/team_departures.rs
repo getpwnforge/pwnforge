@@ -17,10 +17,10 @@ use std::sync::Arc;
 
 use chrono::{Duration, Utc};
 use domain::dto::team::{CreateInvitationRequest, CreatedTeamInvitation, TeamResponse, TeamRole};
-use domain::dto::workspace::Membership;
+use domain::dto::workspace::{CreateWorkspaceInvitationRequest, GuestRole, Membership};
 use domain::entities::{
     departed_workspace_restrictions, team_departures, team_invitations, team_members, teams,
-    user_emails, users, workspace_members, workspaces,
+    user_emails, users, workspace_invitations, workspace_members, workspaces,
 };
 use migration::MigratorTrait;
 use redis::aio::ConnectionManager;
@@ -35,6 +35,9 @@ use services::permissions_service;
 use services::storage_service::{ObjectStore, S3Store};
 use services::team_service::{self, TeamError, TransferBy};
 use services::token_service::generate_opaque_token;
+use services::workspace_invitation_service::{
+    self as guest_invitations, InvitationRef, WorkspaceInvitationError,
+};
 use services::workspace_service::{self, MemberWrite, WorkspaceError};
 use uuid::Uuid;
 
@@ -234,6 +237,44 @@ async fn invitation_row(
     .await
     .expect("the fixture invitation must insert")
     .id
+}
+
+async fn guest_invitation_row(db: &DatabaseConnection, f: &Fixture, role: &str) -> Uuid {
+    workspace_invitations::ActiveModel {
+        id: Set(Uuid::now_v7()),
+        workspace_id: Set(f.workspace.id),
+        invited_user_id: Set(Some(f.person)),
+        role: Set(role.to_owned()),
+        token: Set(generate_opaque_token().hash),
+        invited_by: Set(Some(f.captain)),
+        expires_at: Set((Utc::now() + Duration::days(7)).into()),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("the fixture invitation must insert")
+    .id
+}
+
+async fn invite_guest(
+    db: &DatabaseConnection,
+    f: &Fixture,
+    author: Uuid,
+) -> Result<Uuid, WorkspaceInvitationError> {
+    guest_invitations::create_invitation(
+        db,
+        &mut redis().await,
+        &config::config(),
+        f.workspace.id,
+        author,
+        CreateWorkspaceInvitationRequest {
+            role: GuestRole::Member,
+            username: Some(username(f.person)),
+            invited_email: None,
+        },
+    )
+    .await
+    .map(|created| created.invitation.id)
 }
 
 async fn verify(db: &DatabaseConnection, user: Uuid, email: &str) {
@@ -707,6 +748,93 @@ async fn deleting_an_account_revokes_the_links_it_made() {
     .await;
 }
 
+// ---- Coming back as a guest -----------------------------------------------
+
+/// An Admin is told, since they are the ones who lift exclusions. A Member
+/// is not, and their invitation leads nowhere: neither offered, nor shown,
+/// nor accepted.
+#[tokio::test]
+async fn an_excluded_person_who_left_is_refused_as_a_guest() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        write(&db, &f, MemberWrite::Exclude).await;
+        leave(&db, &f).await;
+
+        for author in [f.captain, f.admin] {
+            let refused = invite_guest(&db, &f, author).await;
+            assert!(
+                matches!(refused, Err(WorkspaceInvitationError::InviteeExcluded)),
+                "got {refused:?}"
+            );
+        }
+
+        let id = invite_guest(&db, &f, f.member)
+            .await
+            .expect("a Member's invitation must be created as any other");
+        let pending = guest_invitations::list_pending_for_user(&db, f.person)
+            .await
+            .expect("the pending list must load");
+        assert!(pending.is_empty());
+        let refused = guest_invitations::accept(&db, InvitationRef::Id(id), f.person).await;
+        assert!(
+            matches!(refused, Err(WorkspaceInvitationError::InvitationNotFound)),
+            "got {refused:?}"
+        );
+        let refused = guest_invitations::decline(&db, id, f.person).await;
+        assert!(
+            matches!(refused, Err(WorkspaceInvitationError::InvitationNotFound)),
+            "got {refused:?}"
+        );
+        assert_eq!(access(&db, &f).await, Membership::None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_guest_admission_is_capped_by_a_kept_override() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        write(&db, &f, MemberWrite::SetRole(TeamRole::Viewer)).await;
+        leave(&db, &f).await;
+
+        let id = invite_guest(&db, &f, f.captain)
+            .await
+            .expect("a kept role does not refuse the invitation");
+        let (_, membership) = guest_invitations::accept(&db, InvitationRef::Id(id), f.person)
+            .await
+            .expect("nor its acceptance");
+
+        assert_eq!(membership, Membership::Active(TeamRole::Viewer));
+        assert_eq!(access(&db, &f).await, Membership::Active(TeamRole::Viewer));
+    })
+    .await;
+}
+
+/// Raised as a guest since, they return to the team held to what they left
+/// with, not to what their guest row says.
+#[tokio::test]
+async fn a_guest_row_does_not_shadow_a_kept_override() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        write(&db, &f, MemberWrite::SetRole(TeamRole::Viewer)).await;
+        leave(&db, &f).await;
+        let id = invite_guest(&db, &f, f.captain)
+            .await
+            .expect("the invitation must be created");
+        guest_invitations::accept(&db, InvitationRef::Id(id), f.person)
+            .await
+            .expect("the guest must be admitted");
+        write(&db, &f, MemberWrite::SetRole(TeamRole::Member)).await;
+
+        come_back(&db, &f, TeamRole::Member).await;
+
+        assert_eq!(access(&db, &f).await, Membership::Active(TeamRole::Viewer));
+        let row = own_row(&db, &f).await.expect("their row must be there");
+        assert!(!row.is_guest);
+    })
+    .await;
+}
+
 // ---- Races ----------------------------------------------------------------
 
 /// Holds the person's membership row, as any write to their access does
@@ -1166,6 +1294,81 @@ async fn an_invitation_does_not_outlive_a_demotion_beside_it() {
             }
             assert_eq!(invitations_by(&db, &f, f.admin).await, 0);
         }
+    })
+    .await;
+}
+
+/// Accepting a guest invitation while still on the team, and leaving it
+/// before the acceptance goes on: what they left with is seen all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_acceptance_beside_the_departure_sees_what_it_keeps() {
+    in_scratch_database(|db| async move {
+        let f = Arc::new(fixture(&db, TeamRole::Member).await);
+        write(&db, &f, MemberWrite::Exclude).await;
+        let invitation = guest_invitation_row(&db, &f, "member").await;
+        let gate = db.begin().await.expect("begin");
+        let holder = backend_pid(&gate).await;
+        workspace_invitations::Entity::find_by_id(invitation)
+            .lock_exclusive()
+            .one(&gate)
+            .await
+            .expect("the lock must be granted");
+
+        let (other, person) = (db.clone(), f.person);
+        let accept = tokio::spawn(async move {
+            guest_invitations::accept(&other, InvitationRef::Id(invitation), person)
+                .await
+                .map(|(_, membership)| membership)
+        });
+        wait_for_blocked(&db, holder, 1).await;
+        leave(&db, &f).await;
+        gate.commit().await.expect("commit");
+
+        let refused = accept.await.expect("no panic");
+        assert!(
+            matches!(refused, Err(WorkspaceInvitationError::InvitationNotFound)),
+            "got {refused:?}"
+        );
+        assert_eq!(access(&db, &f).await, Membership::None);
+    })
+    .await;
+}
+
+/// The other way round: they return to the team between the acceptance's
+/// checks and its write, and their own row is there first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_acceptance_beside_the_return_finds_a_member() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        leave(&db, &f).await;
+        let invitation = guest_invitation_row(&db, &f, "member").await;
+        let returning = db.begin().await.expect("begin");
+        let holder = backend_pid(&returning).await;
+        workspace_members::ActiveModel {
+            workspace_id: Set(f.workspace.id),
+            user_id: Set(f.person),
+            role: Set(Some("viewer".to_owned())),
+            is_guest: Set(false),
+            ..Default::default()
+        }
+        .insert(&returning)
+        .await
+        .expect("the returning member's row must insert");
+
+        let (other, person) = (db.clone(), f.person);
+        let accept = tokio::spawn(async move {
+            guest_invitations::accept(&other, InvitationRef::Id(invitation), person)
+                .await
+                .map(|(_, membership)| membership)
+        });
+        wait_for_blocked(&db, holder, 1).await;
+        returning.commit().await.expect("commit");
+
+        let refused = accept.await.expect("no panic");
+        assert!(
+            matches!(refused, Err(WorkspaceInvitationError::AlreadyMember)),
+            "got {refused:?}"
+        );
     })
     .await;
 }

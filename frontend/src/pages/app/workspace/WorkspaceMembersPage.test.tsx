@@ -121,6 +121,19 @@ describe("WorkspaceMembersPage", () => {
     expect(screen.queryByText(t("workspaces:members.invitations.title"), { exact: false })).not.toBeInTheDocument();
   });
 
+  it("says under the field that the person is excluded", async () => {
+    const user = userEvent.setup();
+    renderMembers("admin", { [INVITE]: { status: 409, data: { error: "invitee_excluded" } } });
+
+    await user.click(await screen.findByRole("button", { name: t("workspaces:members.invite.open") }));
+    const who = screen.getByLabelText(t("workspaces:members.invite.username"));
+    await user.type(who, "nora");
+    await user.click(screen.getByRole("button", { name: t("workspaces:members.invite.submit") }));
+
+    expect(await screen.findByText(t("errors:api.invitee_excluded"))).toBeInTheDocument();
+    expect(who).toHaveAttribute("aria-invalid", "true");
+  });
+
   it("invites a guest by username", async () => {
     const user = userEvent.setup();
     const { server } = renderMembers("member", { [INVITE]: { status: 201, data: workspaceInvitation() } });

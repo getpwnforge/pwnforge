@@ -24,7 +24,7 @@ use domain::dto::team::TeamRole;
 use domain::dto::workspace::Membership;
 use domain::entities::{
     departed_workspace_restrictions, team_departures, team_invitations, team_members, teams, users,
-    workspace_members, workspaces,
+    workspace_invitations, workspace_members, workspaces,
 };
 
 use crate::invitation_service;
@@ -405,6 +405,53 @@ pub(crate) fn may_bring_back(user_id: Uuid) -> Condition {
                 .add(Expr::exists(before_it_was_issued))
                 .add(Expr::exists(author_is_admin)),
         )
+}
+
+/// What a departure holds `user_id` to on this workspace: `Excluded`, or the
+/// role they may not exceed. `None` when nothing was kept for it, or when
+/// they never left its team.
+pub(crate) async fn kept_restriction<C: ConnectionTrait>(
+    conn: &C,
+    workspace_id: Uuid,
+    user_id: Uuid,
+) -> Result<Option<Membership>, DbErr> {
+    Ok(
+        departed_workspace_restrictions::Entity::find_by_id((workspace_id, user_id))
+            .one(conn)
+            .await?
+            .map(|kept| {
+                if kept.role == Membership::Excluded.as_str() {
+                    Membership::Excluded
+                } else {
+                    Membership::Active(role_of(&kept.role))
+                }
+            }),
+    )
+}
+
+/// Matches the workspace invitations a kept exclusion does not close to
+/// `user_id`: the same rule as `kept_restriction`, inside a listing.
+pub(crate) fn not_excluded_from_workspace(user_id: Uuid) -> Expr {
+    let kept = |column| Expr::col((departed_workspace_restrictions::Entity, column));
+
+    Expr::exists(
+        Query::select()
+            .expr(Expr::val(1))
+            .from(departed_workspace_restrictions::Entity)
+            .and_where(
+                kept(departed_workspace_restrictions::Column::WorkspaceId).equals((
+                    workspace_invitations::Entity,
+                    workspace_invitations::Column::WorkspaceId,
+                )),
+            )
+            .and_where(kept(departed_workspace_restrictions::Column::UserId).eq(user_id))
+            .and_where(
+                kept(departed_workspace_restrictions::Column::Role)
+                    .eq(Membership::Excluded.as_str()),
+            )
+            .to_owned(),
+    )
+    .not()
 }
 
 #[cfg(test)]

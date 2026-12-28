@@ -29,7 +29,7 @@ use crate::config::Config;
 use crate::email_service::InvitationKind;
 use crate::invitation_service::{self, CreatedInvitation, InvitationMail, MailOutcome};
 use crate::workspace_service::{self, WorkspaceError};
-use crate::{auth_service, permissions_service, token_service};
+use crate::{auth_service, departure_service, permissions_service, token_service};
 
 #[derive(Debug, thiserror::Error)]
 pub enum WorkspaceInvitationError {
@@ -47,6 +47,11 @@ pub enum WorkspaceInvitationError {
     /// The invitee is on the workspace's team, or already a guest of it.
     #[error("the invitee already has a place in this workspace")]
     AlreadyMember,
+
+    /// The invitee left the team excluded from this workspace, and still is.
+    /// Told to the Captain and the Admins alone, who decide exclusions.
+    #[error("the invitee is excluded from this workspace")]
+    InviteeExcluded,
 
     #[error("an invitation for this invitee is already pending")]
     AlreadyPending,
@@ -295,7 +300,13 @@ pub async fn ensure_can_invite(
 /// Refusals in order: a solo workspace, an archived one, a caller who may
 /// not invite, an unknown username, an invitee who already has a place here
 /// (on the team or a guest, by account or by an account holding the address
-/// verified), and a pending invitation for the same invitee.
+/// verified), an account that left the team excluded from this workspace, and
+/// a pending invitation for the same invitee.
+///
+/// The exclusion is told to an Admin only, and only by username. Anyone else
+/// is not shown who is excluded, and an address is never said to belong to
+/// someone: their invitation is created, and its invitee cannot answer it
+/// (see `find_for_invitee`).
 ///
 /// The answer for an address is the same whether an account holds it or
 /// not, and the mail goes out either way (see `invitation_service`). Run in
@@ -319,7 +330,7 @@ pub async fn create_invitation(
         .ok_or(WorkspaceError::WorkspaceNotFound)?;
     let team_id = team_of(&workspace)?;
     workspace_service::ensure_writable(&workspace)?;
-    require_inviter(&txn, &workspace, team_id, actor_id).await?;
+    let inviter = require_inviter(&txn, &workspace, team_id, actor_id).await?;
 
     let invited_email = input
         .invited_email
@@ -347,6 +358,14 @@ pub async fn create_invitation(
         && has_place(&txn, workspace_id, team_id, holder).await?
     {
         return Err(WorkspaceInvitationError::AlreadyMember);
+    }
+
+    if let Some(invitee) = invited_user_id
+        && is_admin(inviter)
+        && departure_service::kept_restriction(&txn, workspace_id, invitee).await?
+            == Some(Membership::Excluded)
+    {
+        return Err(WorkspaceInvitationError::InviteeExcluded);
     }
 
     let now = Utc::now();
@@ -568,7 +587,8 @@ pub(crate) async fn close_on_archive<C: ConnectionTrait>(
 }
 
 /// Pending invitations for `user_id`, across workspaces: those naming the
-/// account, and those sent to an address it has verified, matched now.
+/// account, and those sent to an address it has verified, matched now. Not
+/// for a workspace whose team they left while excluded from it.
 pub async fn list_pending_for_user(
     db: &DatabaseConnection,
     user_id: Uuid,
@@ -579,6 +599,7 @@ pub async fn list_pending_for_user(
             workspace_invitations::Column::InvitedEmail,
             user_id,
         ))
+        .filter(departure_service::not_excluded_from_workspace(user_id))
         .filter(workspace_invitations::Column::Status.eq(InvitationStatus::Pending.as_str()))
         .filter(workspace_invitations::Column::ExpiresAt.gt(Utc::now()))
         .order_by_asc(workspace_invitations::Column::CreatedAt)
@@ -654,7 +675,8 @@ pub enum InvitationRef<'a> {
 }
 
 /// The invitation `by` names, if `user_id` is its invitee: named by account,
-/// or holding its address verified. Anything else, an unknown id or token
+/// or holding its address verified, and not kept out of the workspace by an
+/// exclusion they left the team with. Anything else, an unknown id or token
 /// included, is `InvitationNotFound`, and the same one.
 async fn find_for_invitee<C: ConnectionTrait>(
     conn: &C,
@@ -665,15 +687,17 @@ async fn find_for_invitee<C: ConnectionTrait>(
     // Or the account that accepted it: an invitation by address no longer
     // carries the address once answered, and its invitee asking again is
     // told it is answered rather than that it does not exist.
-    let mut query = workspace_invitations::Entity::find().filter(
-        sea_orm::Condition::any()
-            .add(invitation_service::addressed_to(
-                workspace_invitations::Column::InvitedUserId,
-                workspace_invitations::Column::InvitedEmail,
-                user_id,
-            ))
-            .add(workspace_invitations::Column::AcceptedBy.eq(user_id)),
-    );
+    let mut query = workspace_invitations::Entity::find()
+        .filter(
+            sea_orm::Condition::any()
+                .add(invitation_service::addressed_to(
+                    workspace_invitations::Column::InvitedUserId,
+                    workspace_invitations::Column::InvitedEmail,
+                    user_id,
+                ))
+                .add(workspace_invitations::Column::AcceptedBy.eq(user_id)),
+        )
+        .filter(departure_service::not_excluded_from_workspace(user_id));
     query = match by {
         InvitationRef::Id(id) => query.filter(workspace_invitations::Column::Id.eq(id)),
         InvitationRef::Token(token) => query.filter(
@@ -701,7 +725,8 @@ fn ensure_answerable(row: &workspace_invitations::Model) -> Result<()> {
 
 /// Accepts an invitation as its invitee, from the pending list or by the
 /// mail's link: adds `user_id` as a guest with the invited role, recording
-/// the author, and closes the invitation as accepted by them.
+/// the author, and closes the invitation as accepted by them. Someone who
+/// left the team held to a lower role here gets that role instead.
 ///
 /// The workspace row is locked first, as creation and archiving lock it,
 /// then the invitation, so of two acceptances only one finds it pending,
@@ -737,7 +762,15 @@ pub async fn accept(
         return Err(WorkspaceInvitationError::AlreadyMember);
     }
 
-    let role = GuestRole::parse(&row.role).unwrap_or(GuestRole::Viewer);
+    // Read after the team, not before: someone leaving it meanwhile is then
+    // either still on it, and refused above, or gone from it, and what they
+    // left with is seen here.
+    let invited = GuestRole::parse(&row.role).unwrap_or(GuestRole::Viewer);
+    let role = match departure_service::kept_restriction(&txn, workspace.id, user_id).await? {
+        Some(Membership::Excluded) => return Err(WorkspaceInvitationError::InvitationNotFound),
+        Some(Membership::Active(TeamRole::Viewer)) => GuestRole::Viewer,
+        _ => invited,
+    };
     workspace_members::ActiveModel {
         workspace_id: Set(workspace.id),
         user_id: Set(user_id),
@@ -747,7 +780,16 @@ pub async fn accept(
         ..Default::default()
     }
     .insert(&txn)
-    .await?;
+    .await
+    .map_err(|err| {
+        // They came back to the team since the check above, and their own
+        // row with them.
+        if auth_service::violates(&err, "workspace_members_pkey") {
+            WorkspaceInvitationError::AlreadyMember
+        } else {
+            err.into()
+        }
+    })?;
 
     close(&txn, row, InvitationStatus::Accepted, None, Some(user_id)).await?;
     txn.commit().await?;

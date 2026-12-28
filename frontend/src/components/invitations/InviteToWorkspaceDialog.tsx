@@ -53,7 +53,7 @@ type Values = z.infer<typeof schema>;
 const DEFAULTS: Values = { target: "username", who: "", role: "member" };
 
 /** Codes about the person named, shown under the field rather than above the form. */
-const WHO_CODES = new Set(["already_member"]);
+const WHO_CODES = new Set(["already_member", "invitee_excluded"]);
 
 function whoErrorOf(error: unknown): string | null {
   if (!isApiError(error)) return null;

@@ -2121,6 +2121,7 @@ mod tests {
         workspace: String,
         captain: Uuid,
         admin: Uuid,
+        member: Uuid,
         person: Uuid,
     }
 
@@ -2144,6 +2145,7 @@ mod tests {
                 db,
                 captain,
                 admin: members[0],
+                member: members[1],
                 person: members[2],
             }
         }
@@ -2309,5 +2311,44 @@ mod tests {
 
         d.assert_link_unknown(&before).await;
         d.assert_link_unknown(&after).await;
+    }
+
+    /// Excluded and gone, they are not to come back as a guest: an Admin is
+    /// told, a Member's invitation is created and reaches nobody.
+    #[tokio::test]
+    async fn an_excluded_person_who_left_does_not_return_as_a_guest() {
+        let d = Departure::new().await;
+        d.exclude().await;
+        d.leave(d.person).await;
+        let uri = format!("{}/invitations", d.workspace);
+        let body = json!({ "role": "member", "username": d.username().await });
+
+        for author in [d.captain, d.admin] {
+            let refused = d.ask(author, "POST", &uri, Some(body.clone())).await;
+            assert_eq!(
+                refused,
+                (StatusCode::CONFLICT, json!({ "error": "invitee_excluded" }))
+            );
+        }
+
+        let sent = d.done(d.member, "POST", &uri, Some(body)).await;
+        assert_eq!(sent["status"], json!("pending"));
+        let pending = d
+            .done(
+                d.person,
+                "GET",
+                "/api/v1/workspaces/invitations/pending",
+                None,
+            )
+            .await;
+        assert_eq!(pending, json!([]));
+        let accept = async |id: &str| {
+            let uri = format!("/api/v1/workspaces/invitations/{id}/accept");
+            d.ask(d.person, "POST", &uri, None).await
+        };
+        let refused = accept(sent["id"].as_str().expect("an id")).await;
+        assert_eq!(refused.0, StatusCode::NOT_FOUND);
+        assert_eq!(refused, accept(&Uuid::now_v7().to_string()).await);
+        assert_eq!(d.sees_workspace().await.0, StatusCode::NOT_FOUND);
     }
 }

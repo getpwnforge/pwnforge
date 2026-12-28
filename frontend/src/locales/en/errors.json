@@ -51,6 +51,7 @@
     "invitation_max_uses_reached": "This invitation has been used up",
     "invitation_already_pending": "An invitation is already pending",
     "invitation_not_pending": "This invitation is no longer pending",
+    "invitee_excluded": "This person left the team while excluded from this workspace. Invite them to the team first",
     "invited_user_not_found": "No account has this username",
     "workspace_not_found": "Workspace not found",
     "workspace_name_not_sluggable": "The name needs at least one letter or digit",

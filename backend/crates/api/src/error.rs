@@ -772,9 +772,10 @@ fn workspace_invitation_response(err: WorkspaceInvitationError) -> Response {
         WorkspaceInvitationError::InvitedUserNotFound => {
             (StatusCode::NOT_FOUND, "invited_user_not_found")
         }
-        // 409 for the three below: the workspace or the invitation is in a
+        // 409 for the four below: the workspace or the invitation is in a
         // state that refuses the request, not the caller's role.
         WorkspaceInvitationError::AlreadyMember => (StatusCode::CONFLICT, "already_member"),
+        WorkspaceInvitationError::InviteeExcluded => (StatusCode::CONFLICT, "invitee_excluded"),
         WorkspaceInvitationError::AlreadyPending => {
             (StatusCode::CONFLICT, "invitation_already_pending")
         }

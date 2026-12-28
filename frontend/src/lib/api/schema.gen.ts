@@ -4244,7 +4244,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description invitation_not_found: the same for an unknown token, one addressed to another account (or to an address the caller has not verified), and one expired or already answered */
+            /** @description invitation_not_found: the same for an unknown token, one addressed to another account (or to an address the caller has not verified), one for a workspace the caller left the team excluded from, and one expired or already answered */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -4303,7 +4303,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description invitation_not_found: the same for an unknown invitation and one addressed to another account (or to an address the caller has not verified) */
+            /** @description invitation_not_found: the same for an unknown invitation, one addressed to another account (or to an address the caller has not verified), and one for a workspace the caller left the team excluded from */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -4360,7 +4360,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description invitation_not_found: the same for an unknown invitation and one addressed to another account (or to an address the caller has not verified) */
+            /** @description invitation_not_found: the same for an unknown invitation, one addressed to another account (or to an address the caller has not verified), and one for a workspace the caller left the team excluded from */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -4429,7 +4429,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description invitation_not_found: the same for an unknown token and one addressed to another account (or to an address the caller has not verified) */
+            /** @description invitation_not_found: the same for an unknown token, one addressed to another account (or to an address the caller has not verified), and one for a workspace the caller left the team excluded from */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -5024,7 +5024,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description workspace_is_solo, workspace_archived, already_member (on the team or a guest, by account or by an account holding the address verified), or invitation_already_pending */
+            /** @description workspace_is_solo, workspace_archived, already_member (on the team or a guest, by account or by an account holding the address verified), invitee_excluded (by username, to the Captain and the Admins alone: the account left the team while excluded from this workspace, and the exclusion is lifted once they are on the team again), or invitation_already_pending */
             409: {
                 headers: {
                     [name: string]: unknown;
