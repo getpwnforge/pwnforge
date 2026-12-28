@@ -105,7 +105,9 @@ holder is on the team, so off the team only a guest may have one.
   are off the invitee's lists, which the counts and badges are made from
   (`invitation_service::barred_authors`, on the database and not on the gate's
   cache). They stay pending, listed as such where the team manages them, and are
-  good again if that is lifted before they expire.
+  good again if that is lifted before they expire. Declining such an invitation
+  stays allowed, on purpose: it only ends it, gives no access, and tells the
+  invitee nothing they did not know.
 
 A departure and a return lock in one order: accounts, team, member, the team's
 workspaces by id, `workspace_members`, then invitations. The invitation to the

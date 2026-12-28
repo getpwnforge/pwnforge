@@ -145,6 +145,20 @@ docker compose logs --tail 20 frontend
 
 Each line starts with the client's address and ends with `peer=` and the address the connection came from. The first must be the phone's public address, and the second your proxy's. If the first is a private address, one of Cloudflare's or your proxy's, a proxy is missing from the chain: every visitor then shares one set of rate limits. At startup, the same log has a `trusted-proxies:` line with what is trusted.
 
+### If the frontend does not start
+
+An error naming `net.ipv4.tcp_rmem` or `tcp_wmem` means the host does not let a container set them: kernels before 4.15, or a container on the host's network. Add this to `docker-compose.override.yml`:
+
+```yaml
+services:
+  frontend:
+    sysctls: !reset {}
+```
+
+The site works the same. What is lost is the bound on the kernel's buffers: many slow clients at once can then push the container past its memory limit and restart it.
+
+A line starting with `trusted-proxies:` means `HTTP_BIND` and `TRUSTED_PROXIES` are refused as they are. It gives both values and what to change: see [Where the proxy runs](#where-the-proxy-runs).
+
 ### Enable Turnstile (optional)
 
 [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) adds a bot check to sign-in, registration, password reset requests and the contact form. It is off until you configure it.
