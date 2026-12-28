@@ -2,6 +2,9 @@
 
 backend: answers every request with the address headers it was sent.
 idle: stays up, for `docker exec`.
+crowd TARGET OTHER CLIENT...: as a trusted proxy, starts 150 requests for these
+    clients in turn, none of which it finishes, then sends one for OTHER.
+    Prints how many of the 150 were refused, and OTHER's status.
 seen HOST[:PORT] [HEADER...]: sends one request with these headers and prints
     what the backend received, "X-Real-IP values | X-Forwarded-For values".
 """
@@ -9,6 +12,7 @@ seen HOST[:PORT] [HEADER...]: sends one request with these headers and prints
 import http.server
 import json
 import os
+import select
 import signal
 import socket
 import sys
@@ -49,6 +53,34 @@ def seen(target, *headers):
     return " | ".join(" ".join(values) for values in json.loads(body))
 
 
+def crowd(target, other, *clients):
+    held = []
+    for number in range(150):
+        client = clients[number % len(clients)]
+        connection = connect(target)
+        connection.sendall(
+            "POST /api/v1/x HTTP/1.1\r\nHost: check\r\nContent-Length: 1000\r\n"
+            f"X-Forwarded-For: {client}\r\n\r\nunfinished".encode()
+        )
+        held.append(connection)
+    # A refusal is immediate; the others wait for a body that will not come.
+    statuses = []
+    while ready := select.select(held, [], [], 1)[0]:
+        for connection in ready:
+            statuses.append(connection.recv(4096).split(b" ")[1].decode())
+            held.remove(connection)
+    refused = ", ".join(f"{statuses.count(s)} got {s}" for s in sorted(set(statuses)))
+    with connect(target) as connection:
+        connection.sendall(
+            "GET /api/v1/x HTTP/1.1\r\nHost: check\r\nConnection: close\r\n"
+            f"X-Forwarded-For: {other}\r\n\r\n".encode()
+        )
+        status = connection.recv(4096).split(b" ")[1].decode()
+    for connection in held:
+        connection.close()
+    return f"{refused or 'none refused'}, the other client {status}"
+
+
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     command, *arguments = sys.argv[1:]
@@ -58,5 +90,7 @@ if __name__ == "__main__":
         signal.pause()
     elif command == "seen":
         print(seen(*arguments))
+    elif command == "crowd":
+        print(crowd(*arguments))
     else:
         sys.exit(__doc__)

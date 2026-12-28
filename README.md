@@ -116,7 +116,7 @@ The proxy then reaches the site at `http://pwnforge:8080`. `--ip-range` keeps Do
 
 Publish the port through `HTTP_BIND` alone, not by rewriting `ports`: the frontend refuses to start when what it trusts is unsafe with the address it is published on, and it only knows about `HTTP_BIND`.
 
-**Do not expose the instance without a proxy**, a trial on your own network aside (`HTTP_BIND=0.0.0.0`). It would serve plain HTTP, and everyone who comes by IPv6 would count as a single client, since Docker relays them under one address.
+**Do not expose the instance without a proxy**, a trial on your own network aside (`HTTP_BIND=0.0.0.0`). It would serve plain HTTP, everyone who comes by IPv6 would count as a single client, since Docker relays them under one address, and nothing would absorb slow or unfinished requests: the frontend holds few connections, and counts on the proxy in front to pass it complete ones.
 
 #### Nginx Proxy Manager behind Cloudflare
 

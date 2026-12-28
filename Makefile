@@ -120,7 +120,7 @@ api-types:
 #
 # Runs the nginx configuration of this checkout in its base image, between
 # throwaway clients and a stand-in backend: whom it believes, what it passes
-# on, and what it refuses to start with. Needs Docker and python3, builds
+# on, how much one client may hold, and what it refuses to start with. Needs Docker and python3, builds
 # nothing, and removes what it created. Not in CI, so run it after a change to
 # frontend/nginx*.conf, frontend/40-trusted-proxies.sh or the published port.
 nginx-check:

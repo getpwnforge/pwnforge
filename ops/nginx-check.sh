@@ -1,6 +1,7 @@
 #!/bin/sh
 # Checks what the frontend's nginx does with the client's address: whom it
-# believes, what it passes to the backend, and what it refuses to start with.
+# believes, what it passes to the backend, how many connections one client may
+# hold, and what it refuses to start with.
 #
 # Run through `make nginx-check`, which mounts the configuration of this
 # checkout in the base image named by frontend/Dockerfile: nothing is built.
@@ -160,6 +161,33 @@ expect "a proxy on this machine is believed by default" \
 expect "and another container is not" \
     "$CLIENT | $CLIENT" \
     "$(seen client host 'X-Forwarded-For: 6.6.6.6')"
+
+echo "The connections of one client"
+crowd() {
+    docker exec "$RUN-proxy" python -I /check.py crowd "$RUN-site" "$@"
+}
+expect "past 100, one client is refused and another is served" \
+    "50 got 429, the other client 200" \
+    "$(crowd 198.51.100.8 198.51.100.7)"
+expect "an IPv4 address in its IPv6 form is the same client" \
+    "50 got 429, the other client 200" \
+    "$(crowd ::ffff:198.51.100.8 198.51.100.7 ::ffff:198.51.100.7)"
+# Another client, then the shapes nginx may write one network in, with `::` in
+# a different place in each line.
+while read -r other network; do
+    # shellcheck disable=SC2086
+    expect "the addresses of one IPv6 /64 are one client: $network" \
+        "50 got 429, the other client 200" "$(crowd "$other" $network)"
+done <<EOF
+2001:db8:0:2::1 2001:db8:0:1::1 2001:db8:0:1::2 2001:db8:0:1:a:b:c:d 2001:db8:0:1:f::
+2001:db8:2::1 2001:db8:1::5 2001:db8:1:0:1:2:3:4
+2001:db8:1::1 2001:db8::1 2001:db8:0:0:1:2:3:4
+2002::1 2001::1 2001:0:0:1:2:3:4:5 2001:0:0:1::1
+2002::1 ::1:0:0:1 0:0:1:1::1 ::1:1:1:0:0:1
+EOF
+expect "the next one is not, short forms included" \
+    "none refused, the other client 200" \
+    "$(crowd 198.51.100.8 2001:db8::1 2001:db8:0:1::1)"
 
 echo "Starting"
 # script BIND PROXIES: the entry script alone, in the running container.

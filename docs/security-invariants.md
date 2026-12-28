@@ -156,6 +156,13 @@ kernel, is multiplied by a fixed number of connections: `worker_processes` times
 included, and the `tcp_rmem` and `tcp_wmem` of `docker-compose.yml`. Raising any
 of them takes a new measure against the container's memory limit.
 
+That fixed number is shared, so one client gets at most 100 requests at once
+(`limit_conn` in `frontend/nginx.conf`), then `429`. A proxied request takes two
+connections, hence less than half of the 256. The WebSocket will hold two per
+open tab, all the time: both numbers are to be set again with it. nginx counts a
+request once its headers are read, and one whose headers never end is not
+counted: only a proxy in front stops those.
+
 ## Rate limits fail open only where a secret sits underneath
 
 When the limiter itself is unavailable, whether Redis is down or the network
@@ -259,7 +266,7 @@ usable is not its shape or its length but who handed it over, so it is read
 only when the connection comes from a proxy the operator listed. That decision
 is made once, in the frontend's nginx (`real_ip` in
 `frontend/nginx.main.conf`), and everything after it uses the result: the
-access log, nginx's own limits, and the backend, which gets it as `X-Real-IP`.
+access log, nginx's own limit, and the backend, which gets it as `X-Real-IP`.
 
 - **By peer, not by counting hops.** A count holds only if every request goes
   through every hop, and one that reaches the port directly breaks that. The
