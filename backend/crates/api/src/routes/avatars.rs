@@ -2,8 +2,8 @@
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, State},
-    http::{HeaderValue, StatusCode, header},
+    extract::{DefaultBodyLimit, FromRequestParts, Path, State},
+    http::{HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -18,6 +18,7 @@ use services::avatar_service::{self, AvatarError, MAX_UPLOAD_BYTES, OUTPUT_CONTE
 use services::rate_limit_service::{self, RateLimitDecision};
 use services::storage_service::{AvatarKind, AvatarSize};
 use services::team_service;
+use services::work_slots::Permit;
 use services::workspace_service::{self, WorkspaceError};
 
 pub fn router() -> Router<AppState> {
@@ -92,6 +93,27 @@ async fn read_avatar(
     Ok(rendition_response(bytes))
 }
 
+/// The right to hold one upload's body in memory, taken before the body is
+/// read and kept until the handler ends.
+///
+/// An extractor, because axum runs them in the order of the arguments and
+/// buffers the body in the last one: taken in the handler, the slot would
+/// come after the 5 MB it is there to bound.
+struct UploadSlot(#[expect(dead_code, reason = "held, never read")] Permit);
+
+impl FromRequestParts<AppState> for UploadSlot {
+    type Rejection = AppError;
+
+    async fn from_request_parts(_: &mut Parts, state: &AppState) -> Result<Self, AppError> {
+        let slot = state
+            .avatar_uploads
+            .acquire()
+            .await
+            .map_err(AvatarError::from)?;
+        Ok(Self(slot))
+    }
+}
+
 /// Replaces an avatar.
 ///
 /// The body is the raw image, not a multipart form. The request's
@@ -121,15 +143,18 @@ async fn read_avatar(
         (status = 404, description = "The caller may not know this entity exists", body = SimpleErrorResponse),
         (status = 413, description = "Past the 5 MB upload limit", body = SimpleErrorResponse),
         (status = 415, description = "Not PNG, JPEG or WebP (SVG has its own code)", body = SimpleErrorResponse),
-        (status = 422, description = "avatar_undecodable: the magic bytes matched but the image would not decode", body = UnprocessableErrorResponse),
+        (status = 422, description = "avatar_undecodable: the magic bytes matched but the image would not decode; avatar_dimensions_too_large: the image is over 4096 pixels wide or high", body = UnprocessableErrorResponse),
         (status = 429, description = "Rate limited", body = SimpleErrorResponse),
-        (status = 503, description = "Rate limiter or object store unavailable", body = SimpleErrorResponse),
+        (status = 503, description = "service_unavailable: too many uploads under way, or the rate limiter or the object store cannot be reached", body = SimpleErrorResponse),
     )
 )]
 async fn upload_avatar(
     State(state): State<AppState>,
     auth: AuthUser,
     Path((kind, id)): Path<(String, Uuid)>,
+    // After the session, so an anonymous caller takes none, and before the
+    // body, which is what it bounds.
+    _slot: UploadSlot,
     body: Bytes,
 ) -> Result<Response, AppError> {
     let kind = parse_kind(&kind)?;
@@ -157,8 +182,7 @@ async fn upload_avatar(
         }
     }
 
-    let version =
-        avatar_service::upload(&state.db, &state.storage, kind, id, body.to_vec()).await?;
+    let version = avatar_service::upload(&state.db, &state.storage, kind, id, body.into()).await?;
 
     Ok((StatusCode::OK, Json(json!({ "avatar_version": version }))).into_response())
 }
@@ -381,12 +405,15 @@ fn parse_size(raw: &str) -> Result<AvatarSize, AppError> {
 mod tests {
     use super::*;
     use crate::test_support::{
-        TINY_PNG, add_team_member, app, cookie_for, create_user, create_workspace, db, request_as,
+        TINY_PNG, add_team_member, app, app_with_avatar_uploads, cookie_for, create_user,
+        create_workspace, db, request_as,
     };
     use axum::body::Body;
     use axum::http::Request;
     use domain::entities::team_members;
     use sea_orm::{ActiveModelTrait, Set};
+    use services::work_slots::WorkSlots;
+    use std::time::Duration;
     use tower::ServiceExt;
 
     async fn upload_avatar_as(
@@ -409,6 +436,55 @@ mod tests {
             .expect("router must answer");
 
         response.status()
+    }
+
+    /// With every slot taken, an upload is refused before its body is read,
+    /// which is what the slots bound: one past the size limit is answered 503
+    /// and not the 413 that reading it gives. An anonymous caller is refused
+    /// earlier still, and takes none.
+    #[tokio::test]
+    async fn an_upload_without_a_slot_is_refused_before_its_body_is_read() {
+        let db = db().await;
+        let slots: &'static WorkSlots =
+            Box::leak(Box::new(WorkSlots::new(1, Duration::from_millis(50))));
+        let app = app_with_avatar_uploads(&db, slots).await;
+        let user = create_user(&db).await;
+
+        let upload_too_large = async |cookie: Option<String>| {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/avatars/users/{user}"));
+            if let Some(cookie) = cookie {
+                request = request.header("cookie", cookie);
+            }
+            app.clone()
+                .oneshot(
+                    request
+                        .body(Body::from(vec![0; MAX_UPLOAD_BYTES + 1]))
+                        .expect("request must build"),
+                )
+                .await
+                .expect("router must answer")
+                .status()
+        };
+
+        let held = slots.acquire().await.expect("the slot is free");
+        assert_eq!(
+            upload_too_large(Some(cookie_for(user))).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(upload_too_large(None).await, StatusCode::UNAUTHORIZED);
+
+        drop(held);
+        assert_eq!(
+            upload_too_large(Some(cookie_for(user))).await,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert_eq!(
+            upload_avatar_as(&app, user, "users", user).await,
+            StatusCode::OK
+        );
+        assert_eq!(slots.free(), 1, "each upload gave its slot back");
     }
 
     async fn read_avatar_as(

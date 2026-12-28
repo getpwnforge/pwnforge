@@ -18,6 +18,7 @@ use services::config::{Config, EmailBackend, SmtpTls, StorageConfig};
 use services::storage_service::{
     AvatarKind, AvatarSize, Bucket, ObjectStore, S3Store, StorageError, avatar_key,
 };
+use services::work_slots::WorkSlots;
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -215,7 +216,7 @@ pub(crate) async fn app_with_background(
     config: Config,
     background: BackgroundTasks,
 ) -> axum::Router {
-    build_app(db, config, background, None).await
+    build_app(db, config, background, None, &avatar_service::UPLOADS).await
 }
 
 /// `app`, on an instance whose setup still runs and takes `token`.
@@ -228,8 +229,18 @@ pub(crate) async fn app_with_setup_token(
         config(),
         BackgroundTasks::new(),
         Some(Arc::new(token.to_owned())),
+        &avatar_service::UPLOADS,
     )
     .await
+}
+
+/// `app`, with upload slots of the test's own: the process has one set, which
+/// the other tests need.
+pub(crate) async fn app_with_avatar_uploads(
+    db: &sea_orm::DatabaseConnection,
+    slots: &'static WorkSlots,
+) -> axum::Router {
+    build_app(db, config(), BackgroundTasks::new(), None, slots).await
 }
 
 async fn build_app(
@@ -237,6 +248,7 @@ async fn build_app(
     config: Config,
     background: BackgroundTasks,
     setup_token: Option<Arc<String>>,
+    avatar_uploads: &'static WorkSlots,
 ) -> axum::Router {
     let db = db.clone();
 
@@ -275,6 +287,7 @@ async fn build_app(
         }),
         setup_token,
         storage: Arc::new(storage),
+        avatar_uploads,
         background,
     })
 }

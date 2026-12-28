@@ -80,6 +80,7 @@ export const API_ERROR_CODES = [
   "avatar_svg_rejected",
   "avatar_unsupported_format",
   "avatar_undecodable",
+  "avatar_dimensions_too_large",
   "storage_quota_exceeded",
   // Frontend-only: the request never reached the API.
   "network",

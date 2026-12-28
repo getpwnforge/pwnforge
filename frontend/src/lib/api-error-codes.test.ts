@@ -20,6 +20,12 @@ describe("every error code the frontend knows", () => {
     expect(missing).toEqual([]);
   });
 
+  // 4096 is MAX_DIMENSION in the backend's avatar_service.rs, where a test
+  // holds it to the same figure.
+  it.each(["en", "fr"])("says in %s how large an avatar may be", (lng) => {
+    expect(i18n.getResource(lng, "errors", "api.avatar_dimensions_too_large")).toContain("4096");
+  });
+
   it.each(["en", "fr"])("has its field message in %s, the generic one included", (lng) => {
     const missing = [...API_FIELD_CODES, "invalid"].filter((code) => !has(lng, `field.${code}`));
     expect(missing).toEqual([]);

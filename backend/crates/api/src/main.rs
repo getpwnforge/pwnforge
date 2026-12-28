@@ -17,6 +17,7 @@ use state::AppState;
 use std::sync::Arc;
 use std::time::Duration;
 
+use services::avatar_service;
 use services::background::{BackgroundTasks, Shutdown};
 use services::setup_service;
 use services::storage_service::{ObjectStore, S3Store};
@@ -101,6 +102,7 @@ async fn main() -> anyhow::Result<()> {
         jwt_keys: Arc::new(state::JwtKeys { encoding, decoding }),
         setup_token: setup_token.map(Arc::new),
         storage: Arc::new(storage),
+        avatar_uploads: &avatar_service::UPLOADS,
         background: background.clone(),
     };
 

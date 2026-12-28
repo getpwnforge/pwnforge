@@ -3,11 +3,12 @@ use crate::object_purge_service::{self, ObjectsToPurge};
 use crate::storage_service::{
     AvatarKind, AvatarSize, Bucket, ObjectStore, StorageError, avatar_key,
 };
+use crate::work_slots::{Busy, WorkSlots};
 use chrono::Utc;
 use domain::entities::{teams, users, workspaces};
 use image::{
-    DynamicImage, ExtendedColorType, ImageEncoder, ImageReader, codecs::webp::WebPEncoder,
-    imageops::FilterType,
+    DynamicImage, ExtendedColorType, ImageEncoder, ImageError, ImageReader,
+    codecs::webp::WebPEncoder, error::LimitErrorKind, imageops::FilterType,
 };
 use sea_orm::{
     ActiveValue::Set, ConnectionTrait, DatabaseConnection, EntityTrait, QuerySelect,
@@ -40,12 +41,18 @@ pub const MAX_RENDITION_BYTES: usize = 2 * 1024 * 1024;
 /// a few kilobytes can declare 60000×60000, which is 14 GB of RGBA. The
 /// decoder is told the ceiling up front so it refuses while reading the
 /// header, instead of after allocating.
-const MAX_DIMENSION: u32 = 8000;
+///
+/// It bounds what decoding costs, which is more than the pixels it returns: a
+/// progressive JPEG keeps its coefficients until the last scan, and a WebP
+/// with an alpha channel holds three buffers at once. Measured at 4096×4096,
+/// the costliest file takes 185 MiB, and one of 8000×8000 took more than the
+/// 512 MB the whole process has. A 12-megapixel photo is 4032×3024.
+const MAX_DIMENSION: u32 = 4096;
 
 /// Allocation ceiling handed to the decoder, in bytes.
 ///
 /// Derived from `MAX_DIMENSION` rather than chosen: it is exactly one
-/// 8000×8000 RGBA buffer, 256 MB. Deriving it is what keeps the two limits
+/// 4096×4096 RGBA buffer, 64 MiB. Deriving it is what keeps the two limits
 /// from drifting apart - raising the dimension ceiling without raising this
 /// would make the dimension limit unreachable, and the decoder would refuse
 /// on allocation with a less specific error.
@@ -53,12 +60,23 @@ const MAX_DECODE_ALLOC: u64 = (MAX_DIMENSION as u64) * (MAX_DIMENSION as u64) * 
 
 /// Wall-clock bound on one decode-and-render job.
 ///
-/// This bounds the *request*, not the CPU: a `spawn_blocking` task cannot be
+/// This bounds the *request*, not the work: a `spawn_blocking` task cannot be
 /// cancelled, so a pathological decode keeps running on the blocking pool
-/// after the client has been answered. What actually bounds the work is the
-/// pair of decoder limits above, which is why they are not optional. The
-/// timeout exists so that a client is never left hanging on one.
+/// after the client has been answered. What bounds the work is the pair of
+/// decoder limits above, and `RENDERS`, whose slot such a decode keeps until
+/// it ends. The timeout exists so that a client is never left hanging on one.
 const RENDER_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Decode-and-render jobs, one at a time: two of the costliest do not fit in
+/// the process's memory together (see `work_slots` for the budget).
+///
+/// With `UPLOADS` and `RENDER_TIMEOUT`, the waits stay within the 30 seconds
+/// a request has, so running out of one is answered 503.
+pub static RENDERS: WorkSlots = WorkSlots::new(1, Duration::from_secs(5));
+
+/// Uploads whose body may be in memory at once, `MAX_UPLOAD_BYTES` each. The
+/// route takes a slot before it reads the body, and keeps it to the end.
+pub static UPLOADS: WorkSlots = WorkSlots::new(4, Duration::from_secs(5));
 
 /// Magic bytes we accept, as `infer` reports them.
 const ALLOWED_MIME: [&str; 3] = ["image/png", "image/jpeg", "image/webp"];
@@ -84,13 +102,23 @@ pub enum AvatarError {
     SvgRejected,
 
     /// The magic bytes said it was an image and the decoder disagreed, or the
-    /// decoder hit one of its limits. Both mean the same thing to a caller:
-    /// this file is not going to become an avatar.
+    /// decoder ran past its allocation limit. Both mean the same thing to a
+    /// caller: this file is not going to become an avatar.
     #[error("image could not be decoded")]
     Undecodable,
 
+    /// Past `MAX_DIMENSION` on a side. Told apart from `Undecodable` because the
+    /// image is a good one, a photo from a recent phone for instance, and a
+    /// smaller copy of it would be accepted.
+    #[error("image is larger than {limit} pixels on a side")]
+    DimensionsTooLarge { limit: u32 },
+
     #[error("image took too long to process")]
     RenderTimeout,
+
+    /// Too many uploads or renders under way.
+    #[error(transparent)]
+    Busy(#[from] Busy),
 
     /// A panic inside the decoder. `image` is memory-safe Rust, so this is an
     /// arithmetic or indexing bug rather than a memory-corruption one, but it
@@ -155,12 +183,22 @@ pub async fn render(bytes: Vec<u8>) -> Result<RenderedAvatar, AvatarError> {
     // never reaches a decoder at all.
     reject_disallowed_format(&bytes)?;
 
-    // `spawn_blocking`, because decoding and resizing are CPU-bound and would
-    // otherwise stall the async runtime for every other request on that
-    // worker.
-    let handle = tokio::task::spawn_blocking(move || render_blocking(&bytes));
+    render_within(&RENDERS, RENDER_TIMEOUT, move || render_blocking(&bytes)).await
+}
 
-    match tokio::time::timeout(RENDER_TIMEOUT, handle).await {
+/// Runs a render on the blocking pool, in a slot of `slots`, and waits
+/// `timeout` for it.
+///
+/// `spawn_blocking`, because decoding and resizing are CPU-bound and would
+/// otherwise stall the async runtime for every other request on that worker.
+async fn render_within(
+    slots: &'static WorkSlots,
+    timeout: Duration,
+    work: impl FnOnce() -> Result<RenderedAvatar, AvatarError> + Send + 'static,
+) -> Result<RenderedAvatar, AvatarError> {
+    let handle = slots.spawn_blocking(work).await?;
+
+    match tokio::time::timeout(timeout, handle).await {
         Err(_elapsed) => Err(AvatarError::RenderTimeout),
         Ok(Err(join_error)) if join_error.is_panic() => {
             // The blocking pool replaces the thread, so the panic costs one
@@ -446,7 +484,14 @@ fn render_blocking(bytes: &[u8]) -> Result<RenderedAvatar, AvatarError> {
     // a decoder outside the allowlist.
     let image = reader.decode().map_err(|error| {
         tracing::debug!(?error, "avatar decode refused");
-        AvatarError::Undecodable
+        match error {
+            ImageError::Limits(limit) if limit.kind() == LimitErrorKind::DimensionError => {
+                AvatarError::DimensionsTooLarge {
+                    limit: MAX_DIMENSION,
+                }
+            }
+            _ => AvatarError::Undecodable,
+        }
     })?;
 
     let large = encode_square_webp(&image, AvatarSize::Large)?;
@@ -667,21 +712,24 @@ mod tests {
     }
 
     /// Negative: past the dimension ceiling, by one pixel, whichever side is.
-    /// The decoder must refuse from the header rather than allocating.
+    /// The decoder must refuse from the header rather than allocating, and the
+    /// refusal names the ceiling, in each of the formats accepted.
     ///
-    /// Pinned with a real encoded PNG rather than a hand-built header so the
+    /// Pinned with real encoded images rather than a hand-built header so the
     /// test exercises the limit and not our ability to forge a chunk.
     #[tokio::test]
     async fn a_decompression_bomb_is_refused() {
-        for (width, height) in [(MAX_DIMENSION + 1, 4), (4, MAX_DIMENSION + 1)] {
-            let error = render(encoded(ImageFormat::Png, width, height))
-                .await
-                .expect_err("past MAX_DIMENSION must be refused");
+        for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP] {
+            for (width, height) in [(MAX_DIMENSION + 1, 4), (4, MAX_DIMENSION + 1)] {
+                let error = render(encoded(format, width, height))
+                    .await
+                    .expect_err("past MAX_DIMENSION must be refused");
 
-            assert!(
-                matches!(error, AvatarError::Undecodable),
-                "expected Undecodable, got {error}"
-            );
+                assert!(
+                    matches!(error, AvatarError::DimensionsTooLarge { limit: 4096 }),
+                    "{format:?} {width}x{height}: got {error}"
+                );
+            }
         }
     }
 
@@ -754,11 +802,39 @@ mod tests {
         }
     }
 
+    /// A render past its timeout is answered, and still holds its slot: the
+    /// next one waits for the memory, not for the answer.
+    #[tokio::test]
+    async fn a_render_keeps_its_slot_past_the_timeout() {
+        let slots: &'static WorkSlots =
+            Box::leak(Box::new(WorkSlots::new(1, Duration::from_millis(50))));
+        let (finish, wait_for_it) = std::sync::mpsc::channel::<()>();
+
+        let error = render_within(slots, Duration::from_millis(50), move || {
+            wait_for_it.recv().ok();
+            Err(AvatarError::Undecodable)
+        })
+        .await
+        .expect_err("the render is still running");
+        assert!(matches!(error, AvatarError::RenderTimeout), "got {error}");
+
+        assert_eq!(slots.free(), 0);
+        let error = render_within(slots, RENDER_TIMEOUT, || Err(AvatarError::Undecodable))
+            .await
+            .expect_err("the slot is taken");
+        assert!(matches!(error, AvatarError::Busy(_)), "got {error}");
+
+        finish.send(()).expect("the render must still be running");
+        while slots.free() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     /// The limits are what actually bound the decoder, since the timeout
     /// cannot cancel a blocking task. Pinned so neither is quietly dropped.
     #[test]
     fn the_decoder_limits_are_set() {
-        assert_eq!(MAX_DIMENSION, 8000);
+        assert_eq!(MAX_DIMENSION, 4096);
 
         // The allocation ceiling must admit exactly one image of the largest
         // permitted dimensions. Any less and the dimension limit is dead code,

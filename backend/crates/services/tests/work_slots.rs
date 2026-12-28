@@ -1,9 +1,9 @@
-//! The Argon2 slots, all held by the test: what each flow that needs one then
-//! answers.
+//! The slots the services share, all held by the test: what each flow that
+//! needs one then answers.
 //!
 //! A binary of its own, since the slots are the process's: a test holding
 //! them would refuse the work of every other one beside it. For the same
-//! reason there is one test here. CI provisions Postgres
+//! reason only one test here holds the Argon2 ones. CI provisions Postgres
 //! and Redis and sets their URLs; locally the dev compose exposes them.
 
 use std::net::{IpAddr, Ipv4Addr};
@@ -21,6 +21,7 @@ use redis::aio::ConnectionManager;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use services::audit_service::AuditContext;
 use services::auth_service::{self, AuthError};
+use services::avatar_service::{self, AvatarError};
 use services::background::BackgroundTasks;
 use services::instance_service::SETTINGS_ID;
 use services::password_service::{HASHES, PasswordError, hash_password};
@@ -281,4 +282,26 @@ async fn no_flow_runs_argon2_without_a_slot() {
         db.close().await.ok();
     })
     .await;
+}
+
+#[tokio::test]
+async fn no_avatar_renders_without_a_slot() {
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend([0; 32]);
+
+    let held = take_all(&avatar_service::RENDERS).await;
+    let refused = avatar_service::render(png.clone()).await;
+    assert!(
+        matches!(refused, Err(AvatarError::Busy(_))),
+        "got {:?}",
+        refused.err()
+    );
+
+    drop(held);
+    let read = avatar_service::render(png).await;
+    assert!(
+        matches!(read, Err(AvatarError::Undecodable)),
+        "got {:?}",
+        read.err()
+    );
 }

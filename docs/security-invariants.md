@@ -114,15 +114,19 @@ decision, not by an older invitation.
 ## Work that takes megabytes waits for a slot
 
 A rate limit counts requests over time, not what they hold at once, and a
-`spawn_blocking` task outlives the request that started it. Work that takes
+`spawn_blocking` task outlives the request that started it. Anything that takes
 megabytes per request goes through a `services::work_slots::WorkSlots`, one per
-kind of work for the whole process: `HASHES` for every Argon2 computation.
+kind of work for the whole process: `HASHES` for every Argon2 computation,
+`UPLOADS` for the avatar bodies, `RENDERS` for the avatar renders. Their counts
+come from one budget, written in that module, and it is that budget a new kind
+of work, or a larger count, has to fit in.
 
 - The slot moves into the blocking closure, so it is held for as long as the
   memory is, past the request's timeout included.
 - Freed memory goes back to the system: the backend image sets
   `MALLOC_MMAP_THRESHOLD_`. Without it glibc keeps the buffers of every thread
   that did such work, and the slots bound nothing over time.
+- The avatar slot is taken before the body is read, after authentication.
 - A request that waits too long is answered `503 service_unavailable`. A sign-in
   waits and is refused the same way whether the account exists or not, and
   costs the same Argon2 computation (`password_service::NO_ACCOUNT_HASH`). A

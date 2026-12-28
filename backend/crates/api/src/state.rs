@@ -5,6 +5,7 @@ use sea_orm::DatabaseConnection;
 use services::background::BackgroundTasks;
 use services::config::Config;
 use services::storage_service::ObjectStore;
+use services::work_slots::WorkSlots;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -17,6 +18,10 @@ pub struct AppState {
     /// Built once at boot and shared. The S3 client holds its own connection
     /// pool, so rebuilding it per request would throw that away.
     pub storage: Arc<ObjectStore>,
+    /// The avatar uploads whose body may be in memory at once. One bound for
+    /// the process, `avatar_service::UPLOADS`; here so that a test can fill
+    /// one of its own.
+    pub avatar_uploads: &'static WorkSlots,
     /// The work a request leaves running after its answer, tracked so that a
     /// shutdown waits for it (see `shutdown`).
     pub background: BackgroundTasks,

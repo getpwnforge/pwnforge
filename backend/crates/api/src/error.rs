@@ -319,16 +319,21 @@ fn avatar_response(err: &AvatarError) -> Response {
         ),
 
         // The bytes passed the magic-byte pre-filter and the
-        // decoder still refused them, which includes hitting the
-        // decompression-bomb limits. Either way the caller has to
-        // send a different file.
+        // decoder still refused them. Either way the caller has to
+        // send a different file; past the dimension limit, a
+        // smaller copy of the same one will do.
         AvatarError::Undecodable => (StatusCode::UNPROCESSABLE_ENTITY, "avatar_undecodable"),
+        AvatarError::DimensionsTooLarge { .. } => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "avatar_dimensions_too_large",
+        ),
 
-        // Both are ours, not the caller's, and both are already
-        // logged where they happen. 503 rather than 500 for the
-        // timeout: it is a load condition, and retrying later is
-        // the right advice.
-        AvatarError::RenderTimeout => (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable"),
+        // Ours, not the caller's. 503 rather than 500 for the timeout
+        // and for a lack of slots: both are load conditions, and
+        // retrying later is the right advice.
+        AvatarError::RenderTimeout | AvatarError::Busy(_) => {
+            (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable")
+        }
         AvatarError::RenderPanicked | AvatarError::EncodeFailed => {
             (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
         }
@@ -827,8 +832,8 @@ mod tests {
         assert_eq!(body_of(response).await["error"], "service_unavailable");
     }
 
-    /// No slot for the Argon2 work is a load condition: 503 on every route
-    /// that does some, never the 500 of a failure.
+    /// No slot for the Argon2 or the image work is a load condition: 503 on
+    /// every route that does some, never the 500 of a failure.
     #[tokio::test]
     async fn a_lack_of_slots_is_503_service_unavailable() {
         use services::work_slots::Busy;
@@ -836,12 +841,25 @@ mod tests {
         for error in [
             AppError::Auth(AuthError::Password(PasswordError::Busy(Busy))),
             AppError::Setup(SetupError::Password(PasswordError::Busy(Busy))),
+            AppError::Avatar(AvatarError::Busy(Busy)),
         ] {
             let name = error.to_string();
             let response = error.into_response();
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{name}");
             assert_eq!(body_of(response).await["error"], "service_unavailable");
         }
+    }
+
+    /// Told apart from a file that cannot be read: a smaller copy will do.
+    #[tokio::test]
+    async fn an_image_with_too_many_pixels_has_its_own_code() {
+        let error = AppError::Avatar(AvatarError::DimensionsTooLarge { limit: 4096 });
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            body_of(response).await["error"],
+            "avatar_dimensions_too_large"
+        );
     }
 
     /// A notification the mail provider refuses is the provider's answer,

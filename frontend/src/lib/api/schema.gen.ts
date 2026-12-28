@@ -2426,7 +2426,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description avatar_undecodable: the magic bytes matched but the image would not decode */
+            /** @description avatar_undecodable: the magic bytes matched but the image would not decode; avatar_dimensions_too_large: the image is over 4096 pixels wide or high */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -2444,7 +2444,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description Rate limiter or object store unavailable */
+            /** @description service_unavailable: too many uploads under way, or the rate limiter or the object store cannot be reached */
             503: {
                 headers: {
                     [name: string]: unknown;

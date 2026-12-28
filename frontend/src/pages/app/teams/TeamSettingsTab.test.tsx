@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { toast } from "sonner";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import i18n from "@/lib/i18n";
 import { ME_ID, teamMember } from "@/test/api-fixtures";
@@ -19,6 +20,11 @@ const button = (key: string) => screen.queryByRole("button", { name: t(key) });
 const landsOn = (path: RegExp) => waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent(path));
 
 describe("TeamSettingsTab", () => {
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await i18n.changeLanguage("en");
+  });
+
   it("gives the Captain transfer and delete, but not leave", async () => {
     renderTeam("?tab=settings", MEMBERS);
     expect(await screen.findByRole("button", { name: t("teams:settings.transfer") })).toBeInTheDocument();
@@ -126,5 +132,17 @@ describe("TeamSettingsTab", () => {
     await user.click(within(dialog).getByRole("button", { name: t("teams:settings.transferConfirm") }));
 
     expect(await within(dialog).findByText(t("errors:api.target_pending_deletion"))).toBeInTheDocument();
+  });
+
+  it.each(["en", "fr"])("says in %s how large an image may be when one is too large", async (lng) => {
+    await i18n.changeLanguage(lng);
+    const shown = vi.spyOn(toast, "error").mockReturnValue("");
+    const refusal = { status: 422, data: { error: "avatar_dimensions_too_large" } };
+    const { container } = renderTeam("?tab=settings", { ...MEMBERS, [`POST /avatars/teams/${ALPHA.id}`]: refusal });
+    await screen.findByRole("button", { name: t("teams:settings.avatarAdd") });
+    const image = new File(["x"], "photo.jpg", { type: "image/jpeg" });
+    await userEvent.setup().upload(container.querySelector<HTMLInputElement>("input[type=file]")!, image);
+
+    await waitFor(() => expect(shown).toHaveBeenCalledWith(expect.stringContaining("4096 pixels")));
   });
 });

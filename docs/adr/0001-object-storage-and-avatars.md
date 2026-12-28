@@ -68,11 +68,16 @@ An avatar is never stored as it was received. The pipeline is:
    `<foreignObject>` full of HTML. Served inline from our own origin, that is
    stored XSS.
 3. **Bounded decoding**, inside a `spawn_blocking` with a timeout, and with
-   `image::Limits` configured: 8000x8000 maximum, and an allocation ceiling of
+   `image::Limits` configured: 4096x4096 maximum, and an allocation ceiling of
    exactly one RGBA buffer at those dimensions. A decompression bomb is a few
    kilobytes on the wire and several gigabytes in memory; the limits are handed
    to the decoder before `decode()`, so it refuses while reading the header
-   instead of allocating first.
+   instead of allocating first. Decoders also allocate outside that ceiling (a
+   progressive JPEG keeps its coefficients, a WebP with an alpha channel holds
+   three buffers), so the dimension is what bounds a render: 185 MiB at worst,
+   measured. One render runs at a time, and four uploads are in memory at once
+   (`avatar_service::RENDERS` and `UPLOADS`); the budget is in
+   `services::work_slots`.
 4. **Resize to 256px and 64px, re-encode as WebP.** Only the re-encoded outputs
    reach the bucket. The original is never stored. An image too narrow for the
    rendition is cropped to its centre square before it is enlarged, so nothing
@@ -177,14 +182,16 @@ So, as a constraint and not a TODO:
    just a rate limit. A rate limit bounds frequency, not the number of
    simultaneous transfers, and it is the simultaneous ones that fill memory.
    The `GlobalConcurrencyLimitLayer` in `app.rs` is sized against the database
-   pool and does not fit: an upload holds no connection.
+   pool and does not fit: an upload holds no connection. Avatar uploads show
+   the shape (`WorkSlots`, taken before the body is read), but their four slots
+   and their five-second wait are not for transfers that last minutes.
 3. **Reads have the same problem.** `ObjectStore::get` collects the whole body
    in memory, bounded by an explicit `limit` precisely so that nobody uses it
    without thinking about it. Serving an attachment will mean handing the
    `ByteStream` to the response body rather than collecting it.
 
-Nothing changes for avatars: 5 MB buffered, with a body limit at the same value
-and a dedicated rate limit, is acceptable and stays.
+Avatars stay buffered, 5 MB each: a body limit at the same value, the slots
+above and a dedicated rate limit bound them.
 
 ## 5. Accepted limitations
 
@@ -216,9 +223,10 @@ attachments, for which the code has no way to build a public URL
 
 **The render timeout bounds the request, not the CPU.** A `spawn_blocking` task
 cannot be cancelled: a pathological decode keeps running on the pool after the
-client has been answered. What actually bounds the work is the decoder limits,
-and what bounds the frequency is the dedicated rate limit on the upload route.
-The timeout only guarantees that no client is left hanging.
+client has been answered. What bounds the work is the decoder limits and the
+render slot, which such a decode keeps until it ends, so the next one waits for
+its memory. What bounds the frequency is the dedicated rate limit on the upload
+route. The timeout only guarantees that no client is left hanging.
 
 **The migration's `down()` does not touch the bucket.** It drops the
 `avatar_version` column; the objects remain. That is deliberate: a schema

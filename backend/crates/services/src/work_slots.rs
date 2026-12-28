@@ -9,10 +9,20 @@
 //! `spawn_blocking` task cannot be cancelled. A slot is held for as long as
 //! the memory is.
 //!
-//! The counts come from the 512 MB `docker-compose.yml` gives the backend.
-//! Argon2 takes 19 MiB each, so four at once take 76
-//! (`password_service::HASHES`). The rest is for the avatars, the request
-//! bodies and the admin CLI, which runs in the same container and hashes once.
+//! The counts come from one budget, the 512 MB `docker-compose.yml` gives the
+//! backend, in MiB:
+//!
+//! | What | At most | Together |
+//! | --- | --- | --- |
+//! | The process at rest, its connections included | | 60 |
+//! | JSON bodies, 64 KiB each | 80 requests | 5 |
+//! | Avatar bodies, 5 MiB each (`avatar_service::UPLOADS`) | 4 | 20 |
+//! | Argon2, 19 MiB each (`password_service::HASHES`) | 4 | 76 |
+//! | Avatar renders, 190 MiB each (`avatar_service::RENDERS`) | 1 | 190 |
+//!
+//! That is 351 MiB. The rest is for the socket buffers and the admin CLI,
+//! which runs in the same container and hashes once. A second render does not
+//! fit in it.
 //!
 //! A slot bounds what is in use, not what the allocator keeps once it is
 //! freed. The image sets `MALLOC_MMAP_THRESHOLD_` for that (see the
