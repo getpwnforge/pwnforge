@@ -574,7 +574,7 @@ mod tests {
             turnstile_site_key: Some("site-key-never-rendered".to_owned()),
             turnstile_secret_key: Some("secret-key-never-sent".to_owned()),
             cookie_secure: false,
-            trusted_proxy_count: 0,
+            behind_nginx: false,
             block_disposable_emails: false,
             check_pwned_passwords: false,
             email_backend: EmailBackend::Console,

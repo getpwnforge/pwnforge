@@ -154,9 +154,11 @@ services:
       # through HTTP_PORT on the frontend, never through this port.
       PORT: "3000"
       CORS_ORIGIN: ${CORS_ORIGIN:?CORS_ORIGIN must be set}
-      # nginx, which sends a single address. Where the proxies in front of it
-      # are is TRUSTED_PROXIES, on the frontend.
-      TRUSTED_PROXY_COUNT: "1"
+      # Fixed, like PORT: the backend is only reachable through the frontend's
+      # nginx, so the client's address is the one nginx gives. Never true on a
+      # backend whose port is published. The proxies in front of nginx are
+      # TRUSTED_PROXIES, on the frontend.
+      BEHIND_NGINX: "true"
       PUBLIC_URL: ${PUBLIC_URL:?PUBLIC_URL must be set}
       # Required, no default: the development value, `console`, prints every
       # mail to the logs, password reset links included. A forgotten setting

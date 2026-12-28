@@ -75,8 +75,8 @@ async fn register(
     require_mailbox("email", &payload.email)?;
     legal_service::validate_input(&payload.legal)?;
 
-    // Same reasoning as login: a malformed X-Forwarded-For must not strip the
-    // IP that Turnstile verifies against, nor let a caller dodge the limit.
+    // Same reasoning as login: a request without a client address must not
+    // strip the IP that Turnstile verifies against, nor dodge the limit.
     let rate_limit_ip = client_ip.unwrap_or_else(|| remote.ip());
 
     // Checked after validation, like password/forgot: a mistyped form must not
@@ -136,9 +136,8 @@ async fn login(
     ConnectInfo(remote): ConnectInfo<SocketAddr>,
     JsonBody(payload): JsonBody<LoginRequest>,
 ) -> Result<(CookieJar, Json<UserResponse>), AppError> {
-    // Falls back to the raw TCP peer when the trusted-proxy chain does not
-    // resolve a client IP, so a malformed X-Forwarded-For header cannot be
-    // used to dodge the rate limit.
+    // Falls back to the raw TCP peer when nginx gave no usable client
+    // address, so that such a request cannot dodge the rate limit.
     let rate_limit_ip = client_ip.unwrap_or_else(|| remote.ip());
     let mut redis = state.redis.clone();
     // The IP window first, on every attempt. The identifier's window of

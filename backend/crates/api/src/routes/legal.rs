@@ -66,9 +66,9 @@ async fn status(
 /// `legal_version_stale` if the client submitted a superseded version.
 //
 // No `ConnectInfo` fallback on the client IP, unlike the rate limit checks
-// in `routes/auth.rs`. When the trusted-proxy chain does not resolve an
-// address, the raw TCP peer is Cloudflare, not the user: recording the
-// proxy's address as evidence would be worse than recording nothing.
+// in `routes/auth.rs`. When there is no client address, the raw TCP peer is
+// nginx, not the user: recording the proxy's address as evidence would be
+// worse than recording nothing.
 #[utoipa::path(
     post,
     path = "/api/v1/legal/accept",

@@ -336,10 +336,7 @@ mod tests {
             addr,
             "POST",
             "/api/v1/auth/register",
-            &[
-                ("content-type", "application/json"),
-                ("x-forwarded-for", &ip),
-            ],
+            &[("content-type", "application/json"), ("x-real-ip", &ip)],
             &body,
         )
         .await
@@ -352,7 +349,7 @@ mod tests {
     /// header the test sets.
     fn config_for(sink: &MailSink) -> services::config::Config {
         let mut config = sink.config();
-        config.trusted_proxy_count = 1;
+        config.behind_nginx = true;
         config
     }
 

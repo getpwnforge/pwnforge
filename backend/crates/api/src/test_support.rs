@@ -126,7 +126,7 @@ pub(crate) fn config() -> Config {
         turnstile_site_key: None,
         turnstile_secret_key: None,
         cookie_secure: false,
-        trusted_proxy_count: 0,
+        behind_nginx: false,
         block_disposable_emails: false,
         check_pwned_passwords: false,
         email_backend: EmailBackend::Console,

@@ -130,7 +130,6 @@ services:
       ENCRYPTION_KEY: ${ENCRYPTION_KEY}
       PORT: ${PORT}
       CORS_ORIGIN: ${CORS_ORIGIN}
-      TRUSTED_PROXY_COUNT: ${TRUSTED_PROXY_COUNT:-0}
       PUBLIC_URL: ${PUBLIC_URL}
       EMAIL_BACKEND: ${EMAIL_BACKEND:-console}
       EMAIL_FROM: ${EMAIL_FROM:-noreply@localhost}

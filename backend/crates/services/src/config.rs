@@ -149,9 +149,11 @@ pub struct Config {
     /// Set the Secure flag on cookies. Must be false on plain HTTP in local
     /// development, or browsers silently drop them.
     pub cookie_secure: bool,
-    /// Number of trusted reverse proxies in front of the backend. Zero means
-    /// X-Forwarded-For is ignored entirely.
-    pub trusted_proxy_count: usize,
+    /// Every request comes through the bundled nginx, whose `X-Real-IP` is
+    /// then the client's address. Not a setting for operators: it describes
+    /// the compose file, which sets it. True on a backend that clients can
+    /// reach directly, it lets each of them choose its address.
+    pub behind_nginx: bool,
     pub block_disposable_emails: bool,
     pub check_pwned_passwords: bool,
 
@@ -190,7 +192,7 @@ impl fmt::Debug for Config {
             .field("jwt_secret", &"[redacted]")
             .field("encryption_key", &"[redacted]")
             .field("cookie_secure", &self.cookie_secure)
-            .field("trusted_proxy_count", &self.trusted_proxy_count)
+            .field("behind_nginx", &self.behind_nginx)
             .field("block_disposable_emails", &self.block_disposable_emails)
             .field("email_backend", &self.email_backend)
             .field("email_from", &self.email_from)
@@ -231,7 +233,7 @@ impl Config {
 
             // --- Security ---
             cookie_secure: parse_var("COOKIE_SECURE", "true")?,
-            trusted_proxy_count: parse_var("TRUSTED_PROXY_COUNT", "0")?,
+            behind_nginx: parse_var("BEHIND_NGINX", "false")?,
             block_disposable_emails: parse_var("BLOCK_DISPOSABLE_EMAILS", "true")?,
             check_pwned_passwords: parse_var("CHECK_PWNED_PASSWORDS", "true")?,
             // --- Email ---
@@ -680,7 +682,7 @@ mod tests {
             turnstile_site_key: None,
             turnstile_secret_key: None,
             cookie_secure: true,
-            trusted_proxy_count: 1,
+            behind_nginx: true,
             block_disposable_emails: true,
             check_pwned_passwords: true,
             email_backend: EmailBackend::Smtp,

@@ -248,14 +248,41 @@ which tells the inviter which address one of their members holds. The setup
 wizard, behind its token and before any account can exist, names a taken
 address (`admin_email_taken`).
 
-## The client IP is only as trustworthy as the proxy count
+## Only nginx decides the client's address
 
-`X-Forwarded-For` is attacker-controlled. `TRUSTED_PROXY_COUNT` says how many
-hops to trust, counted from the right: the leftmost entries are whatever the
-client chose to prepend.
+`X-Forwarded-For` is attacker-controlled: anyone can send one. What makes it
+usable is not its shape or its length but who handed it over, so it is read
+only when the connection comes from a proxy the operator listed. That decision
+is made once, in the frontend's nginx (`real_ip` in
+`frontend/nginx.main.conf`), and everything after it uses the result: the
+access log, nginx's own limits, and the backend, which gets it as `X-Real-IP`.
 
-Set too high, a caller spoofs their own address and dodges every per-IP limit.
-Set too low behind a proxy, every caller resolves to the proxy and all per-IP
-limits collapse into one shared bucket, at which point a single attacker
-exhausting the login window locks out the entire instance. Neither failure is
-visible without looking at what the limiter actually keyed on.
+- **By peer, not by counting hops.** A count holds only if every request goes
+  through every hop, and one that reaches the port directly breaks that. The
+  header is read from the right, up to the first address that is not a listed
+  proxy: what a client put on the left is never reached.
+- **A shared network is not a proxy.** Cloudflare's ranges, or any CDN's, carry
+  the requests of all its customers, with an `X-Forwarded-For` one of them may
+  have written. Only an address that nobody else can send from goes in
+  `TRUSTED_PROXIES`.
+- **nginx replaces the headers it passes on, it never adds to them.** A new
+  `location` that proxies to the backend sets `X-Real-IP` and
+  `X-Forwarded-For` to `$remote_addr`.
+- **The backend chooses nothing.** `ClientIp` takes one valid `X-Real-IP`, and
+  only with `BEHIND_NGINX`, which describes the compose file and is not a
+  setting. Anything else is no address: nothing is recorded, and the rate
+  limits count on the TCP peer. The mistake then groups clients, which is
+  visible, and never lets one choose.
+- **Docker's gateway is trusted only if the port is on the loopback.** It is
+  the address of a proxy running on the host, but also the one Docker gives to
+  clients from outside that it relays: those who come by IPv6, and possibly all
+  of them without root. So `HTTP_BIND` defaults to `127.0.0.1`, and the
+  frontend refuses to start (`frontend/40-trusted-proxies.sh`) when the two
+  disagree. Refuse, not warn: nothing else would show that addresses are being
+  forged.
+
+A proxy missing from `TRUSTED_PROXIES` makes every client resolve to that
+proxy, and all the per-IP limits collapse into one shared bucket: a single
+attacker exhausting the login window locks out the entire instance. The access
+log shows it, with the same address first and after `peer=` on every line.
+`make nginx-check` tests all of this but the backend's part.
