@@ -564,9 +564,9 @@ pub async fn change_member_role(
 /// `departure_service::may_bring_back`).
 ///
 /// The invitations to this team they issued go too, and the guest invitations
-/// they have pending on its workspaces: they may issue none any more. So do
-/// the ones to the team still addressed to them, which could no longer bring
-/// them back and would hold the place of the next one.
+/// they sent that are pending on its workspaces: they may issue none any more.
+/// So do the ones still addressed to them, to the team and as a guest of its
+/// workspaces: access that ended comes back by a decision made since.
 pub async fn remove_member(
     db: &DatabaseConnection,
     team_id: Uuid,
@@ -618,7 +618,7 @@ pub async fn remove_member(
     let role = TeamRole::from_str(&member.role).unwrap_or(TeamRole::Viewer);
     departure_service::record(&txn, team_id, user_id, role).await?;
     departure_service::revoke_at_departure(&txn, team_id, user_id).await?;
-    workspace_invitation_service::close_without_right_in_team(&txn, team_id, user_id).await?;
+    workspace_invitation_service::close_at_departure(&txn, team_id, user_id).await?;
 
     txn.commit().await?;
 

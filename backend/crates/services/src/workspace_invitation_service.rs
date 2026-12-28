@@ -603,12 +603,13 @@ pub(crate) async fn close_on_guest_removal<C: ConnectionTrait>(
     workspace_id: Uuid,
     guest_user_id: Uuid,
 ) -> std::result::Result<(), DbErr> {
-    let theirs = invitation_service::addressed_to(
-        workspace_invitations::Column::InvitedUserId,
-        workspace_invitations::Column::InvitedEmail,
-        guest_user_id,
-    );
-    cancel_pending(conn, workspace_id, theirs, CancelReason::Revoked).await
+    cancel_pending(
+        conn,
+        workspace_id,
+        sent_to(guest_user_id),
+        CancelReason::Revoked,
+    )
+    .await
 }
 
 /// Cancels what `author_id` still has pending in `workspace`, unless they may
@@ -635,37 +636,80 @@ pub(crate) async fn close_without_right_in_team(
     author_id: Uuid,
 ) -> std::result::Result<(), PermissionsError> {
     let of_the_team = workspaces::Column::TeamId.eq(team_id);
-    for workspace in lock_invited_to(txn, author_id, of_the_team.into()).await? {
+    for workspace in lock_with_pending(txn, sent_by(author_id), of_the_team.into()).await? {
         close_without_right(txn, &workspace, author_id).await?;
     }
     Ok(())
 }
 
-/// Cancels everything `author_id` still has pending, their account being
-/// deleted by the caller's transaction. Before the account goes: the foreign
-/// key would leave the invitations pending, without an author.
-pub(crate) async fn close_on_account_deletion<C: ConnectionTrait>(
-    conn: &C,
-    author_id: Uuid,
+/// Cancels, on every workspace of a team someone just left or was removed
+/// from, what they sent and what is addressed to them, by account or by an
+/// address they have verified. Off the team they may invite nobody, and what
+/// was sent to them before would let them back in without anyone deciding it
+/// since. One sent after they left is untouched.
+///
+/// Both in one pass, so that the rows are locked in one order whichever way
+/// they concern this person.
+pub(crate) async fn close_at_departure(
+    txn: &DatabaseTransaction,
+    team_id: Uuid,
+    user_id: Uuid,
 ) -> std::result::Result<(), DbErr> {
-    for workspace in lock_invited_to(conn, author_id, sea_orm::Condition::all()).await? {
-        cancel_issued_by(conn, workspace.id, author_id).await?;
+    let theirs = sent_by(user_id).add(sent_to(user_id));
+    let of_the_team = workspaces::Column::TeamId.eq(team_id);
+    for workspace in lock_with_pending(txn, theirs.clone(), of_the_team.into()).await? {
+        cancel_pending(txn, workspace.id, theirs.clone(), CancelReason::Revoked).await?;
     }
     Ok(())
 }
 
-/// The workspaces among `which` where `author_id` has invitations pending,
-/// locked in id order before any of those is touched: deleting a workspace
-/// takes its row first, then its invitations by cascade.
-async fn lock_invited_to<C: ConnectionTrait>(
+/// Cancels everything `user_id` still has pending, their account being
+/// deleted by the caller's transaction. Before the account goes: the foreign
+/// key would leave the invitations they sent pending, without an author.
+///
+/// The ones that name the account go with it by cascade. They are taken here
+/// all the same, to be locked in the order a departure locks them: the two
+/// can meet on an invitation each way between the same two people.
+pub(crate) async fn close_on_account_deletion<C: ConnectionTrait>(
     conn: &C,
-    author_id: Uuid,
+    user_id: Uuid,
+) -> std::result::Result<(), DbErr> {
+    let theirs = sent_by(user_id).add(workspace_invitations::Column::InvitedUserId.eq(user_id));
+    let everywhere = sea_orm::Condition::all();
+    for workspace in lock_with_pending(conn, theirs.clone(), everywhere).await? {
+        cancel_pending(conn, workspace.id, theirs.clone(), CancelReason::Revoked).await?;
+    }
+    Ok(())
+}
+
+/// The invitations `author_id` sent. Any of these conditions, so that another
+/// can be added to it.
+fn sent_by(author_id: Uuid) -> sea_orm::Condition {
+    sea_orm::Condition::any().add(workspace_invitations::Column::InvitedBy.eq(author_id))
+}
+
+/// The invitations `user_id` is the invitee of, by account or by an address
+/// they have verified.
+fn sent_to(user_id: Uuid) -> sea_orm::Condition {
+    invitation_service::addressed_to(
+        workspace_invitations::Column::InvitedUserId,
+        workspace_invitations::Column::InvitedEmail,
+        user_id,
+    )
+}
+
+/// The workspaces among `which` with a pending invitation that `matching`
+/// selects, locked in id order before any of those is touched: deleting a
+/// workspace takes its row first, then its invitations by cascade.
+async fn lock_with_pending<C: ConnectionTrait>(
+    conn: &C,
+    matching: sea_orm::Condition,
     which: sea_orm::Condition,
 ) -> std::result::Result<Vec<workspaces::Model>, DbErr> {
     let invited_to = Query::select()
         .column(workspace_invitations::Column::WorkspaceId)
         .from(workspace_invitations::Entity)
-        .and_where(workspace_invitations::Column::InvitedBy.eq(author_id))
+        .cond_where(matching)
         .and_where(workspace_invitations::Column::Status.eq(InvitationStatus::Pending.as_str()))
         .to_owned();
 
@@ -683,8 +727,13 @@ async fn cancel_issued_by<C: ConnectionTrait>(
     workspace_id: Uuid,
     author_id: Uuid,
 ) -> std::result::Result<(), DbErr> {
-    let theirs = workspace_invitations::Column::InvitedBy.eq(author_id);
-    cancel_pending(conn, workspace_id, theirs.into(), CancelReason::Revoked).await
+    cancel_pending(
+        conn,
+        workspace_id,
+        sent_by(author_id),
+        CancelReason::Revoked,
+    )
+    .await
 }
 
 /// Cancels, for `reason`, the pending invitations of `workspace_id` that
@@ -743,7 +792,8 @@ async fn cancel_pending<C: ConnectionTrait>(
 
 /// Pending invitations for `user_id`, across workspaces: those naming the
 /// account, and those sent to an address it has verified, matched now. Not
-/// for a workspace whose team they left while excluded from it.
+/// for a workspace whose team they left while excluded from it, nor one sent
+/// before they left that team: neither could be accepted.
 pub async fn list_pending_for_user(
     db: &DatabaseConnection,
     user_id: Uuid,
@@ -755,6 +805,7 @@ pub async fn list_pending_for_user(
             user_id,
         ))
         .filter(departure_service::not_excluded_from_workspace(user_id))
+        .filter(departure_service::not_sent_before_leaving(user_id))
         .filter(workspace_invitations::Column::Status.eq(InvitationStatus::Pending.as_str()))
         .filter(workspace_invitations::Column::ExpiresAt.gt(Utc::now()))
         .order_by_asc(workspace_invitations::Column::CreatedAt)
@@ -830,9 +881,10 @@ pub enum InvitationRef<'a> {
 }
 
 /// The invitation `by` names, if `user_id` is its invitee: named by account,
-/// or holding its address verified, and not kept out of the workspace by an
-/// exclusion they left the team with. Anything else, an unknown id or token
-/// included, is `InvitationNotFound`, and the same one.
+/// or holding its address verified, not kept out of the workspace by an
+/// exclusion they left the team with, and not sent before they left it.
+/// Anything else, an unknown id or token included, is `InvitationNotFound`, and
+/// the same one.
 async fn find_for_invitee<C: ConnectionTrait>(
     conn: &C,
     by: InvitationRef<'_>,
@@ -852,7 +904,8 @@ async fn find_for_invitee<C: ConnectionTrait>(
                 ))
                 .add(workspace_invitations::Column::AcceptedBy.eq(user_id)),
         )
-        .filter(departure_service::not_excluded_from_workspace(user_id));
+        .filter(departure_service::not_excluded_from_workspace(user_id))
+        .filter(departure_service::not_sent_before_leaving(user_id));
     query = match by {
         InvitationRef::Id(id) => query.filter(workspace_invitations::Column::Id.eq(id)),
         InvitationRef::Token(token) => query.filter(
@@ -951,9 +1004,14 @@ pub async fn accept(
         return Err(WorkspaceInvitationError::AlreadyMember);
     }
 
-    // Read after the team, not before: someone leaving it meanwhile is then
-    // either still on it, and refused above, or gone from it, and what they
-    // left with is seen here.
+    // Both read after the team, not before: someone leaving it meanwhile is
+    // then either still on it, and refused above, or gone from it, and their
+    // departure is seen here, with what they left with. The departure waits on
+    // the invitation held here only if it knew it was theirs, which it does
+    // not for an address verified since.
+    if departure_service::sent_before_leaving(&txn, row.id, user_id).await? {
+        return Err(WorkspaceInvitationError::InvitationNotFound);
+    }
     let invited = GuestRole::parse(&row.role).unwrap_or(GuestRole::Viewer);
     let role = match departure_service::kept_restriction(&txn, workspace.id, user_id).await? {
         Some(Membership::Excluded) => return Err(WorkspaceInvitationError::InvitationNotFound),

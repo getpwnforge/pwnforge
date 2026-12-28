@@ -6,7 +6,9 @@
 //! with when they return. Returning takes an invitation that names them,
 //! issued after they left by an Admin of the team or its Captain. An
 //! invitation to the team goes when its author may issue none any more, and
-//! so does a guest invitation to one of its workspaces.
+//! so does a guest invitation to one of its workspaces. The ones addressed to
+//! whoever leaves go too, and one the departure could not know was theirs
+//! admits them no more than those.
 //!
 //! The races at the end hold a row another connection needs, and wait until
 //! Postgres reports the other side waiting on it: no fixed delay.
@@ -242,14 +244,22 @@ async fn invitation_row(
     .id
 }
 
-async fn guest_invitation_row(db: &DatabaseConnection, f: &Fixture, role: &str) -> Uuid {
+/// A guest invitation written as a row, to an account or to an address.
+async fn guest_invitation_row(
+    db: &DatabaseConnection,
+    workspace: &workspaces::Model,
+    author: Uuid,
+    user: Option<Uuid>,
+    email: Option<&str>,
+) -> Uuid {
     workspace_invitations::ActiveModel {
         id: Set(Uuid::now_v7()),
-        workspace_id: Set(f.workspace.id),
-        invited_user_id: Set(Some(f.person)),
-        role: Set(role.to_owned()),
+        workspace_id: Set(workspace.id),
+        invited_user_id: Set(user),
+        invited_email: Set(email.map(str::to_owned)),
+        role: Set("member".to_owned()),
         token: Set(generate_opaque_token().hash),
-        invited_by: Set(Some(f.captain)),
+        invited_by: Set(Some(author)),
         expires_at: Set((Utc::now() + Duration::days(7)).into()),
         ..Default::default()
     }
@@ -857,24 +867,11 @@ async fn send(db: &DatabaseConnection, workspace: &workspaces::Model, author: Uu
     let address = format!("{}@example.test", username(addressed));
     verify(db, addressed, &address).await;
 
-    let mut ids = Vec::new();
-    for (user, email) in [(Some(named), None), (None, Some(address))] {
-        let row = workspace_invitations::ActiveModel {
-            id: Set(Uuid::now_v7()),
-            workspace_id: Set(workspace.id),
-            invited_user_id: Set(user),
-            invited_email: Set(email),
-            role: Set("member".to_owned()),
-            token: Set(generate_opaque_token().hash),
-            invited_by: Set(Some(author)),
-            expires_at: Set((Utc::now() + Duration::days(7)).into()),
-            ..Default::default()
-        };
-        ids.push(row.insert(db).await.expect("the invitation must insert").id);
-    }
+    let by_name = guest_invitation_row(db, workspace, author, Some(named), None).await;
+    let by_address = guest_invitation_row(db, workspace, author, None, Some(&address)).await;
     Sent {
-        by_name: (ids[0], named),
-        by_address: (ids[1], addressed),
+        by_name: (by_name, named),
+        by_address: (by_address, addressed),
     }
 }
 
@@ -902,17 +899,22 @@ fn assert_no_such_invitation(outcome: &Result<Membership, WorkspaceInvitationErr
     );
 }
 
-/// Cancelled as any other, the address erased, and unknown to the invitee.
+/// Cancelled as any other, the address erased.
+async fn assert_cancelled(db: &DatabaseConnection, id: Uuid) {
+    let row = sent_row(db, id).await;
+    assert_eq!(row.status, InvitationStatus::Cancelled.as_str());
+    assert_eq!(
+        row.cancel_reason.as_deref(),
+        Some(CancelReason::Revoked.as_str())
+    );
+    assert_eq!(row.invited_email, None);
+    assert!(row.resolved_at.is_some());
+}
+
+/// Cancelled, and unknown to the invitee.
 async fn assert_ended(db: &DatabaseConnection, sent: &Sent) {
     for invitation in [sent.by_name, sent.by_address] {
-        let row = sent_row(db, invitation.0).await;
-        assert_eq!(row.status, InvitationStatus::Cancelled.as_str());
-        assert_eq!(
-            row.cancel_reason.as_deref(),
-            Some(CancelReason::Revoked.as_str())
-        );
-        assert_eq!(row.invited_email, None);
-        assert!(row.resolved_at.is_some());
+        assert_cancelled(db, invitation.0).await;
         assert_no_such_invitation(&accept_guest(db, invitation).await);
     }
 }
@@ -1180,6 +1182,184 @@ async fn a_guest_invitation_whose_author_may_not_invite_admits_nobody() {
     .await;
 }
 
+// ---- Guest invitations addressed to whoever leaves ------------------------
+
+/// On every workspace of the team, by account as by a verified address. Not
+/// on another team's, not someone else's, and not one to an address they only
+/// claim, which their account does not answer for.
+#[tokio::test]
+async fn leaving_the_team_ends_the_guest_invitations_addressed_to_them() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        let elsewhere = fixture(&db, TeamRole::Member).await;
+        let second = create_workspace(&db, f.team).await;
+        let (theirs, claimed) = ("person@example.test", "claimed@example.test");
+        verify(&db, f.person, theirs).await;
+        user_emails::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            user_id: Set(f.person),
+            email: Set(claimed.to_owned()),
+            is_primary: Set(false),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .expect("the unverified address must insert");
+
+        let mut ended = Vec::new();
+        for workspace in [&f.workspace, &second] {
+            for (user, email) in [(Some(f.person), None), (None, Some(theirs))] {
+                ended.push(guest_invitation_row(&db, workspace, f.captain, user, email).await);
+            }
+        }
+        let unverified = guest_invitation_row(&db, &second, f.captain, None, Some(claimed)).await;
+        let other_team = guest_invitation_row(
+            &db,
+            &elsewhere.workspace,
+            elsewhere.captain,
+            Some(f.person),
+            None,
+        )
+        .await;
+        let someone_elses = send(&db, &f.workspace, f.captain).await;
+
+        leave(&db, &f).await;
+
+        for id in ended {
+            assert_cancelled(&db, id).await;
+            assert!(accept_guest(&db, (id, f.person)).await.is_err());
+        }
+        assert_eq!(access(&db, &f).await, Membership::None);
+        assert_eq!(
+            sent_row(&db, unverified).await.status,
+            InvitationStatus::Pending.as_str()
+        );
+        let accepted = accept_guest(&db, (other_team, f.person)).await;
+        assert!(accepted.is_ok(), "got {accepted:?}");
+        assert_still_good(&db, &someone_elses).await;
+    })
+    .await;
+}
+
+/// The new decision that brings access back: sent since, to the account and
+/// on the very workspace where the departure cancelled one.
+#[tokio::test]
+async fn a_guest_invitation_sent_after_the_departure_admits_them() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        let before = guest_invitation_row(&db, &f.workspace, f.captain, Some(f.person), None).await;
+        leave(&db, &f).await;
+
+        let since = invite_guest(&db, &f, f.captain)
+            .await
+            .expect("the place must be free for a new invitation");
+        assert!(accept_guest(&db, (before, f.person)).await.is_err());
+        assert_eq!(access(&db, &f).await, Membership::None);
+        let accepted = accept_guest(&db, (since, f.person)).await;
+        assert!(
+            matches!(accepted, Ok(Membership::Active(TeamRole::Member))),
+            "got {accepted:?}"
+        );
+    })
+    .await;
+}
+
+/// The guest invitations on `user`'s own list, as ids.
+async fn listed(db: &DatabaseConnection, user: Uuid) -> Vec<Uuid> {
+    guest_invitations::list_pending_for_user(db, user)
+        .await
+        .expect("the list must be readable")
+        .into_iter()
+        .map(|invitation| invitation.id)
+        .collect()
+}
+
+/// Refused to `f.person` in every way there is to answer it, and off their
+/// list, but not cancelled.
+async fn assert_unknown_to_them(db: &DatabaseConnection, f: &Fixture, id: Uuid) {
+    let token = generate_opaque_token();
+    workspace_invitations::ActiveModel {
+        id: Set(id),
+        token: Set(token.hash),
+        ..Default::default()
+    }
+    .update(db)
+    .await
+    .expect("the token must be written");
+    let before = sent_row(db, id).await;
+
+    assert!(!listed(db, f.person).await.contains(&id));
+    assert_no_such_invitation(&accept_guest(db, (id, f.person)).await);
+    let by_token = InvitationRef::Token(&token.secret);
+    let accepted = guest_invitations::accept(db, by_token, f.person).await;
+    assert_no_such_invitation(&accepted.map(|(_, membership)| membership));
+    let shown = guest_invitations::preview(db, &token.secret, f.person).await;
+    assert!(
+        matches!(shown, Err(WorkspaceInvitationError::InvitationNotFound)),
+        "got {shown:?}"
+    );
+    let declined = guest_invitations::decline(db, id, f.person).await;
+    assert!(
+        matches!(declined, Err(WorkspaceInvitationError::InvitationNotFound)),
+        "got {declined:?}"
+    );
+
+    assert_eq!(sent_row(db, id).await, before);
+    assert_eq!(before.status, InvitationStatus::Pending.as_str());
+}
+
+/// The departure cancels what it knows is theirs. An address they verify only
+/// afterwards, or a row that comes by another way, is refused on its date, on
+/// every workspace of the team. A new invitation is good, and so is one of
+/// another team's.
+#[tokio::test]
+async fn a_guest_invitation_older_than_the_departure_admits_nobody() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        let elsewhere = fixture(&db, TeamRole::Member).await;
+        let second = create_workspace(&db, f.team).await;
+        let address = "later@example.test";
+        let older = guest_invitation_row(&db, &f.workspace, f.captain, None, Some(address)).await;
+        let older_there = guest_invitation_row(&db, &second, f.captain, None, Some(address)).await;
+        let other_team = guest_invitation_row(
+            &db,
+            &elsewhere.workspace,
+            elsewhere.captain,
+            None,
+            Some(address),
+        )
+        .await;
+
+        leave(&db, &f).await;
+        verify(&db, f.person, address).await;
+        // By name too, where the departure would have found it.
+        let named = guest_invitation_row(&db, &second, f.captain, Some(f.person), None).await;
+        workspace_invitations::ActiveModel {
+            id: Set(named),
+            created_at: Set((Utc::now() - Duration::hours(1)).into()),
+            ..Default::default()
+        }
+        .update(&db)
+        .await
+        .expect("the date must be written");
+
+        for id in [older, older_there, named] {
+            assert_unknown_to_them(&db, &f, id).await;
+        }
+        assert_eq!(access(&db, &f).await, Membership::None);
+
+        assert_eq!(listed(&db, f.person).await, [other_team]);
+        let accepted = accept_guest(&db, (other_team, f.person)).await;
+        assert!(accepted.is_ok(), "got {accepted:?}");
+
+        let since = guest_invitation_row(&db, &f.workspace, f.captain, Some(f.person), None).await;
+        assert_eq!(listed(&db, f.person).await, [since]);
+        let accepted = accept_guest(&db, (since, f.person)).await;
+        assert!(accepted.is_ok(), "got {accepted:?}");
+    })
+    .await;
+}
+
 // ---- Races ----------------------------------------------------------------
 
 /// Holds the person's membership row, as any write to their access does
@@ -1318,7 +1498,7 @@ async fn a_join_started_before_the_departure_is_refused() {
 }
 
 /// Dated when it happens, not when its transaction began: an invitation sent
-/// while it waited is older than it.
+/// while it waited is older than it, to the team as to one of its workspaces.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_invitation_sent_while_the_departure_waited_is_older() {
     in_scratch_database(|db| async move {
@@ -1329,7 +1509,9 @@ async fn an_invitation_sent_while_the_departure_waited_is_older() {
         let departure = spawn_departure(&db, &f, f.person);
         wait_for_blocked(&db, holder, 1).await;
 
-        let sent = invitation_row(&db, &f, Some(f.captain), None, Some("p@example.test")).await;
+        let address = Some("p@example.test");
+        let sent = invitation_row(&db, &f, Some(f.captain), None, address).await;
+        let as_guest = guest_invitation_row(&db, &f.workspace, f.captain, None, address).await;
         gate.commit().await.expect("commit");
         departure
             .await
@@ -1341,6 +1523,7 @@ async fn an_invitation_sent_while_the_departure_waited_is_older() {
             team_service::accept_invitation_by_id(&db, sent, f.person).await,
             "an invitation sent before the departure landed",
         );
+        assert_no_such_invitation(&accept_guest(&db, (as_guest, f.person)).await);
     })
     .await;
 }
@@ -1643,37 +1826,96 @@ async fn an_invitation_does_not_outlive_a_demotion_beside_it() {
     .await;
 }
 
-/// Accepting a guest invitation while still on the team, and leaving it
-/// before the acceptance goes on: what they left with is seen all the same.
+/// Accepting a guest invitation while leaving the team, both waiting for the
+/// invitation. Whichever has it first, it admits nobody: they are on the team
+/// until the departure lands, and the departure cancels it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_guest_acceptance_beside_the_departure_sees_what_it_keeps() {
+async fn a_guest_acceptance_beside_their_own_departure_admits_nobody() {
     in_scratch_database(|db| async move {
-        let f = Arc::new(fixture(&db, TeamRole::Member).await);
-        write(&db, &f, MemberWrite::Exclude).await;
-        let invitation = guest_invitation_row(&db, &f, "member").await;
-        let gate = db.begin().await.expect("begin");
-        let holder = backend_pid(&gate).await;
-        workspace_invitations::Entity::find_by_id(invitation)
+        for departure_first in [true, false] {
+            let f = Arc::new(fixture(&db, TeamRole::Member).await);
+            let id = guest_invitation_row(&db, &f.workspace, f.captain, Some(f.person), None).await;
+            let gate = db.begin().await.expect("begin");
+            let holder = backend_pid(&gate).await;
+            workspace_invitations::Entity::find_by_id(id)
+                .lock_exclusive()
+                .one(&gate)
+                .await
+                .expect("the lock must be granted");
+
+            let (departure, accept) = if departure_first {
+                let departure = spawn_departure(&db, &f, f.person);
+                wait_for_blocked(&db, holder, 1).await;
+                (departure, spawn_guest_accept(&db, (id, f.person)))
+            } else {
+                let accept = spawn_guest_accept(&db, (id, f.person));
+                wait_for_blocked(&db, holder, 1).await;
+                (spawn_departure(&db, &f, f.person), accept)
+            };
+            wait_for_blocked(&db, holder, 2).await;
+            gate.commit().await.expect("commit");
+
+            departure
+                .await
+                .expect("no panic")
+                .expect("the departure must succeed");
+            let refused = accept.await.expect("no panic");
+            if departure_first {
+                assert!(
+                    matches!(refused, Err(WorkspaceInvitationError::NotPending)),
+                    "got {refused:?}"
+                );
+            } else {
+                assert!(
+                    matches!(refused, Err(WorkspaceInvitationError::AlreadyMember)),
+                    "got {refused:?}"
+                );
+            }
+            assert_cancelled(&db, id).await;
+            assert_eq!(access(&db, &f).await, Membership::None);
+        }
+    })
+    .await;
+}
+
+/// An address verified while they leave: too late for the departure to cancel
+/// what was sent there, and early enough for the acceptance to find it theirs.
+/// The departure lands between the acceptance's reading of the invitation and
+/// its look at the team.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_acceptance_reading_an_older_invitation_sees_the_departure() {
+    in_scratch_database(|db| async move {
+        let f = fixture(&db, TeamRole::Member).await;
+        let address = "meanwhile@example.test";
+        let id = guest_invitation_row(&db, &f.workspace, f.captain, None, Some(address)).await;
+        verify(&db, f.person, address).await;
+
+        // The departure as it stands once it has cancelled what it found.
+        let departure = db.begin().await.expect("begin");
+        let holder = backend_pid(&departure).await;
+        team_members::Entity::delete_by_id((f.team, f.person))
+            .exec(&departure)
+            .await
+            .expect("the member must go");
+        team_departures::ActiveModel {
+            team_id: Set(f.team),
+            user_id: Set(f.person),
+            ..Default::default()
+        }
+        .insert(&departure)
+        .await
+        .expect("the departure must insert");
+        workspace_invitations::Entity::find_by_id(id)
             .lock_exclusive()
-            .one(&gate)
+            .one(&departure)
             .await
             .expect("the lock must be granted");
 
-        let (other, person) = (db.clone(), f.person);
-        let accept = tokio::spawn(async move {
-            guest_invitations::accept(&other, InvitationRef::Id(invitation), person)
-                .await
-                .map(|(_, membership)| membership)
-        });
+        let accept = spawn_guest_accept(&db, (id, f.person));
         wait_for_blocked(&db, holder, 1).await;
-        leave(&db, &f).await;
-        gate.commit().await.expect("commit");
+        departure.commit().await.expect("commit");
 
-        let refused = accept.await.expect("no panic");
-        assert!(
-            matches!(refused, Err(WorkspaceInvitationError::InvitationNotFound)),
-            "got {refused:?}"
-        );
+        assert_no_such_invitation(&accept.await.expect("no panic"));
         assert_eq!(access(&db, &f).await, Membership::None);
     })
     .await;
@@ -1686,7 +1928,8 @@ async fn a_guest_acceptance_beside_the_return_finds_a_member() {
     in_scratch_database(|db| async move {
         let f = fixture(&db, TeamRole::Member).await;
         leave(&db, &f).await;
-        let invitation = guest_invitation_row(&db, &f, "member").await;
+        let invitation =
+            guest_invitation_row(&db, &f.workspace, f.captain, Some(f.person), None).await;
         let returning = db.begin().await.expect("begin");
         let holder = backend_pid(&returning).await;
         workspace_members::ActiveModel {
@@ -1951,6 +2194,43 @@ async fn a_guest_invitation_beside_the_deletion_of_its_author_is_refused() {
             ),
             "got {refused:?}"
         );
+    })
+    .await;
+}
+
+/// Someone leaving while the account of a person they invited is deleted. The
+/// two rows are written in the reverse order of their workspaces, the order a
+/// cascade alone would take them in: the deletion takes them workspace by
+/// workspace first, as the departure does, or each would hold what the other
+/// waits for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_departure_beside_the_deletion_of_their_invitee_goes_through() {
+    in_scratch_database(|db| async move {
+        let f = Arc::new(fixture(&db, TeamRole::Member).await);
+        let second = create_workspace(&db, f.team).await;
+        let invitee = create_user(&db).await;
+        guest_invitation_row(&db, &second, f.person, Some(invitee), None).await;
+        let first = guest_invitation_row(&db, &f.workspace, f.person, Some(invitee), None).await;
+        let gate = db.begin().await.expect("begin");
+        let holder = backend_pid(&gate).await;
+        workspace_invitations::Entity::find_by_id(first)
+            .lock_exclusive()
+            .one(&gate)
+            .await
+            .expect("the lock must be granted");
+
+        let departure = spawn_departure(&db, &f, f.person);
+        wait_for_blocked(&db, holder, 1).await;
+        let other = db.clone();
+        let deletion = tokio::spawn(async move { purge(&other, invitee).await });
+        wait_for_blocked(&db, holder, 2).await;
+        gate.commit().await.expect("commit");
+
+        departure
+            .await
+            .expect("no panic")
+            .expect("the departure must succeed");
+        deletion.await.expect("the deletion must succeed");
     })
     .await;
 }

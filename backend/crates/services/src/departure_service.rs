@@ -417,6 +417,54 @@ pub(crate) fn may_bring_back(user_id: Uuid) -> Condition {
         )
 }
 
+/// Matches the workspace invitations sent since `user_id` left the team of
+/// their workspace, or any, for a team they never left. An older one is part of
+/// what the departure ended, however it names them: by an address they verified
+/// only afterwards, it could not be cancelled with the others.
+///
+/// The comparison is `may_bring_back`'s, on the same clock: both dates are the
+/// database's.
+pub(crate) fn not_sent_before_leaving(user_id: Uuid) -> Expr {
+    let departure = |column| Expr::col((team_departures::Entity, column));
+    let workspace = |column| Expr::col((workspaces::Entity, column));
+    let invitation = |column| Expr::col((workspace_invitations::Entity, column));
+
+    Expr::exists(
+        Query::select()
+            .expr(Expr::val(1))
+            .from(team_departures::Entity)
+            .inner_join(
+                workspaces::Entity,
+                workspace(workspaces::Column::TeamId)
+                    .equals((team_departures::Entity, team_departures::Column::TeamId)),
+            )
+            .and_where(workspace(workspaces::Column::Id).equals((
+                workspace_invitations::Entity,
+                workspace_invitations::Column::WorkspaceId,
+            )))
+            .and_where(departure(team_departures::Column::UserId).eq(user_id))
+            .and_where(
+                departure(team_departures::Column::LeftAt)
+                    .gte(invitation(workspace_invitations::Column::CreatedAt)),
+            )
+            .to_owned(),
+    )
+    .not()
+}
+
+/// `not_sent_before_leaving`, turned round, for one invitation.
+pub(crate) async fn sent_before_leaving<C: ConnectionTrait>(
+    conn: &C,
+    invitation_id: Uuid,
+    user_id: Uuid,
+) -> Result<bool, DbErr> {
+    Ok(workspace_invitations::Entity::find_by_id(invitation_id)
+        .filter(not_sent_before_leaving(user_id))
+        .one(conn)
+        .await?
+        .is_none())
+}
+
 /// What a departure holds `user_id` to on this workspace: `Excluded`, or the
 /// role they may not exceed. `None` when nothing was kept for it, or when
 /// they never left its team.

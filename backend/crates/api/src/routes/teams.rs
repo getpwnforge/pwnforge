@@ -2351,4 +2351,33 @@ mod tests {
         assert_eq!(refused, accept(&Uuid::now_v7().to_string()).await);
         assert_eq!(d.sees_workspace().await.0, StatusCode::NOT_FOUND);
     }
+    /// A guest invitation from before they left does not let them back into
+    /// the workspace, whether they left or were removed. One sent since does.
+    #[tokio::test]
+    async fn an_older_guest_invitation_does_not_outlive_a_departure() {
+        for by_themselves in [true, false] {
+            let d = Departure::new().await;
+            let address = fresh_address();
+            let uri = format!("{}/invitations", d.workspace);
+            let body = json!({ "role": "member", "invited_email": address });
+            let before = d.done(d.captain, "POST", &uri, Some(body)).await;
+            // Theirs only now: a member's own address is refused as such.
+            add_address(&d.db, d.person, &address, true).await;
+            let accept = async |invitation: &serde_json::Value| {
+                let id = invitation["id"].as_str().expect("an id");
+                let uri = format!("/api/v1/workspaces/invitations/{id}/accept");
+                d.ask(d.person, "POST", &uri, None).await
+            };
+
+            d.leave(if by_themselves { d.person } else { d.admin })
+                .await;
+
+            assert_eq!(accept(&before).await.0, StatusCode::NOT_FOUND);
+            assert_eq!(d.sees_workspace().await.0, StatusCode::NOT_FOUND);
+            let body = json!({ "role": "member", "username": d.username().await });
+            let since = d.done(d.captain, "POST", &uri, Some(body)).await;
+            assert_eq!(accept(&since).await.0, StatusCode::OK);
+            assert_eq!(d.sees_workspace().await, (StatusCode::OK, json!("member")));
+        }
+    }
 }

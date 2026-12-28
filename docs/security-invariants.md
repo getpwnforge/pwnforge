@@ -91,13 +91,23 @@ holder is on the team, so off the team only a guest may have one.
   `revoked`, its address erased. Accepting reads the rule once more, and answers
   the usual `404` when the author no longer passes it. Guests already admitted
   stay.
+- **What was addressed to them goes with them.** Leaving a team, or being
+  removed from it, deletes the invitations to that team that name them, and
+  cancels the guest invitations pending for them on every workspace of it, by
+  account or by an address they have verified. One the departure could not know
+  was theirs, sent to an address they verify only later, is refused on its date:
+  as for the team itself, an invitation has to be issued after `left_at`,
+  however it names them. It is off their list too. One sent after they left is
+  a new decision and is good, within the restrictions kept above.
 
 A departure and a return lock in one order: accounts, team, member, the team's
 workspaces by id, `workspace_members`, then invitations. The invitation to the
 team is read again once the team is locked, since a departure may have landed
-after the first read. `left_at` and `team_invitations.created_at` are both the
-database's clock; an application-side date on either would make their comparison
-meaningless. A new way to join a team goes through `team_service::add_member`,
+after the first read. For the same reason, accepting a guest invitation looks
+for a departure once it has found its invitee off the team, and not only when it
+reads the invitation. `left_at` and the `created_at` of `team_invitations` and
+`workspace_invitations` are all the database's clock; an application-side date
+on any would make their comparison meaningless. A new way to join a team goes through `team_service::add_member`,
 which ends the departure; inserting the row directly would leave the
 restrictions unapplied.
 
