@@ -1,5 +1,6 @@
 // crates/domain/src/dto/workspace.rs
 
+use crate::text::no_nul;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::openapi::RefOr;
@@ -39,9 +40,9 @@ pub enum Membership {
 #[derive(Debug, Deserialize, Validate, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateWorkspaceInput {
-    #[validate(length(min = 1, max = 100))]
+    #[validate(length(min = 1, max = 100), custom(function = no_nul))]
     pub name: String,
-    #[validate(length(max = 1000))]
+    #[validate(length(max = 1000), custom(function = no_nul))]
     pub description: Option<String>,
     /// The palette shared with teams, see `AccentColor`.
     pub color: AccentColor,
@@ -70,7 +71,7 @@ pub struct CreateWorkspaceInput {
 #[serde(deny_unknown_fields)]
 pub struct UpdateWorkspaceInput {
     /// Same bounds as `CreateWorkspaceInput.name`, checked only when present.
-    #[validate(length(min = 1, max = 100))]
+    #[validate(length(min = 1, max = 100), custom(function = no_nul))]
     pub name: Option<String>,
     /// Absent leaves it unchanged, null clears it, a string sets it.
     // `value_type` because utoipa has no schema for the double Option; the
@@ -79,7 +80,7 @@ pub struct UpdateWorkspaceInput {
     // only `Some(Some(s))` is measured.
     #[serde(default, deserialize_with = "deserialize_some")]
     #[schema(value_type = Option<String>)]
-    #[validate(length(max = 1000))]
+    #[validate(length(max = 1000), custom(function = no_nul))]
     pub description: Option<Option<String>>,
     pub color: Option<AccentColor>,
     /// Absent leaves it unchanged, null clears it, a date sets it. Must be

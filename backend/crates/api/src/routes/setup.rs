@@ -523,6 +523,24 @@ mod tests {
         .await;
     }
 
+    /// U+0000, which no text column holds, is refused under the field it is in.
+    #[tokio::test]
+    async fn a_locale_with_a_nul_is_refused_by_name() {
+        in_database_before_setup(|db| async move {
+            let app = app_with_setup_token(&db, TOKEN).await;
+            let mut body = setup(&name(), &format!("{}@example.test", name()));
+            body["default_locale"] = json!("e\0n");
+            let (status, body) = post(&app, "/api/v1/setup", body).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert_eq!(
+                body["fields"],
+                json!({ "default_locale": ["nul_character"] })
+            );
+            assert!(!setup_done(&db).await);
+        })
+        .await;
+    }
+
     /// Neither route that takes the administrator's username accepts one that
     /// reads as the id of an account.
     #[tokio::test]

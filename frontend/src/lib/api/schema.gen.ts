@@ -2106,7 +2106,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description invalid_body: the body is JSON of the wrong shape */
+            /** @description invalid_body: the body is JSON of the wrong shape; or validation_failed: an identifier past 254 characters or a password past 128 */
             422: {
                 headers: {
                     [name: string]: unknown;

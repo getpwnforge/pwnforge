@@ -26,6 +26,7 @@
     "network": "Cannot connect, check your network",
     "legal_version_stale": "The terms have been updated since this page was opened. Please review them before creating your account.",
     "invalid_body": "The request could not be processed. Reload the page and try again.",
+    "invalid_text": "A text contains a character that cannot be stored",
     "malformed_json": "The request could not be processed. Reload the page and try again.",
     "unsupported_media_type": "The request could not be processed. Reload the page and try again.",
     "turnstile_failed": "Turnstile verification failed. Please try again.",
@@ -79,6 +80,7 @@
     "uuid": "Invalid identifier",
     "password_composition": "At least one digit and one symbol",
     "username_reads_as_an_id": "This name reads as an account identifier",
+    "nul_character": "Contains a character that cannot be stored",
     "invitee_named_twice": "Give a username or an address, not both",
     "invitee_required": "Give a username or an address"
   },

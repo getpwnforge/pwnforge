@@ -195,6 +195,11 @@ pub async fn get_workspace_by_slug(
     db: &DatabaseConnection,
     slug: &str,
 ) -> Result<workspaces::Model, WorkspaceError> {
+    // PostgreSQL refuses U+0000 in a text: no slug holds one.
+    if slug.contains('\0') {
+        return Err(WorkspaceError::WorkspaceNotFound);
+    }
+
     let workspace = workspaces::Entity::find()
         .filter(workspaces::Column::Slug.eq(slug))
         .one(db)

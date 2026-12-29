@@ -151,10 +151,11 @@ pub struct LoginRequest {
     #[validate(length(max = 254))]
     pub username_or_email: String,
 
-    // No composition rule here on purpose: an account created before the rule
-    // existed must still be able to sign in. Tightening this would lock those
-    // users out of the very flow that lets them change their password.
-    #[validate(length(min = 12, max = 128))]
+    // The upper bound only, and no composition rule, on purpose: an account
+    // created before a rule existed must still be able to sign in. Tightening
+    // this would lock those users out of the very flow that lets them change
+    // their password. No password was ever accepted past 128.
+    #[validate(length(max = 128))]
     pub password: String,
 
     pub turnstile_token: String,

@@ -1437,4 +1437,37 @@ mod tests {
         // their teams, favourites.
         assert_eq!(costs[0], 7, "{costs:?}");
     }
+
+    /// U+0000, which no text column holds, is refused under the field it is in,
+    /// at the creation and in every field a change can set.
+    #[tokio::test]
+    async fn a_text_with_a_nul_is_refused_by_field() {
+        let db = db().await;
+        let app = app(&db).await;
+        let owner = create_user(&db).await;
+        let workspace = create_solo_workspace(&db, owner, "Finals").await;
+        let uri = ws_uri(&workspace.slug);
+
+        for field in ["name", "description"] {
+            let mut creation = json!({
+                "name": "Finals",
+                "color": "ember",
+                "type": "event",
+                "mode": "solo",
+            });
+            creation[field] = json!("a\0b");
+            for (method, uri, body) in [
+                ("POST", "/api/v1/workspaces", creation),
+                ("PATCH", &uri, json!({ field: "a\0b" })),
+            ] {
+                let (status, answer) = request_as(&app, method, uri, Some(owner), Some(body)).await;
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{method} {field}");
+                assert_eq!(
+                    answer["fields"],
+                    json!({ field: ["nul_character"] }),
+                    "{method}"
+                );
+            }
+        }
+    }
 }

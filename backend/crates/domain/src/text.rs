@@ -2,11 +2,13 @@
 //
 // Rules for text that people read as a name, or copy into a terminal. Not tied
 // to any one entity: a challenge name and its connection info go through this
-// today, and nothing in it knows that.
+// today, and nothing in it knows that. And the one rule every stored text has,
+// `no_nul`.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
+use validator::ValidationError;
 
 /// Blank or default-ignorable at either end of the text, trimmed off: an
 /// edge of zero-width characters would make two names look identical.
@@ -65,6 +67,20 @@ pub fn normalize_display_name(raw: &str, max_chars: usize) -> Option<String> {
 /// converts them first.
 pub fn holds_unsafe_control(text: &str) -> bool {
     FORBIDDEN_IN_COPIED.is_match(text)
+}
+
+/// Refuses U+0000, the one character a PostgreSQL text cannot hold: the query
+/// fails with SQLSTATE 22021. JSON can carry it (`\u0000`), so every request
+/// field stored as the client sent it needs this rule.
+///
+/// Forgetting it is not a 500: `AppError` turns that failure into a 422
+/// `invalid_text`. What the rule adds is the name of the field.
+pub fn no_nul(value: &str) -> Result<(), ValidationError> {
+    if value.contains('\0') {
+        Err(ValidationError::new("nul_character"))
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

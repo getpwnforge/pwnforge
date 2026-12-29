@@ -38,6 +38,7 @@ export const API_ERROR_CODES = [
   "internal_error",
   "turnstile_failed",
   "invalid_body",
+  "invalid_text",
   "malformed_json",
   "unsupported_media_type",
   "legal_version_stale",
@@ -96,7 +97,7 @@ const KNOWN_CODES: ReadonlySet<string> = new Set(API_ERROR_CODES);
  * name: the `validator` rules the DTOs declare (`length`, `email`, `regex`),
  * and the codes of the backend's own checks (`uuid` for an `invited_by`
  * filter, `password_composition`, `username_reads_as_an_id`,
- * `invitee_named_twice`, `invitee_required`).
+ * `nul_character`, `invitee_named_twice`, `invitee_required`).
  *
  * A check on the body as a whole, the two `invitee_*` codes, is listed under
  * `FORM_FIELD` rather than under one input.
@@ -108,6 +109,7 @@ export const API_FIELD_CODES = [
   "uuid",
   "password_composition",
   "username_reads_as_an_id",
+  "nul_character",
   "invitee_named_twice",
   "invitee_required",
 ] as const;

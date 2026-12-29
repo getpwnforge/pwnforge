@@ -3,6 +3,7 @@
 use crate::dto::invitation::InvitationTarget;
 use crate::entities::teams;
 use crate::serde_helpers::deserialize_some_trimmed;
+use crate::text::no_nul;
 use crate::types::AccentColor;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -71,7 +72,7 @@ pub struct CreateTeamRequest {
     // `dto/auth.rs`): the column is unbounded TEXT, so without a ceiling a
     // single request could store the whole body limit, once per team, with no
     // cap on how many teams a user creates.
-    #[validate(length(min = 1, max = 60))]
+    #[validate(length(min = 1, max = 60), custom(function = no_nul))]
     pub name: String,
     pub color: AccentColor,
 }
@@ -79,7 +80,7 @@ pub struct CreateTeamRequest {
 #[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TeamPatch {
-    #[validate(length(min = 1, max = 60))]
+    #[validate(length(min = 1, max = 60), custom(function = no_nul))]
     pub name: Option<String>,
     pub color: Option<AccentColor>,
     /// Absent leaves it unchanged, null clears it, a string sets it. Trimmed,
@@ -90,7 +91,7 @@ pub struct TeamPatch {
     // `ck_teams_description_length` does: both count characters.
     #[serde(default, deserialize_with = "deserialize_some_trimmed")]
     #[schema(value_type = Option<String>)]
-    #[validate(length(max = 500))]
+    #[validate(length(max = 500), custom(function = no_nul))]
     pub description: Option<Option<String>>,
     /// Whether a Member may create workspaces under the team. An Admin and
     /// the Captain always may, a Viewer never does. Turning it off leaves the

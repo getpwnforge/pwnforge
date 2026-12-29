@@ -429,6 +429,25 @@ A new account cannot take a name that reads as an id
 administrator). Names taken before that rule stay valid, sign-in included, and
 `pwnforge-admin user list --uuid-like` shows them.
 
+## A text the database cannot hold is the client's error
+
+PostgreSQL has no U+0000 in a text and fails the query with SQLSTATE 22021,
+while JSON and a percent-encoded path both carry it. Left alone, one byte from
+anybody was a 500 and an error line in the logs.
+
+- **The net is in `AppError`.** `is_unstorable_text` finds that failure under
+  any error and answers 422 `invalid_text`, without an error line. A route
+  that forgets the rules below is covered.
+- **The rules say what it means.** A slug holding it names nothing, so
+  `get_team_by_slug` and `get_workspace_by_slug` answer 404 before any query.
+  A sign-in identifier holding it names nobody (`LoginIdentifier`). Every text
+  field stored as sent has `custom(function = no_nul)`, which names the field.
+
+Do not refuse it in `JsonBody` instead: a password may hold it, since only its
+hash is stored. `a_slug_with_a_nul_names_nothing_on_any_route` reads the routes
+from the OpenAPI spec, so a new route that takes a slug is tested as soon as it
+is documented.
+
 ## Only nginx decides the client's address
 
 `X-Forwarded-For` is attacker-controlled: anyone can send one. What makes it

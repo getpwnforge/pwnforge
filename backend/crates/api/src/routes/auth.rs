@@ -131,7 +131,7 @@ async fn register(
         (status = 401, description = "Invalid credentials, the same answer whether the identifier has an account or not", body = SimpleErrorResponse),
         (status = 403, description = "Email not verified", body = EmailNotVerifiedErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
-        (status = 422, description = "invalid_body: the body is JSON of the wrong shape", body = UnprocessableErrorResponse),
+        (status = 422, description = "invalid_body: the body is JSON of the wrong shape; or validation_failed: an identifier past 254 characters or a password past 128", body = UnprocessableErrorResponse),
         (status = 429, description = "Rate limited: per IP, then per identifier from one network, then per identifier from anywhere", body = RateLimitedErrorResponse),
         (status = 503, description = "service_unavailable: too many passwords being checked, whether the account exists or not", body = SimpleErrorResponse),
     )
@@ -144,6 +144,8 @@ async fn login(
     ConnectInfo(remote): ConnectInfo<SocketAddr>,
     JsonBody(payload): JsonBody<LoginRequest>,
 ) -> Result<(CookieJar, Json<UserResponse>), AppError> {
+    payload.validate()?;
+
     let signed_in = auth_service::login(
         &state.db,
         &mut state.redis.clone(),
@@ -1747,6 +1749,33 @@ mod tests {
                 }
             })
             .await;
+        }
+
+        /// The upper bounds of a sign-in: past them the request is refused as
+        /// it stands, whether the account exists or not. A password under the
+        /// length of a new one is only a wrong password, and U+0000 names
+        /// nobody.
+        #[tokio::test]
+        async fn a_sign_in_past_its_bounds_is_refused_whoever_it_names() {
+            let db = db().await;
+            let app = app(&db).await;
+            let (_, username, _) = account(&db, true).await;
+
+            for name in [username.as_str(), "nobody-by-that-name"] {
+                let (status, body) = login_with(&app, name, &"p".repeat(129)).await;
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+                assert_eq!(body["fields"], json!({ "password": ["length"] }));
+
+                for password in ["short".to_owned(), "p".repeat(128)] {
+                    let (status, _) = login_with(&app, name, &password).await;
+                    assert_eq!(status, StatusCode::UNAUTHORIZED, "{password}");
+                }
+            }
+            let (status, body) = login(&app, &"n".repeat(255)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(body["fields"], json!({ "username_or_email": ["length"] }));
+            let (status, _) = login(&app, &format!("{username}\0")).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
         }
 
         /// A new name cannot read as the id of an account, in either case; one

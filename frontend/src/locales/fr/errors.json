@@ -26,6 +26,7 @@
     "network": "Connexion impossible, vérifiez votre réseau",
     "legal_version_stale": "Les conditions ont été mises à jour depuis l'ouverture de cette page. Merci de les relire avant de créer votre compte.",
     "invalid_body": "La requête n'a pas pu être traitée. Rechargez la page et réessayez.",
+    "invalid_text": "Un texte contient un caractère qui ne peut pas être enregistré",
     "malformed_json": "La requête n'a pas pu être traitée. Rechargez la page et réessayez.",
     "unsupported_media_type": "La requête n'a pas pu être traitée. Rechargez la page et réessayez.",
     "turnstile_failed": "La vérification Turnstile a échoué. Veuillez réessayer.",
@@ -79,6 +80,7 @@
     "uuid": "Identifiant invalide",
     "password_composition": "Au moins un chiffre et un caractère spécial",
     "username_reads_as_an_id": "Ce nom se lit comme un identifiant de compte",
+    "nul_character": "Contient un caractère qui ne peut pas être enregistré",
     "invitee_named_twice": "Indiquez un nom d'utilisateur ou une adresse, pas les deux",
     "invitee_required": "Indiquez un nom d'utilisateur ou une adresse"
   },

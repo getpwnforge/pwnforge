@@ -87,8 +87,41 @@ pub enum AppError {
     Db(#[from] sea_orm::DbErr),
 }
 
+/// PostgreSQL's `character_not_in_repertoire`: a text it cannot hold.
+const UNSTORABLE_TEXT: &str = "22021";
+
+/// Whether PostgreSQL refused a text under this error, whichever service it
+/// came through.
+///
+/// Looks for the `RuntimeErr` rather than the `DbErr` around it: the variants
+/// that wrap a `DbErr` are `#[error(transparent)]`, which leaves the wrapped
+/// error itself out of the chain and goes on from its source.
+fn is_unstorable_text(err: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(err), |err| err.source())
+        .filter_map(|err| err.downcast_ref::<sea_orm::RuntimeErr>())
+        .any(|err| match err {
+            sea_orm::RuntimeErr::SqlxError(err) => {
+                err.as_database_error()
+                    .and_then(|err| err.code())
+                    .as_deref()
+                    == Some(UNSTORABLE_TEXT)
+            }
+            _ => false,
+        })
+}
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
+        // The client sent U+0000 in a field with no rule against it. Its
+        // request, not a failure of ours: no 500, and nothing at `error`.
+        if is_unstorable_text(&self) {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "error": "invalid_text" })),
+            )
+                .into_response();
+        }
+
         match self {
             AppError::Validation(errors) => validation_response(&errors),
             AppError::JsonBody(err) => json_body_response(&err),
@@ -897,5 +930,53 @@ mod tests {
         let body = body_of(response).await;
         assert_eq!(body["error"], "rate_limited");
         assert_eq!(body["retry_after_secs"], 42);
+    }
+
+    /// U+0000 in a query is the client's text, not a failure of ours, and is
+    /// recognised under every family that wraps a database error. Any other
+    /// refusal by the database stays a 500.
+    #[tokio::test]
+    async fn a_text_the_database_cannot_hold_is_422_whatever_wraps_it() {
+        use domain::entities::users;
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, sea_query::Expr};
+
+        let db = crate::test_support::db().await;
+        let refused = async || {
+            users::Entity::find()
+                .filter(users::Column::Username.eq("a\0b"))
+                .one(&db)
+                .await
+                .expect_err("PostgreSQL refuses it")
+        };
+        for err in [
+            AppError::Db(refused().await),
+            AppError::Auth(AuthError::Db(refused().await)),
+            AppError::Setup(SetupError::Db(refused().await)),
+            AppError::Team(TeamError::Db(refused().await)),
+            AppError::Team(TeamError::Slug(slug_service::SlugError::Db(
+                refused().await,
+            ))),
+            AppError::Workspace(WorkspaceError::Db(refused().await)),
+            AppError::Workspace(WorkspaceError::Team(TeamError::Db(refused().await))),
+            AppError::WorkspaceInvitation(WorkspaceInvitationError::Db(refused().await)),
+            AppError::Permissions(PermissionsError::Db(refused().await)),
+        ] {
+            let what = format!("{err:?}");
+            let response = err.into_response();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{what}"
+            );
+            assert_eq!(body_of(response).await["error"], "invalid_text", "{what}");
+        }
+
+        let other = users::Entity::find()
+            .filter(Expr::cust("1 / 0 = 1"))
+            .one(&db)
+            .await
+            .expect_err("a division by zero");
+        let response = AppError::Db(other).into_response();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 }

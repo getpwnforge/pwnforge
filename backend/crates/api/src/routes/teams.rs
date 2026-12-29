@@ -626,6 +626,41 @@ mod tests {
 
     /// The Captain hands the role over: the target is Captain, and the
     /// Captain an Admin.
+    /// U+0000, which no text column holds, is refused under the field it is in,
+    /// at the creation and in every field a change can set.
+    #[tokio::test]
+    async fn a_text_with_a_nul_is_refused_by_field() {
+        let db = db().await;
+        let app = app(&db).await;
+        let captain = create_user(&db).await;
+        let team = create_team(&db, captain).await;
+        let uri = format!("/api/v1/teams/{}", slug_of(&db, team).await);
+
+        for (method, uri, field, body) in [
+            (
+                "POST",
+                "/api/v1/teams",
+                "name",
+                json!({ "name": "a\0b", "color": "ember" }),
+            ),
+            ("PATCH", &uri, "name", json!({ "name": "a\0b" })),
+            (
+                "PATCH",
+                &uri,
+                "description",
+                json!({ "description": "a\0b" }),
+            ),
+        ] {
+            let (status, answer) = request_as(&app, method, uri, Some(captain), Some(body)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{method} {field}");
+            assert_eq!(
+                answer["fields"],
+                json!({ field: ["nul_character"] }),
+                "{method}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_transfer_makes_the_target_captain_and_the_captain_an_admin() {
         let db = db().await;

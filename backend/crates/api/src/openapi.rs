@@ -231,6 +231,62 @@ mod tests {
         }
     }
 
+    /// A slug holding U+0000, which PostgreSQL refuses, names nothing: every
+    /// route that takes a slug answers as for one nobody uses. Read from the
+    /// spec, so that a new route is held to it without a test of its own.
+    #[tokio::test]
+    async fn a_slug_with_a_nul_names_nothing_on_any_route() {
+        use crate::test_support::{app, create_user, db, request_as};
+        use axum::http::StatusCode;
+        use serde_json::json;
+        use uuid::Uuid;
+
+        let db = db().await;
+        let app = app(&db).await;
+        let user = create_user(&db).await;
+        let spec = serde_json::to_value(ApiDoc::openapi()).expect("the spec must serialize");
+        let mut tried = 0;
+
+        for (path, item) in spec["paths"].as_object().expect("the spec must have paths") {
+            if !path.contains("{slug}") {
+                continue;
+            }
+            let uri = path
+                .replace("{slug}", "a%00b")
+                .replace("{id}", &Uuid::now_v7().to_string())
+                .replace("{user_id}", &Uuid::now_v7().to_string());
+            assert!(
+                !uri.contains('{'),
+                "{path}: give its other parameter a value"
+            );
+
+            for (method, operation) in item.as_object().expect("a path item is an object") {
+                let schema =
+                    operation["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+                        .as_str()
+                        .map(|name| name.rsplit('/').next().unwrap_or_default());
+                // A body the route accepts, so that the slug is what it refuses.
+                let body = schema.map(|schema| match schema {
+                    "TeamPatch" | "UpdateWorkspaceInput" => json!({}),
+                    "CreateInvitationRequest" => json!({ "default_role": "member" }),
+                    "ChangeMemberRoleRequest" => json!({ "role": "member" }),
+                    "TransferCaptaincyRequest" => json!({ "user_id": Uuid::now_v7() }),
+                    "CreateWorkspaceInvitationRequest" => {
+                        json!({ "role": "viewer", "username": "nobody" })
+                    }
+                    "SetMemberRoleRequest" => json!({ "role": "viewer" }),
+                    other => panic!("{method} {path}: add a valid {other} here"),
+                });
+
+                let method = method.to_uppercase();
+                let (status, answer) = request_as(&app, &method, &uri, Some(user), body).await;
+                assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}: {answer}");
+                tried += 1;
+            }
+        }
+        assert!(tried >= 28, "only {tried} routes take a slug");
+    }
+
     /// Not a real test: writes the spec to disk on demand.
     /// Run with: cargo test -p api openapi::tests::export -- --ignored
     #[test]

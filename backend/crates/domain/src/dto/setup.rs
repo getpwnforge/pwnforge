@@ -1,4 +1,5 @@
 use crate::dto::auth::{USERNAME_RE, password_composition, username_is_no_id};
+use crate::text::no_nul;
 use serde::{Deserialize, Serialize};
 use validator::Validate;
 
@@ -71,7 +72,7 @@ pub struct SetupRequest {
     #[validate(length(min = 12, max = 128), custom(function = password_composition))]
     pub admin_password: String,
 
-    #[validate(length(min = 2, max = 10))]
+    #[validate(length(min = 2, max = 10), custom(function = no_nul))]
     pub default_locale: String,
 
     /// IANA identifier, never a UTC offset: offsets change twice a year while

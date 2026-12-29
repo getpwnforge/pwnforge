@@ -178,6 +178,11 @@ pub async fn get_team_by_slug(
     db: &DatabaseConnection,
     slug: &str,
 ) -> Result<teams::Model, TeamError> {
+    // PostgreSQL refuses U+0000 in a text: no slug holds one.
+    if slug.contains('\0') {
+        return Err(TeamError::TeamNotFound);
+    }
+
     let team = teams::Entity::find()
         .filter(teams::Column::Slug.eq(slug))
         .one(db)
