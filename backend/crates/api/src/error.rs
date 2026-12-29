@@ -221,6 +221,7 @@ fn json_body_response(err: &JsonRejection) -> Response {
 fn auth_response(err: AuthError) -> Response {
     let (status, code) = match &err {
         AuthError::UsernameTaken => (StatusCode::CONFLICT, "username_taken"),
+        AuthError::AddressAlreadyConfirmed => (StatusCode::CONFLICT, "email_already_confirmed"),
         AuthError::UsernameReserved => (StatusCode::CONFLICT, "username_reserved"),
         AuthError::InvalidEmail => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_email"),
         AuthError::BlockedEmail(BlockedEmailError::DomainNotAllowed) => {

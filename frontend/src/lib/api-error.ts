@@ -17,6 +17,7 @@ export const API_ERROR_CODES = [
   "username_taken",
   "username_reserved",
   "admin_email_taken",
+  "email_already_confirmed",
   "invalid_email",
   "email_domain_not_allowed",
   "public_signup_disabled",

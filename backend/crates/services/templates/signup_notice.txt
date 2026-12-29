@@ -4,9 +4,6 @@
 {{ greeting }}
 
 {{ body }}
-{% if let Some(detail) = detail %}
-{{ detail }}
-{% endif %}
 {% for link in links %}
 {{ link.label }}: {{ link.href }}
 {% endfor %}

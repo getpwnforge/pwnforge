@@ -69,7 +69,7 @@ async fn complete(db: &DatabaseConnection, request: SetupRequest) -> Result<(), 
         .map(|_| ())
 }
 
-/// An account holding `username` and `email`, inserted on `conn`: on a
+/// An account holding `username` and `email`, verified, inserted on `conn`: on a
 /// transaction, its rows are held until it ends.
 async fn account<C: ConnectionTrait>(conn: &C, username: &str, email: &str) {
     let user = users::ActiveModel {
@@ -87,6 +87,7 @@ async fn account<C: ConnectionTrait>(conn: &C, username: &str, email: &str) {
         user_id: Set(user.id),
         email: Set(email.to_owned()),
         is_primary: Set(true),
+        verified_at: Set(Some(chrono::Utc::now().into())),
         ..Default::default()
     }
     .insert(conn)

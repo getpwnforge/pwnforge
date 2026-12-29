@@ -11,9 +11,14 @@
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
+use rand::RngExt;
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
+
+/// The longest `BackgroundTasks::spawn_apart` holds a task back.
+const APART: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Default)]
 pub struct BackgroundTasks {
@@ -51,6 +56,21 @@ impl BackgroundTasks {
         let running = Running(Arc::clone(&self.inner));
         tokio::spawn(async move {
             let _running = running;
+            task.await;
+        });
+    }
+
+    /// `spawn`, after a delay drawn at random: for work that depends on who
+    /// holds an address. Started at once, it runs beside the caller's next
+    /// request and slows it more or less, so that a few tries tell which work
+    /// it was.
+    pub fn spawn_apart<F>(&self, task: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let delay = rand::rng().random_range(Duration::ZERO..APART);
+        self.spawn(async move {
+            tokio::time::sleep(delay).await;
             task.await;
         });
     }
@@ -125,7 +145,6 @@ impl ShutdownTrigger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[tokio::test]
     async fn waits_for_the_tasks_to_end() {
@@ -143,6 +162,31 @@ mod tests {
 
         assert_eq!(abandoned, 0);
         assert!(done_rx.await.is_ok(), "the task ran to its end");
+    }
+
+    /// Each task waits its own delay, and is counted from the start.
+    #[tokio::test]
+    async fn tasks_set_apart_start_at_moments_nobody_can_tell() {
+        let tasks = BackgroundTasks::new();
+        let (started_tx, mut started) = tokio::sync::mpsc::unbounded_channel();
+        for _ in 0..20 {
+            let started = started_tx.clone();
+            tasks.spawn_apart(async move {
+                let _ = started.send(Instant::now());
+            });
+        }
+        assert_eq!(tasks.running(), 20);
+
+        let left = tasks
+            .wait_until(Instant::now() + Duration::from_secs(10))
+            .await;
+        assert_eq!(left, 0);
+        let first = started.recv().await.expect("a first start");
+        let mut last = first;
+        while let Ok(at) = started.try_recv() {
+            last = at;
+        }
+        assert!(last - first > Duration::from_millis(100));
     }
 
     #[tokio::test]

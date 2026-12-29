@@ -361,6 +361,7 @@ mod tests {
             user_id: Set(user.id),
             email: Set(email.to_owned()),
             is_primary: Set(true),
+            verified_at: Set(Some(chrono::Utc::now().into())),
             ..Default::default()
         }
         .insert(db)

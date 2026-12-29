@@ -5,10 +5,6 @@
 <p style="margin:0 0 12px;">{{ greeting }}</p>
 <p style="margin:0 0 16px;">{{ body }}</p>
 
-{% if let Some(detail) = detail %}
-<p style="margin:0 0 16px;">{{ detail }}</p>
-{% endif %}
-
 {# Plain links to pages of the instance, never a button: nothing here is an
    action the reader must take, and nothing carries a token. #}
 {% for link in links %}

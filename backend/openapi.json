@@ -152,6 +152,16 @@
               }
             }
           },
+          "409": {
+            "description": "email_already_confirmed: another account confirmed the address first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
           "415": {
             "description": "unsupported_media_type: Content-Type is not application/json",
             "content": {
@@ -628,8 +638,8 @@
         "tags": [
           "Auth"
         ],
-        "summary": "Creates an account without opening a session, or does nothing visible.",
-        "description": "Answers 202 with no body and no cookie, the same whether the address was\nfree, held by a verified account or held by a registration nobody\nconfirmed: registration never says whether an address has an account\n(see `auth_service::register`). The address gets the mail: the\nverification link of the new account, or a notice to its holder.",
+        "summary": "Creates an account without opening a session.",
+        "description": "Answers 202 with no body and no cookie, and creates the account, whether\nor not another one holds the address: registration never says whether an\naddress has an account (see `auth_service::register`). The address gets\nthe mail: the verification link of the new account, or a notice to the\naccount that verified the address already.",
         "operationId": "register",
         "requestBody": {
           "content": {

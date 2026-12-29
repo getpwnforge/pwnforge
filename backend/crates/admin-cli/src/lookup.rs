@@ -18,13 +18,23 @@ pub async fn resolve_user(db: &DatabaseConnection, identifier: &str) -> anyhow::
     let user_id = if identifier.contains('@') {
         let normalized = auth_service::normalize_email(identifier);
 
-        let user_email = user_emails::Entity::find()
+        // An address belongs to the account that verified it. Failing that,
+        // any number of registrations can wait on it.
+        let holders = user_emails::Entity::find()
             .filter(user_emails::Column::Email.eq(normalized))
-            .one(db)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("no user matching '{identifier}'"))?;
+            .all(db)
+            .await?;
+        let verified = holders.iter().find(|email| email.verified_at.is_some());
 
-        user_email.user_id
+        match (verified, &holders[..]) {
+            (Some(email), _) => email.user_id,
+            (None, [email]) => email.user_id,
+            (None, []) => anyhow::bail!("no user matching '{identifier}'"),
+            (None, _) => anyhow::bail!(
+                "{} unconfirmed accounts hold '{identifier}': name one by its username",
+                holders.len()
+            ),
+        }
     } else {
         let user = users::Entity::find()
             .filter(users::Column::Username.eq(identifier))

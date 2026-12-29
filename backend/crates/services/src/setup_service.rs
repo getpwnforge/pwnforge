@@ -172,11 +172,12 @@ pub async fn validate_admin(
     Ok(())
 }
 
-/// Advisory, as the username check is: the unique constraint on the address
-/// decides, and `complete` maps it to the same answer.
+/// Advisory, as the username check is: the unique index over the verified
+/// addresses decides, and `complete` maps it to the same answer.
 async fn ensure_address_free(db: &DatabaseConnection, email: &str) -> Result<(), SetupError> {
     let taken = user_emails::Entity::find()
         .filter(user_emails::Column::Email.eq(email))
+        .filter(user_emails::Column::VerifiedAt.is_not_null())
         .one(db)
         .await?
         .is_some();
@@ -254,7 +255,7 @@ pub async fn complete(
     .insert(&txn)
     .await
     .map_err(|err| {
-        if auth_service::violates(&err, "user_emails_email_key") {
+        if auth_service::violates(&err, auth_service::VERIFIED_ADDRESS_INDEX) {
             SetupError::AdminEmailTaken
         } else {
             err.into()

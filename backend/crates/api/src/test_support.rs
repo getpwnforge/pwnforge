@@ -683,7 +683,7 @@ impl MailSink {
     /// Lets the mail tasks of the requests sent so far finish, then returns
     /// what arrived: for the tests asserting that a mail did not go out.
     pub(crate) async fn settle(&self) -> Vec<SentMail> {
-        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         self.mails()
     }
 }

@@ -8,6 +8,7 @@
     "email_domain_not_allowed": "Cet email ne peut pas être utilisé pour l'inscription. Utilisez une adresse personnelle valide.",
     "public_signup_disabled": "Les inscriptions sont fermées sur cette instance",
     "invalid_credentials": "Email ou mot de passe incorrect",
+    "email_already_confirmed": "Cette adresse a déjà été confirmée par un autre compte. Connectez-vous à ce compte, ou réinitialisez son mot de passe.",
     "email_not_verified": "Vérifiez votre adresse email avant de vous connecter",
     "invalid_refresh_token": "Votre session a expiré, reconnectez-vous",
     "password_compromised": "Ce mot de passe apparaît dans une fuite de données connue, choisissez-en un autre",

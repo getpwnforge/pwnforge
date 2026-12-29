@@ -210,12 +210,12 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Creates an account without opening a session, or does nothing visible.
-         * @description Answers 202 with no body and no cookie, the same whether the address was
-         *     free, held by a verified account or held by a registration nobody
-         *     confirmed: registration never says whether an address has an account
-         *     (see `auth_service::register`). The address gets the mail: the
-         *     verification link of the new account, or a notice to its holder.
+         * Creates an account without opening a session.
+         * @description Answers 202 with no body and no cookie, and creates the account, whether
+         *     or not another one holds the address: registration never says whether an
+         *     address has an account (see `auth_service::register`). The address gets
+         *     the mail: the verification link of the new account, or a notice to the
+         *     account that verified the address already.
          */
         post: operations["register"];
         delete?: never;
@@ -1869,6 +1869,15 @@ export interface operations {
             };
             /** @description malformed_json or invalid_body: the body is not JSON, or could not be read */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description email_already_confirmed: another account confirmed the address first */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -40,13 +40,13 @@ pub fn router() -> Router<AppState> {
         .route("/email/resend", post(email_resend))
 }
 
-/// Creates an account without opening a session, or does nothing visible.
+/// Creates an account without opening a session.
 ///
-/// Answers 202 with no body and no cookie, the same whether the address was
-/// free, held by a verified account or held by a registration nobody
-/// confirmed: registration never says whether an address has an account
-/// (see `auth_service::register`). The address gets the mail: the
-/// verification link of the new account, or a notice to its holder.
+/// Answers 202 with no body and no cookie, and creates the account, whether
+/// or not another one holds the address: registration never says whether an
+/// address has an account (see `auth_service::register`). The address gets
+/// the mail: the verification link of the new account, or a notice to the
+/// account that verified the address already.
 #[utoipa::path(
     post,
     path = "/api/v1/auth/register",
@@ -470,6 +470,7 @@ async fn password_change(
     responses(
         (status = 204, description = "Email verified"),
         (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
+        (status = 409, description = "email_already_confirmed: another account confirmed the address first", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed, invalid_body, token_invalid, token_expired or token_consumed", body = UnprocessableErrorResponse),
         (status = 429, description = "Rate limited", body = RateLimitedErrorResponse),
@@ -653,9 +654,20 @@ mod tests {
     /// An account with `PASSWORD`, signing in by its username, and its
     /// primary address, verified or not.
     async fn account(db: &DatabaseConnection, verified: bool) -> (Uuid, String, String) {
+        let address = format!("{}@example.test", Uuid::now_v7().simple());
+        let (id, username, _) = account_at(db, &address, verified).await;
+        (id, username, address)
+    }
+
+    /// `account`, at an address of the caller's choice, which other accounts
+    /// can hold too; answers the id of its address in place of the address.
+    async fn account_at(
+        db: &DatabaseConnection,
+        address: &str,
+        verified: bool,
+    ) -> (Uuid, String, Uuid) {
         let id = Uuid::now_v7();
         let username = format!("a{}", &id.simple().to_string()[1..]);
-        let address = format!("{username}@example.test");
         let hash = services::password_service::hash_password(PASSWORD.to_owned())
             .await
             .expect("the password must hash");
@@ -669,10 +681,10 @@ mod tests {
         .insert(db)
         .await
         .expect("the fixture user must insert");
-        user_emails::ActiveModel {
+        let email = user_emails::ActiveModel {
             id: Set(Uuid::now_v7()),
             user_id: Set(id),
-            email: Set(address.clone()),
+            email: Set(address.to_owned()),
             is_primary: Set(true),
             verified_at: Set(verified.then(|| chrono::Utc::now().into())),
             ..Default::default()
@@ -680,23 +692,13 @@ mod tests {
         .insert(db)
         .await
         .expect("the fixture address must insert");
-        (id, username, address)
+        (id, username, email.id)
     }
 
     /// An account, verified, holding `address`: one registered before an
     /// address had to make a mailbox.
     async fn account_holding(db: &DatabaseConnection, address: &str) -> Uuid {
-        let (id, _, _) = account(db, true).await;
-        user_emails::Entity::update_many()
-            .col_expr(
-                user_emails::Column::Email,
-                sea_orm::sea_query::Expr::value(address),
-            )
-            .filter(user_emails::Column::UserId.eq(id))
-            .exec(db)
-            .await
-            .expect("the address must be set");
-        id
+        account_at(db, address, true).await.0
     }
 
     /// Two shapes of address the request's `email` rule takes and no mail
@@ -1602,16 +1604,19 @@ mod tests {
     // ---- Registration ---------------------------------------------------
 
     /// Registration never says whether an address has an account: the same
-    /// answer, the same work and the same timing whether the address is free,
-    /// held by a verified account or held by a registration nobody
-    /// confirmed, and only the address learns which, by mail. Every test runs
+    /// answer, the same work, the same timing and the same account created
+    /// whether the address is free, held by a verified account or held by a
+    /// registration nobody confirmed. Only the address learns which, by mail. Every test runs
     /// in a throwaway database: the shared one has not run its setup, and
     /// registration is closed until it has.
     mod registration {
         use super::*;
-        use crate::test_support::{MailSink, SentMail, in_scratch_database};
+        use crate::test_support::{MailSink, SentMail, app_with_background, in_scratch_database};
         use domain::legal::{CURRENT_PRIVACY_VERSION, CURRENT_TERMS_VERSION};
-        use sea_orm::PaginatorTrait;
+        use domain::types::TokenKind;
+        use sea_orm::{ConnectionTrait, PaginatorTrait, TransactionTrait};
+        use services::auth_token_service;
+        use services::background::BackgroundTasks;
         use std::time::{Duration, Instant};
 
         fn unique_name() -> String {
@@ -1660,6 +1665,39 @@ mod tests {
             (status, headers, body.to_vec())
         }
 
+        /// The work left after an answer depends on who holds the address: it
+        /// does not run beside the caller's next request (see
+        /// `BackgroundTasks::spawn_apart`).
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_work_about_an_address_waits_a_random_while() {
+            in_scratch_database(|db| async move {
+                let background = BackgroundTasks::new();
+                let app = app_with_background(&db, config(), background.clone()).await;
+                let body = async |path: &str| match path {
+                    "register" => registration(&unique_name(), &free_address()),
+                    _ => json!({ "email": free_address(), "turnstile_token": "" }),
+                };
+
+                for path in ["register", "password/forgot"] {
+                    let mut longest = Duration::ZERO;
+                    for _ in 0..6 {
+                        let uri = format!("/api/v1/auth/{path}");
+                        let body = body(path).await;
+                        let (status, _, body) = post(&app, &uri, body, fresh_ip(), None).await;
+                        assert_eq!(status, StatusCode::ACCEPTED, "{path}: {body}");
+                        let answered = tokio::time::Instant::now();
+                        let left = background
+                            .wait_until(answered + Duration::from_secs(10))
+                            .await;
+                        assert_eq!(left, 0);
+                        longest = longest.max(answered.elapsed());
+                    }
+                    assert!(longest > Duration::from_millis(50), "{path}: {longest:?}");
+                }
+            })
+            .await;
+        }
+
         /// An address no mail can go to is refused on its form alone, before
         /// anything else runs: the same status, headers and body whether an
         /// account holds it or not, and no account, no mail.
@@ -1694,6 +1732,23 @@ mod tests {
             .await;
         }
 
+        /// Not the password of the accounts `account` makes.
+        const OTHER: &str = "another-test-password-2!";
+
+        async fn login(app: &axum::Router, identifier: &str) -> (StatusCode, Value) {
+            login_with(app, identifier, PASSWORD).await
+        }
+
+        async fn login_with(
+            app: &axum::Router,
+            identifier: &str,
+            password: &str,
+        ) -> (StatusCode, Value) {
+            let body = login_body(identifier, password, "");
+            let (status, _, body) = post(app, "/api/v1/auth/login", body, fresh_ip(), None).await;
+            (status, body)
+        }
+
         async fn exists(db: &DatabaseConnection, username: &str) -> bool {
             users::Entity::find()
                 .filter(users::Column::Username.eq(username))
@@ -1720,10 +1775,11 @@ mod tests {
         }
 
         /// The same status, headers and body, and no cookie, whether the
-        /// address is free, verified or pending; an account only for the
-        /// free one.
+        /// address is free, verified or pending. Nor does anything that can be
+        /// tried afterwards tell: the username is taken, a sign-in with it
+        /// asks to confirm the address, one with the address is refused.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn the_answer_is_the_same_whether_the_address_is_free_or_taken() {
+        async fn nothing_tells_a_free_address_from_a_taken_one() {
             in_scratch_database(|db| async move {
                 let sink = MailSink::start().await;
                 let app = app_with_config(&db, sink.config()).await;
@@ -1732,9 +1788,12 @@ mod tests {
 
                 let mut answers = Vec::new();
                 let mut usernames = Vec::new();
-                for address in [free_address(), verified, pending] {
+                let addresses = [free_address(), verified, pending];
+                for address in &addresses {
                     let username = unique_name();
-                    answers.push(register(&app, registration(&username, &address)).await);
+                    let mut request = registration(&username, address);
+                    request["password"] = json!(OTHER);
+                    answers.push(register(&app, request).await);
                     usernames.push(username);
                 }
 
@@ -1746,18 +1805,24 @@ mod tests {
                     assert_eq!(answer, &answers[0], "the same answer whatever the address");
                 }
 
-                assert!(
-                    exists(&db, &usernames[0]).await,
-                    "a free address gets its account"
-                );
-                assert!(
-                    !exists(&db, &usernames[1]).await,
-                    "a verified address gets none"
-                );
-                assert!(
-                    !exists(&db, &usernames[2]).await,
-                    "a pending address gets none"
-                );
+                for (username, address) in usernames.iter().zip(&addresses) {
+                    let (again, _, _) =
+                        register(&app, registration(username, &free_address())).await;
+                    assert_eq!(again, StatusCode::CONFLICT, "the username is taken");
+
+                    let (by_name, mut body) = login_with(&app, username, OTHER).await;
+                    assert_eq!(by_name, StatusCode::FORBIDDEN);
+                    let handle = body["resend_token"].take();
+                    assert!(handle.is_string(), "a way to ask for another mail");
+                    assert_eq!(
+                        body,
+                        json!({ "error": "email_not_verified", "resend_token": null })
+                    );
+
+                    let (by_address, body) = login_with(&app, address, OTHER).await;
+                    assert_eq!(by_address, StatusCode::UNAUTHORIZED);
+                    assert_eq!(body, json!({ "error": "invalid_credentials" }));
+                }
 
                 sink.wait_for(3).await;
                 db.close().await.ok();
@@ -1765,9 +1830,9 @@ mod tests {
             .await;
         }
 
-        /// The free address gets its verification link; a verified one, the
-        /// way back in; a pending one, the date it is freed, and never a link
-        /// that would confirm the account holding it.
+        /// An address nobody verified gets the verification link of the new
+        /// account, another registration waiting on it or not; a verified one,
+        /// the way back in, and no link that could confirm anything.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn each_address_gets_its_own_mail_and_nothing_else() {
             in_scratch_database(|db| async move {
@@ -1797,46 +1862,19 @@ mod tests {
                 let [notice] = to(&mails, &verified)[..] else {
                     panic!("one mail to the verified address, got {mails:#?}");
                 };
-                assert_eq!(
-                    notice.subject,
-                    "Someone tried to create an account with your address"
-                );
+                assert_eq!(notice.subject, "Someone registered with your address");
                 assert!(notice.text.contains("http://localhost/login"));
                 assert!(notice.text.contains("http://localhost/forgot-password"));
                 assert!(!notice.text.contains("token"), "no token: {}", notice.text);
 
-                let created_at = users::Entity::find_by_id(pending_id)
-                    .one(&db)
-                    .await
-                    .expect("the lookup must succeed")
-                    .expect("the pending account is still there")
-                    .created_at;
-                let deleted_after = (created_at.with_timezone(&chrono::Utc)
-                    + chrono::Duration::days(7))
-                .format("%Y-%m-%d %H:%M UTC")
-                .to_string();
-                let [notice] = to(&mails, &pending)[..] else {
+                let [other] = to(&mails, &pending)[..] else {
                     panic!("one mail to the pending address, got {mails:#?}");
                 };
-                assert_eq!(notice.subject, "A pending registration uses your address");
-                assert!(
-                    notice.text.contains(&deleted_after),
-                    "the deletion date: {}",
-                    notice.text
-                );
-                assert!(!notice.text.contains("token"), "no token: {}", notice.text);
-                assert!(
-                    !notice.text.contains("/auth/"),
-                    "no auth link: {}",
-                    notice.text
-                );
-                assert!(
-                    !notice.text.contains("/login"),
-                    "no sign-in link: {}",
-                    notice.text
-                );
+                assert_eq!(other.subject, verification.subject);
+                assert!(other.text.contains("/auth/email/verify#token="));
 
-                // Nothing was issued that could confirm, or open, either account.
+                // Nothing was issued that could confirm, or open, the accounts that
+                // were there.
                 for holder in [verified_id, pending_id] {
                     let issued = auth_tokens::Entity::find()
                         .filter(auth_tokens::Column::UserId.eq(holder))
@@ -1851,9 +1889,10 @@ mod tests {
             .await;
         }
 
-        /// The notice goes under the daily cap on unsolicited mail to one
+        /// Every mail goes under the daily cap on unsolicited mail to one
         /// address, the one invitations count against: past it, or with the
-        /// limiter failing, the answer is the same and no mail goes out.
+        /// limiter failing, the answer is the same, no mail goes out, and no
+        /// link is issued that nobody would get.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn the_daily_cap_holds_the_notice_back_and_fails_closed() {
             in_scratch_database(|db| async move {
@@ -1862,18 +1901,21 @@ mod tests {
                 let (_, _, capped) = account(&db, true).await;
                 let (_, _, broken) = account(&db, true).await;
                 let (_, _, control) = account(&db, true).await;
+                let capped_free = free_address();
                 let mut redis = super::redis().await;
-                let _: () = redis
-                    .set_ex(cap_key(&capped), 3, 3600)
-                    .await
-                    .expect("the cap must be filled");
+                for address in [&capped, &capped_free] {
+                    let _: () = redis
+                        .set_ex(cap_key(address), 3, 3600)
+                        .await
+                        .expect("the cap must be filled");
+                }
                 // A value INCR refuses: the limiter answers with an error.
                 let _: () = redis
                     .set_ex(cap_key(&broken), "not-a-number", 3600)
                     .await
                     .expect("the cap must be broken");
 
-                for address in [&capped, &broken, &control] {
+                for address in [&capped, &capped_free, &broken, &control] {
                     let (status, _, _) =
                         register(&app, registration(&unique_name(), address)).await;
                     assert_eq!(
@@ -1894,6 +1936,11 @@ mod tests {
                     [control.as_str()],
                     "only the address under the cap gets mail"
                 );
+                let issued = auth_tokens::Entity::find()
+                    .count(&db)
+                    .await
+                    .expect("the count must succeed");
+                assert_eq!(issued, 0, "no link for a mail that did not go out");
 
                 db.close().await.ok();
             })
@@ -1925,8 +1972,8 @@ mod tests {
             .await;
         }
 
-        /// Two registrations racing for one free address: one account, and
-        /// the same answer to both, the loser's taken address included.
+        /// Two registrations racing for one free address: two accounts, the
+        /// same answer to both, and a link for each.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn two_registrations_racing_for_an_address_get_the_same_answer() {
             in_scratch_database(|db| async move {
@@ -1942,18 +1989,118 @@ mod tests {
 
                 assert_eq!(a.0, StatusCode::ACCEPTED);
                 assert_eq!(a, b, "the same answer to both");
-                let holders = user_emails::Entity::find()
-                    .filter(user_emails::Column::Email.eq(address.clone()))
-                    .count(&db)
-                    .await
-                    .expect("the count must succeed");
-                assert_eq!(holders, 1, "one account holds the address");
-                assert!(
-                    exists(&db, &first).await != exists(&db, &second).await,
-                    "one account in all"
-                );
+                assert!(exists(&db, &first).await && exists(&db, &second).await);
 
                 sink.wait_for(2).await;
+                assert_eq!(to(&sink.settle().await, &address).len(), 2);
+                db.close().await.ok();
+            })
+            .await;
+        }
+
+        async fn confirm(app: &axum::Router, link: &str) -> (StatusCode, Value) {
+            let (status, _, body) = post(
+                app,
+                "/api/v1/auth/email/verify",
+                json!({ "token": link }),
+                fresh_ip(),
+                None,
+            )
+            .await;
+            (status, body)
+        }
+
+        /// The first of two accounts to confirm an address keeps it, even when
+        /// both do at once. The other one learns why, from a link only the
+        /// mailbox got, and otherwise looks like any unconfirmed account: it
+        /// keeps its username and is still asked to confirm.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn one_account_confirms_an_address() {
+            in_scratch_database(|db| async move {
+                let app = app(&db).await;
+                for _ in 0..5 {
+                    let address = free_address();
+                    let mut accounts = Vec::new();
+                    for _ in 0..2 {
+                        let (user, username, email) = account_at(&db, &address, false).await;
+                        let link = auth_token_service::issue(
+                            &db,
+                            user,
+                            email,
+                            TokenKind::EmailVerification,
+                        )
+                        .await
+                        .expect("a link");
+                        accounts.push((username, link));
+                    }
+
+                    let (a, b) =
+                        tokio::join!(confirm(&app, &accounts[0].1), confirm(&app, &accounts[1].1));
+
+                    let taken = (
+                        StatusCode::CONFLICT,
+                        json!({ "error": "email_already_confirmed" }),
+                    );
+                    let (winner, loser) = if a.0 == StatusCode::NO_CONTENT {
+                        assert_eq!(b, taken);
+                        (&accounts[0], &accounts[1])
+                    } else {
+                        assert_eq!((b.0, a), (StatusCode::NO_CONTENT, taken.clone()));
+                        (&accounts[1], &accounts[0])
+                    };
+                    assert_eq!(confirm(&app, &winner.1).await.0, StatusCode::NO_CONTENT);
+                    assert_eq!(confirm(&app, &loser.1).await, taken, "however often");
+                    assert_eq!(login(&app, &winner.0).await.0, StatusCode::OK);
+                    assert_eq!(login(&app, &loser.0).await.0, StatusCode::FORBIDDEN);
+                    assert_eq!(
+                        users::Entity::find()
+                            .filter(users::Column::Username.eq(loser.0.clone()))
+                            .count(&db)
+                            .await
+                            .expect("the count must succeed"),
+                        1
+                    );
+                }
+                db.close().await.ok();
+            })
+            .await;
+        }
+
+        /// The reset request never waits for the address to be looked up: the
+        /// table is locked, and the answer comes back all the same.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_reset_request_is_answered_before_the_address_is_looked_up() {
+            in_scratch_database(|db| async move {
+                let sink = MailSink::start().await;
+                let app = app_with_config(&db, sink.config()).await;
+                let (_, _, verified) = account(&db, true).await;
+                let (_, _, pending) = account(&db, false).await;
+                let lock = db.begin().await.expect("a transaction");
+                lock.execute_unprepared("LOCK TABLE user_emails IN ACCESS EXCLUSIVE MODE")
+                    .await
+                    .expect("the table must lock");
+
+                for address in [&verified, &pending, &free_address()] {
+                    let (status, _, _) = tokio::time::timeout(
+                        Duration::from_secs(3),
+                        post(
+                            &app,
+                            "/api/v1/auth/password/forgot",
+                            json!({ "email": address, "turnstile_token": "" }),
+                            fresh_ip(),
+                            None,
+                        ),
+                    )
+                    .await
+                    .expect("the answer must not wait for the address");
+                    assert_eq!(status, StatusCode::ACCEPTED);
+                }
+                lock.commit().await.expect("the lock is released");
+
+                sink.wait_for(1).await;
+                let mails = sink.settle().await;
+                assert_eq!(mails.len(), 1, "{mails:#?}");
+                assert_eq!(to(&mails, &verified).len(), 1, "the verified address alone");
                 db.close().await.ok();
             })
             .await;

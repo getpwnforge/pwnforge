@@ -11,8 +11,7 @@ pub struct Model {
     #[sea_orm(
         column_type = "custom(\"citext\")",
         select_as = "text",
-        save_as = "citext",
-        unique
+        save_as = "citext"
     )]
     pub email: String,
     pub is_primary: bool,

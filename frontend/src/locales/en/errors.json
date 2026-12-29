@@ -8,6 +8,7 @@
     "email_domain_not_allowed": "This email cannot be used to sign up. Use a valid personal address.",
     "public_signup_disabled": "Sign-ups are closed on this instance",
     "invalid_credentials": "Incorrect email or password",
+    "email_already_confirmed": "Another account has already confirmed this address. Sign in to that account, or reset its password.",
     "email_not_verified": "Verify your email address before signing in. Check your inbox (and spam folder) for the verification email.",
     "invalid_refresh_token": "Your session has expired, sign in again",
     "password_compromised": "This password appears in a known data breach, choose another one",

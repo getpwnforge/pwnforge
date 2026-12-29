@@ -10,8 +10,8 @@ use crate::rate_limit_service::{self, LoginAttempt, LoginReservation, RateLimitD
 use crate::session_service::SessionError;
 use crate::turnstile_service::TurnstileAction;
 use crate::{
-    admin_service, audit_service, auth_token_service, instance_service, known_device,
-    legal_service, token_service, turnstile_service,
+    audit_service, auth_token_service, instance_service, known_device, legal_service,
+    token_service, turnstile_service,
 };
 use chrono::Utc;
 use domain::types::{RevokedReason, TokenKind};
@@ -23,8 +23,8 @@ use domain::{
 use jsonwebtoken::EncodingKey;
 use redis::aio::ConnectionManager;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set,
-    TransactionTrait, prelude::DateTimeWithTimeZone, sea_query::Expr,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
+    Set, TransactionTrait, prelude::DateTimeWithTimeZone, sea_query::Expr,
 };
 use sea_orm::{DbErr, SqlErr};
 use thiserror::Error;
@@ -36,6 +36,10 @@ use uuid::Uuid;
 pub(crate) fn violates(err: &DbErr, constraint: &str) -> bool {
     matches!(err.sql_err(), Some(SqlErr::UniqueConstraintViolation(detail)) if detail.contains(constraint))
 }
+
+/// The partial unique index over the verified addresses: only one account
+/// ever confirms an address, any number can wait on it.
+pub(crate) const VERIFIED_ADDRESS_INDEX: &str = "idx_unique_verified_email";
 
 #[derive(Debug, Error)]
 pub enum AuthError {
@@ -63,6 +67,11 @@ pub enum AuthError {
 
     #[error("email is invalid")]
     InvalidEmail,
+
+    /// Another account confirmed the address first. Only told to whoever
+    /// presents a link mailed to it.
+    #[error("the address was confirmed by another account")]
+    AddressAlreadyConfirmed,
 
     #[error("credentials are invalid")]
     InvalidCredentials,
@@ -131,18 +140,16 @@ impl From<PasswordWriteError> for AuthError {
     }
 }
 
-/// Creates an account, or does nothing visible: the caller gets the same
-/// answer whether the address was free, held by a verified account or held
-/// by a registration nobody confirmed, so registration never says whether
-/// an address has an account. Only the username, which is public, is an
-/// explicit refusal, and it is checked before anything about the address.
+/// Creates an account, whoever holds the address already: an address is
+/// unique once verified, and any number of registrations can wait on it. So
+/// nothing that follows says whether it has an account: not the answer, nor
+/// the time it takes, nor whether the username is now taken, nor how a
+/// sign-in with it is refused. Only the username, which is public, is an
+/// explicit refusal.
 ///
-/// The same work runs in every case, in the same order: the checks, the
-/// Argon2 hash, then the inserts, where the unique constraint on the address
-/// decides. A free address commits; a taken one rolls the same statements
-/// back. The mail goes out afterwards in a task of its own in every case:
-/// the verification link to a new account, or a notice to the holder of a
-/// taken address (see `notify_address_holder`).
+/// Nothing here looks the address up. The mail goes out afterwards in a task
+/// of its own, and only the mailbox learns which case it was (see
+/// `deliver_signup_mail`).
 pub async fn register(
     db: &DatabaseConnection,
     redis: &ConnectionManager,
@@ -181,11 +188,9 @@ pub async fn register(
 
     validate_new_account(db, config, &username, &email, &payload.password).await?;
 
-    // Whatever the address turns out to be: skipping it when the address is
-    // taken would make the answer a hundred milliseconds faster there.
     let password_hash = password_service::hash_password(payload.password).await?;
 
-    let created = insert_account(
+    let (user, email_row) = insert_account(
         db,
         username,
         password_hash,
@@ -197,28 +202,17 @@ pub async fn register(
     .await?;
 
     let db = db.clone();
+    let mut redis = redis.clone();
     let config = config.clone();
-    match created {
-        Some((user, email_row)) => {
-            background.spawn(async move {
-                deliver_verification_link(&db, &config, &user, &email_row).await;
-            });
-        }
-        None => {
-            let mut redis = redis.clone();
-            background.spawn(async move {
-                notify_address_holder(&db, &mut redis, &config, &email).await;
-            });
-        }
-    }
+    background.spawn_apart(async move {
+        deliver_signup_mail(&db, &mut redis, &config, &user, &email_row).await;
+    });
 
     Ok(())
 }
 
 /// The account, its acceptance of the documents and its address, in one
-/// transaction. `None` when the address is taken, the inserts rolled back:
-/// the unique constraint decides, so two registrations racing for one
-/// address end the same way as one registration finding it taken.
+/// transaction.
 async fn insert_account(
     db: &DatabaseConnection,
     username: String,
@@ -227,11 +221,9 @@ async fn insert_account(
     email: &str,
     legal: &LegalAcceptanceInput,
     ctx: &SessionContext,
-) -> Result<Option<(users::Model, user_emails::Model)>, AuthError> {
+) -> Result<(users::Model, user_emails::Model), AuthError> {
     let txn = db.begin().await?;
 
-    // The username first: taken by a registration racing this one, it is
-    // the explicit answer, whatever the address.
     let user = users::ActiveModel {
         id: Set(Uuid::now_v7()),
         username: Set(username),
@@ -251,7 +243,7 @@ async fn insert_account(
 
     legal_service::record_both(&txn, user.id, legal, ctx).await?;
 
-    let inserted = user_emails::ActiveModel {
+    let email_row = user_emails::ActiveModel {
         id: Set(Uuid::now_v7()),
         user_id: Set(user.id),
         email: Set(email.to_owned()),
@@ -259,24 +251,75 @@ async fn insert_account(
         ..Default::default()
     }
     .insert(&txn)
-    .await;
+    .await?;
 
-    match inserted {
-        Ok(email_row) => {
-            txn.commit().await?;
-            Ok(Some((user, email_row)))
+    txn.commit().await?;
+
+    Ok((user, email_row))
+}
+
+/// The one address row that verified `email`, if any.
+async fn verified_address<C: ConnectionTrait>(
+    db: &C,
+    email: &str,
+) -> Result<Option<(user_emails::Model, users::Model)>, DbErr> {
+    Ok(user_emails::Entity::find()
+        .filter(user_emails::Column::Email.eq(email))
+        .filter(user_emails::Column::VerifiedAt.is_not_null())
+        .find_also_related(users::Entity)
+        .one(db)
+        .await?
+        .and_then(|(address, user)| user.map(|user| (address, user))))
+}
+
+/// Mails the address of a new registration: the verification link, or, when
+/// an account already verified that address, a notice to its holder with the
+/// way back in. The registration then waits for a link nobody gets, until the
+/// cleanup deletes it.
+///
+/// Under the cap on unsolicited mail to one mailbox, shared with the
+/// invitations: past it, or without the limiter, no mail goes out. Anyone can
+/// have it sent, as often as they register. It is checked before a link is
+/// issued. Every failure is logged and swallowed: the caller answered long
+/// ago, and the same whatever happens here.
+async fn deliver_signup_mail(
+    db: &DatabaseConnection,
+    redis: &mut ConnectionManager,
+    config: &Config,
+    user: &users::Model,
+    email_row: &user_emails::Model,
+) {
+    let holder = match verified_address(db, &email_row.email).await {
+        Ok(holder) => holder,
+        Err(err) => {
+            tracing::error!(error = ?err, user_id = %user.id, "failed to look up the holder of an address");
+            return;
         }
-        Err(err) if violates(&err, "user_emails_email_key") => {
-            txn.rollback().await?;
-            Ok(None)
+    };
+
+    match rate_limit_service::check_unsolicited_mail_to_address(redis, &email_row.email).await {
+        Ok(RateLimitDecision::Allowed) => {}
+        Ok(RateLimitDecision::Limited { .. }) => {
+            tracing::info!(user_id = %user.id, "sign-up mail not sent: the address reached its daily cap");
+            return;
         }
-        Err(err) => Err(err.into()),
+        Err(err) => {
+            tracing::error!(error = ?err, user_id = %user.id, "sign-up mail limiter unavailable, mail not sent");
+            return;
+        }
+    }
+
+    let Some((address, holder)) = holder else {
+        return deliver_verification_link(db, config, user, email_row).await;
+    };
+    if let Err(err) =
+        email_service::send_signup_notice(config, &address.email, &holder.locale).await
+    {
+        tracing::error!(error = ?err, user_id = %holder.id, "failed to send the sign-up notice");
     }
 }
 
-/// Issues the verification link of a new account and mails it. Every
-/// failure is logged and swallowed: the caller answered long ago, and the
-/// same whatever happens here.
+/// Issues the verification link of a new account and mails it.
 async fn deliver_verification_link(
     db: &DatabaseConnection,
     config: &Config,
@@ -302,78 +345,6 @@ async fn deliver_verification_link(
         email_service::send_email_verification(config, &email_row.email, &user.locale, &token).await
     {
         tracing::error!(error = ?err, user_id = %user.id, "failed to send verification email");
-    }
-}
-
-/// Tells the holder of an address that someone just tried to register with
-/// it, in place of the error that registration no longer gives. A verified
-/// address gets the way back in (sign in, or reset the password); one held
-/// by a registration nobody confirmed gets the date it is deleted and the
-/// address freed, and never that registration's verification link: whoever
-/// reads the mail owns the mailbox, not the account.
-///
-/// Under the cap on unsolicited mail to one address, shared with the
-/// invitations: past it, or without the limiter, no mail goes out. Every
-/// failure is logged and swallowed, as in `deliver_verification_link`.
-async fn notify_address_holder(
-    db: &DatabaseConnection,
-    redis: &mut ConnectionManager,
-    config: &Config,
-    email: &str,
-) {
-    let found = match user_emails::Entity::find()
-        .filter(user_emails::Column::Email.eq(email))
-        .find_also_related(users::Entity)
-        .one(db)
-        .await
-    {
-        Ok(found) => found.and_then(|(address, user)| user.map(|user| (address, user))),
-        Err(err) => {
-            tracing::error!(error = ?err, "failed to look up the holder of a taken address");
-            return;
-        }
-    };
-    // Deleted between the insert that found it taken and here.
-    let Some((address, user)) = found else {
-        return;
-    };
-
-    let notice = if address.verified_at.is_some() {
-        email_service::SignupNotice::ExistingAccount
-    } else {
-        match admin_service::unverified_deletion_date(db, user.id).await {
-            Ok(Some(deleted_after)) => {
-                email_service::SignupNotice::PendingRegistration { deleted_after }
-            }
-            // Unverified, but an account the purge keeps: there is no date
-            // to give, and the way back in needs a verified address.
-            Ok(None) => {
-                tracing::info!(user_id = %user.id, "sign-up notice not sent: the account holding the address is never purged");
-                return;
-            }
-            Err(err) => {
-                tracing::error!(error = ?err, user_id = %user.id, "failed to read the deletion date of a pending registration");
-                return;
-            }
-        }
-    };
-
-    match rate_limit_service::check_unsolicited_mail_to_address(redis, &address.email).await {
-        Ok(RateLimitDecision::Allowed) => {}
-        Ok(RateLimitDecision::Limited { .. }) => {
-            tracing::info!(user_id = %user.id, "sign-up notice not sent: the address reached its daily cap");
-            return;
-        }
-        Err(err) => {
-            tracing::error!(error = ?err, user_id = %user.id, "sign-up notice limiter unavailable, mail not sent");
-            return;
-        }
-    }
-
-    if let Err(err) =
-        email_service::send_signup_notice(config, &address.email, &user.locale, notice).await
-    {
-        tracing::error!(error = ?err, user_id = %user.id, "failed to send the sign-up notice");
     }
 }
 
@@ -536,18 +507,21 @@ fn note_release(released: Result<(), redis::RedisError>) {
     }
 }
 
-/// The account an identifier names, with the address it was named by.
+/// The account an identifier names, with the address it was named by. An
+/// address names the account that verified it and no other: a registration
+/// waiting on it would otherwise make a sign-in with that address and the
+/// registration's password answer differently, and say whether someone else
+/// verified it.
 async fn find_login_account(
     db: &DatabaseConnection,
     submitted: &str,
 ) -> Result<Option<(users::Model, Option<user_emails::Model>)>, DbErr> {
     match LoginIdentifier::parse(submitted) {
-        Some(LoginIdentifier::Address(address)) => Ok(user_emails::Entity::find()
-            .filter(user_emails::Column::Email.eq(normalize_email(&address)))
-            .find_also_related(users::Entity)
-            .one(db)
-            .await?
-            .and_then(|(email, user)| user.map(|user| (user, Some(email))))),
+        Some(LoginIdentifier::Address(address)) => {
+            Ok(verified_address(db, &normalize_email(&address))
+                .await?
+                .map(|(email, user)| (user, Some(email))))
+        }
         Some(LoginIdentifier::Username(username)) => Ok(users::Entity::find()
             .filter(users::Column::Username.eq(username))
             .one(db)
@@ -736,10 +710,9 @@ pub async fn fetch_user(
 /// does not spend the share of the address it names. That window fails
 /// closed, like the IP one: there is nothing to prove underneath.
 ///
-/// The link is issued and mailed in a task of its own, so the answer comes
-/// back as fast for an address with an account as for one without: awaiting
-/// the mail only on the first branch made the response time say which it
-/// was.
+/// Everything about the address happens in a task of its own, its lookup
+/// included, so the answer comes back as fast for an address with an account
+/// as for one without.
 pub async fn password_forgot(
     db: &DatabaseConnection,
     redis: &mut ConnectionManager,
@@ -768,38 +741,23 @@ pub async fn password_forgot(
         }
     }
 
+    let db = db.clone();
+    let config = config.clone();
     let email = normalize_email(email);
+    background.spawn_apart(async move {
+        deliver_reset_link(&db, &config, &email).await;
+    });
 
-    let found = user_emails::Entity::find()
-        .filter(user_emails::Column::Email.eq(email.clone()))
-        .find_also_related(users::Entity)
-        .one(db)
-        .await?
-        .and_then(|(email, user)| user.map(|u| (u, email)));
+    Ok(())
+}
 
-    match found {
-        Some((user, email_row)) => {
-            // Do not reveal whether the email exists. The caller should always get a success response.
-            // Log the attempt for monitoring, but do not return an error to the user.
-            if check_account_suspended(&user).is_some() {
-                tracing::warn!(user_id = %user.id, "password reset requested for suspended account");
-                return Ok(());
-            }
-
-            if email_row.verified_at.is_none() {
-                tracing::warn!(user_id = %user.id, "password reset requested for unverified email");
-                return Ok(());
-            }
-
-            let db = db.clone();
-            let config = config.clone();
-            background.spawn(async move {
-                deliver_reset_link(&db, &config, &user, &email_row).await;
-            });
-        }
-        None => {
-            // Do not reveal whether the email exists. The caller should always get a success response.
-            // Log the attempt for monitoring, but do not return an error to the user.
+/// Issues and mails a reset link to the account that verified `email`, if
+/// there is one and it can be used. Every failure is logged and swallowed: the
+/// caller answered long ago, and the same whatever happens here.
+async fn deliver_reset_link(db: &DatabaseConnection, config: &Config, email: &str) {
+    let (email_row, user) = match verified_address(db, email).await {
+        Ok(Some(found)) => found,
+        Ok(None) => {
             // Hashed, and normalised the same way `rate_limit_service`
             // keys its buckets: without the lowercasing, `Foo@x.com` and
             // `foo@x.com` produce different digests and the repeated-probe
@@ -809,21 +767,20 @@ pub async fn password_forgot(
             // 64 hex characters reads as a bug to whoever next greps the logs,
             // and invites someone to "fix" it back to the plaintext.
             let email_hash = token_service::hash_opaque_token(&email.trim().to_lowercase());
-            tracing::warn!(%email_hash, "password reset requested for non-existent email");
+            tracing::warn!(%email_hash, "password reset requested for an address nobody verified");
+            return;
         }
+        Err(err) => {
+            tracing::error!(error = ?err, "failed to look up the address of a password reset");
+            return;
+        }
+    };
+
+    if check_account_suspended(&user).is_some() {
+        tracing::warn!(user_id = %user.id, "password reset requested for suspended account");
+        return;
     }
 
-    Ok(())
-}
-
-/// Issues and mails a reset link. Every failure is logged and swallowed: the
-/// caller answered long ago, and the same whatever happens here.
-async fn deliver_reset_link(
-    db: &DatabaseConnection,
-    config: &Config,
-    user: &users::Model,
-    email_row: &user_emails::Model,
-) {
     let token = match auth_token_service::issue(db, user.id, email_row.id, TokenKind::PasswordReset)
         .await
     {
@@ -997,42 +954,45 @@ pub async fn password_change(
     )?)
 }
 
-/// Marks an address as verified.
+/// Marks an address as verified. The first account to confirm an address keeps
+/// it: `VERIFIED_ADDRESS_INDEX` decides between two confirming at once. The
+/// others learn it here and nowhere else, and are left to the cleanup of
+/// unverified accounts: deleting them now would free their usernames, which
+/// anyone can see.
+///
+/// Runs under the account's lock, like every write to its links (see
+/// `session_service::lock_user`). A refusal undoes everything, the link's use
+/// included.
 pub async fn verify_email(db: &DatabaseConnection, secret: &str) -> Result<(), AuthError> {
-    let existing =
-        auth_token_service::find(db, secret, domain::types::TokenKind::EmailVerification).await?;
+    let existing = auth_token_service::find(db, secret, TokenKind::EmailVerification).await?;
     let email_id = existing.email_id.ok_or(AuthError::InvalidCredentials)?;
 
-    if existing.used_at.is_some() {
-        let email = user_emails::Entity::find_by_id(email_id)
-            .one(db)
-            .await?
-            .ok_or(AuthError::InvalidCredentials)?;
+    let txn = db.begin().await?;
+    session_service::lock_user(&txn, existing.user_id)
+        .await?
+        .ok_or(AuthError::InvalidCredentials)?;
+    let email = user_emails::Entity::find_by_id(email_id)
+        .one(&txn)
+        .await?
+        .ok_or(AuthError::InvalidCredentials)?;
 
-        // Already verified: the goal state is reached, so this is a success
-        // regardless of the token's own expiry. Refusing here would turn a
-        // double-click on the email link into an error for no benefit.
-        if email.verified_at.is_some() {
-            return Ok(());
-        }
+    // Already verified through this link: the goal state is reached, so this
+    // is a success regardless of the link's own expiry. Refusing here would
+    // turn a double-click on the email link into an error for no benefit.
+    if existing.used_at.is_some() && email.verified_at.is_some() {
+        return Ok(());
     }
 
-    let token =
-        auth_token_service::consume(db, secret, domain::types::TokenKind::EmailVerification)
-            .await?;
+    auth_token_service::consume(&txn, secret, TokenKind::EmailVerification).await?;
 
-    let email_id = token.email_id.ok_or(AuthError::InvalidCredentials)?;
-    user_emails::Entity::find_by_id(email_id)
-        .one(db)
-        .await?
-        .ok_or(AuthError::InvalidCredentials)?;
-    users::Entity::find_by_id(token.user_id)
-        .one(db)
-        .await?
-        .ok_or(AuthError::InvalidCredentials)?;
+    // Only anticipates the index, which PostgreSQL logs an error for: a
+    // refusal reaches it when two accounts confirm at the same moment.
+    if email.verified_at.is_none() && verified_address(&txn, &email.email).await?.is_some() {
+        return Err(AuthError::AddressAlreadyConfirmed);
+    }
 
-    // Idempotent by filtering on NULL: clicking the link twice is not an
-    // error, and the second click must not overwrite the original timestamp.
+    // Filtered on NULL: a second link must not overwrite the original
+    // timestamp.
     //
     // Nothing else happens here. An invitation addressed to this address
     // becomes visible to the account, and stays the account's to accept or
@@ -1043,8 +1003,16 @@ pub async fn verify_email(db: &DatabaseConnection, secret: &str) -> Result<(), A
         .col_expr(user_emails::Column::VerifiedAt, Expr::current_timestamp())
         .filter(user_emails::Column::Id.eq(email_id))
         .filter(user_emails::Column::VerifiedAt.is_null())
-        .exec(db)
-        .await?;
+        .exec(&txn)
+        .await
+        .map_err(|err| {
+            if violates(&err, VERIFIED_ADDRESS_INDEX) {
+                AuthError::AddressAlreadyConfirmed
+            } else {
+                err.into()
+            }
+        })?;
+    txn.commit().await?;
 
     Ok(())
 }

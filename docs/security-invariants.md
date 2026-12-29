@@ -322,25 +322,41 @@ by someone who does not own it is not held for good.
 
 ## Registration never says whether an address has an account
 
-`auth/register` answers `202` with no body and no cookie in three cases that
-must not be told apart: the address is free, it belongs to a verified
-account, or it is held by a registration nobody confirmed. The status, the
-headers, the body and the time it takes are the same. Only the username is
-an explicit refusal (`username_taken`), since usernames are public, and it
-is checked before anything about the address, so a taken username gets the
-same answer whatever address comes with it.
+An address is unique once verified, not once typed: a partial unique index
+covers the verified ones (`idx_unique_verified_email`), and any number of
+registrations can wait on the same address. So `auth/register` creates the
+account whether the address is free, verified by someone else or held by
+another registration, and nothing that follows tells these cases apart:
 
-The same work runs in every case: the Argon2 hash, then the inserts, where
-the unique constraint on the address decides. A free address commits, a
-taken one rolls the same statements back, and two registrations racing for
-one address end the way one finding it taken does. No address is looked up
-beforehand. The mail goes out afterwards in a task of its own, whatever the
-case, and only the address learns which case it was: a new account gets its
-verification link; a verified holder, a notice with plain links to sign in
-and to reset the password; a registration nobody confirmed, the date it is
-deleted and the address freed. That last notice never carries the pending
-account's verification link: whoever reads it owns the mailbox, not that
-account. Both notices count against the daily cap on unsolicited mail.
+- **The answer.** `202`, no body, no cookie, after the same statements and the
+  same commit. Only the username is an explicit refusal (`username_taken`):
+  usernames are public.
+- **The username afterwards.** Taken in every case, for the seven days the
+  cleanup of unverified accounts leaves to confirm.
+- **A sign-in.** With the username, `403 email_not_verified`. With the address,
+  `401`: an address names the account that verified it and no other. Whoever has
+  not confirmed yet signs in with their username, and the text of every `401`
+  says so.
+- **The time taken.** The address is never looked up while someone waits for an
+  answer. That happens in the background task that sends the mail, for
+  `password/forgot` too. The task starts after a random delay
+  (`BackgroundTasks::spawn_apart`): run at once, it slowed the caller's next
+  request by an amount that told whether the address was verified.
+
+A sign-in with a verified address takes about 0.1 ms longer than with an unknown
+one: a row is read. That is accepted, since it takes hundreds of tries on one
+address, from the machine itself, where fifty an hour are allowed. A floor on
+the answer's duration would not hold under load.
+
+Only the mailbox learns which case it was: an address nobody verified gets the
+verification link of the new account, a verified one gets a notice with plain
+links to sign in and to reset the password. Both count against the daily cap on
+unsolicited mail, checked before a link is issued.
+
+The first account to confirm an address keeps it, and the index decides between
+two at once. The others are told (`email_already_confirmed`) by a link that only
+the mailbox received. They are not deleted then: their usernames would become
+free, which anyone can see.
 
 An address no mail can go to (`a..b@example.test`) is refused before all of
 it, with the answer a malformed address gets: `validation_failed`, from its
