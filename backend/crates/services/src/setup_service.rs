@@ -19,10 +19,11 @@ use domain::{
     types::AuditAction,
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter,
-    QuerySelect, Set, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbErr, EntityTrait,
+    QueryFilter, QuerySelect, Set, TransactionTrait,
 };
 use std::str::FromStr;
+use std::sync::{Arc, PoisonError, RwLock};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use uuid::Uuid;
@@ -68,39 +69,62 @@ pub enum SetupError {
     #[error(transparent)]
     Db(#[from] DbErr),
 }
-/// Generated at boot, only when the wizard still has to run.
-///
-/// Held in memory and never persisted: a restart issues a new one, which is
-/// the intended behaviour. `configured` takes precedence when set, for
-/// platforms where the operator cannot read container output.
+
+/// The boot token, held in memory while the wizard has to run and never
+/// persisted: a restart issues a new one, which is the intended behaviour.
+/// Every clone shares it, so forgetting it once closes the wizard everywhere in
+/// the process.
+#[derive(Clone, Default)]
+pub struct BootToken(Arc<RwLock<Option<String>>>);
+
+impl BootToken {
+    pub fn new(secret: String) -> Self {
+        Self(Arc::new(RwLock::new(Some(secret))))
+    }
+
+    /// Compares in constant time: a plain == on a short secret leaks its
+    /// length and its prefix through timing.
+    pub fn verify(&self, presented: &str) -> Result<(), SetupError> {
+        let held = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        // Nothing held means the setup is closed: refuse without comparing.
+        let expected = held.as_deref().ok_or(SetupError::InvalidToken)?;
+
+        if expected.as_bytes().ct_eq(presented.as_bytes()).unwrap_u8() == 1 {
+            Ok(())
+        } else {
+            Err(SetupError::InvalidToken)
+        }
+    }
+
+    /// Once the wizard has run, here or in another instance.
+    pub fn forget(&self) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+/// Issues the boot token, only when the wizard still has to run, and says what
+/// to log about it. `configured` takes precedence when set, for platforms
+/// where the operator cannot read container output: they have it already, so
+/// it stays out of the log, which more people can read than its configuration.
 pub async fn issue_boot_token(
     db: &DatabaseConnection,
-    configured: Option<&str>,
-) -> Result<Option<String>, SetupError> {
+    configured: Option<String>,
+) -> Result<Option<(BootToken, String)>, SetupError> {
     if instance_service::is_setup_completed(db).await? {
         return Ok(None);
     }
 
-    if let Some(token) = configured {
-        return Ok(Some(token.to_string()));
-    }
-
-    let token = token_service::generate_opaque_token().secret;
-
-    Ok(Some(token))
-}
-
-/// Compares in constant time: a plain == on a short secret leaks its length
-/// and its prefix through timing.
-pub fn verify_token(expected: Option<&str>, presented: &str) -> Result<(), SetupError> {
-    // None means the setup is closed: refuse without comparing.
-    let expected = expected.ok_or(SetupError::InvalidToken)?;
-
-    if expected.as_bytes().ct_eq(presented.as_bytes()).unwrap_u8() == 1 {
-        Ok(())
-    } else {
-        Err(SetupError::InvalidToken)
-    }
+    Ok(Some(match configured {
+        Some(token) => (
+            BootToken::new(token),
+            "Instance not set up yet. Open /setup and use the token set in SETUP_TOKEN".to_owned(),
+        ),
+        None => {
+            let token = token_service::generate_opaque_token().secret;
+            let notice = format!("Instance not set up yet. Open /setup and use token: {token}");
+            (BootToken::new(token), notice)
+        }
+    }))
 }
 
 /// Reports the effective email configuration, secrets removed.
@@ -165,16 +189,16 @@ pub async fn validate_admin(
     let email = auth_service::normalize_email(&payload.admin_email);
     let username = payload.admin_username.trim();
 
-    auth_service::validate_new_account(db, config, username, &email, &payload.admin_password)
-        .await?;
+    auth_service::validate_new_names(db, config, username, &email).await?;
     ensure_address_free(db, &email).await?;
+    auth_service::reject_if_compromised(config, &payload.admin_password).await?;
 
     Ok(())
 }
 
 /// Advisory, as the username check is: the unique index over the verified
 /// addresses decides, and `complete` maps it to the same answer.
-async fn ensure_address_free(db: &DatabaseConnection, email: &str) -> Result<(), SetupError> {
+async fn ensure_address_free<C: ConnectionTrait>(db: &C, email: &str) -> Result<(), SetupError> {
     let taken = user_emails::Entity::find()
         .filter(user_emails::Column::Email.eq(email))
         .filter(user_emails::Column::VerifiedAt.is_not_null())
@@ -190,6 +214,12 @@ async fn ensure_address_free(db: &DatabaseConnection, email: &str) -> Result<(),
 }
 
 /// Creates the first administrator and records the instance settings.
+///
+/// Under the lock of the settings, the state of the setup is checked first and
+/// the names second: once the wizard has run, a request that was on its way is
+/// told so and nothing else, rather than whether an account has this username
+/// or this address. What takes long, the breach check and the hash, says
+/// nothing about any account and comes before the lock.
 pub async fn complete(
     db: &DatabaseConnection,
     config: &Config,
@@ -204,17 +234,14 @@ pub async fn complete(
     let username = payload.admin_username.trim().to_owned();
 
     // An instance administrator is not exempt from the rules that apply to
-    // any other account.
-    auth_service::validate_new_account(db, config, &username, &email, &payload.admin_password)
-        .await?;
-    ensure_address_free(db, &email).await?;
-
+    // any other account, here and below.
+    auth_service::reject_if_compromised(config, &payload.admin_password).await?;
     let password_hash = password_service::hash_password(payload.admin_password).await?;
 
     let txn = db.begin().await?;
 
-    // Re-checked inside the lock: two concurrent requests would otherwise
-    // both pass the check outside and create two administrators.
+    // Two concurrent requests both pass the check of the route, and would
+    // create two administrators.
     let settings = instance_settings::Entity::find_by_id(SETTINGS_ID)
         .lock_exclusive()
         .one(&txn)
@@ -224,6 +251,9 @@ pub async fn complete(
     if settings.setup_completed_at.is_some() {
         return Err(SetupError::AlreadyCompleted);
     }
+
+    auth_service::validate_new_names(&txn, config, &username, &email).await?;
+    ensure_address_free(&txn, &email).await?;
 
     let user = users::ActiveModel {
         id: Set(Uuid::now_v7()),

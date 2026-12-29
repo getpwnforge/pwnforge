@@ -1,9 +1,15 @@
 // crates/api/src/middleware/setup.rs
 use crate::{error::AppError, state::AppState};
 use axum::{extract::FromRequestParts, http::request::Parts};
-use services::setup_service::{self, SetupError};
+use services::{instance_service, setup_service::SetupError};
 
-/// Proof that the caller holds the boot token.
+/// Proof that the wizard still has to run and that the caller holds the boot
+/// token.
+///
+/// The database is asked first, whatever the token: it is what knows when
+/// another instance ran the wizard. As the first extractor of a route it answers
+/// before the body is read, so once the setup is done every request gets the
+/// same 404, and none learns from it which username or address has an account.
 ///
 /// An extractor rather than a layer, same reasoning as AuthUser: the
 /// requirement is visible in the handler signature and cannot be forgotten
@@ -17,6 +23,11 @@ impl FromRequestParts<AppState> for SetupToken {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
+        if instance_service::is_setup_completed(&state.db).await? {
+            state.setup_token.forget();
+            return Err(SetupError::AlreadyCompleted.into());
+        }
+
         // A header rather than the body, so GET routes are covered by the
         // same check.
         let presented = parts
@@ -25,8 +36,7 @@ impl FromRequestParts<AppState> for SetupToken {
             .and_then(|v| v.to_str().ok())
             .ok_or(SetupError::InvalidToken)?;
 
-        let expected = state.setup_token.as_ref().map(|t| t.as_str());
-        setup_service::verify_token(expected, presented)?;
+        state.setup_token.verify(presented)?;
 
         Ok(SetupToken)
     }

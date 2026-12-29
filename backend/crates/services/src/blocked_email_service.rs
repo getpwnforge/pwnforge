@@ -4,7 +4,8 @@ use domain::types::BlockSource;
 use sea_orm::{
     ActiveModelTrait,
     ActiveValue::{NotSet, Set},
-    ColumnTrait, DatabaseConnection, DbErr, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DbErr, EntityTrait, PaginatorTrait,
+    QueryFilter, QueryOrder,
     sea_query::OnConflict,
 };
 use thiserror::Error;
@@ -35,8 +36,8 @@ pub enum BlockedEmailError {
 /// Returns [`BlockedEmailError::DomainNotAllowed`] if the domain is blocked, or a
 /// database error if a lookup fails. The caller must surface a generic message:
 /// revealing the reason leaks the contents of the list.
-pub async fn check_domain(
-    db: &DatabaseConnection,
+pub async fn check_domain<C: ConnectionTrait>(
+    db: &C,
     domain: &str,
     block_disposable_emails: bool,
 ) -> Result<(), BlockedEmailError> {
@@ -227,7 +228,7 @@ pub async fn sync_disposable_domains(
 ///
 /// Allowlist entries override the disposable list, which is why this is checked
 /// first. The comparison is case-insensitive: the column is `citext`.
-async fn is_domain_allowed(db: &DatabaseConnection, domain: &str) -> Result<bool, DbErr> {
+async fn is_domain_allowed<C: ConnectionTrait>(db: &C, domain: &str) -> Result<bool, DbErr> {
     let count = allowed_emails_domains::Entity::find_by_id(domain)
         .count(db)
         .await?;
@@ -239,8 +240,8 @@ async fn is_domain_allowed(db: &DatabaseConnection, domain: &str) -> Result<bool
 ///
 /// `source` narrows the lookup to a single origin, or checks every block when
 /// `None`. The comparison is case-insensitive: the column is `citext`.
-async fn is_domain_blocked(
-    db: &DatabaseConnection,
+async fn is_domain_blocked<C: ConnectionTrait>(
+    db: &C,
     domain: &str,
     source: Option<BlockSource>,
 ) -> Result<bool, DbErr> {

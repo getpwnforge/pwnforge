@@ -2993,16 +2993,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SimpleErrorResponse"];
-                };
-            };
-            /** @description Setup already completed */
+            /** @description not_found: the setup has already run, or the x-setup-token header is missing or wrong */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -3076,16 +3067,7 @@ export interface operations {
                     "application/json": components["schemas"]["EmailConfigResponse"];
                 };
             };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SimpleErrorResponse"];
-                };
-            };
-            /** @description Setup already completed */
+            /** @description not_found: the setup has already run, or the x-setup-token header is missing or wrong */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -3154,16 +3136,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SimpleErrorResponse"];
-                };
-            };
-            /** @description Setup already completed */
+            /** @description not_found: the setup has already run, or the x-setup-token header is missing or wrong */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -3248,16 +3221,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SimpleErrorResponse"];
-                };
-            };
-            /** @description Setup already completed */
+            /** @description not_found: the setup has already run, or the x-setup-token header is missing or wrong */
             404: {
                 headers: {
                     [name: string]: unknown;

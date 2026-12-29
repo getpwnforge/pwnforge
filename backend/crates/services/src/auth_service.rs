@@ -1237,12 +1237,24 @@ pub fn suspension_error(
     }
 }
 
-pub(crate) async fn validate_new_account(
+/// The rules of a new account: its names, then its password.
+async fn validate_new_account(
     db: &DatabaseConnection,
     config: &Config,
     username: &str,
     email: &str,
     password: &str,
+) -> Result<(), AuthError> {
+    validate_new_names(db, config, username, email).await?;
+    reject_if_compromised(config, password).await
+}
+
+/// Whether an account may be created under this username and at this address.
+pub(crate) async fn validate_new_names<C: ConnectionTrait>(
+    db: &C,
+    config: &Config,
+    username: &str,
+    email: &str,
 ) -> Result<(), AuthError> {
     if is_reserved_username(db, username).await? {
         return Err(AuthError::UsernameReserved);
@@ -1263,12 +1275,10 @@ pub(crate) async fn validate_new_account(
         return Err(AuthError::UsernameTaken);
     }
 
-    reject_if_compromised(config, password).await?;
-
     Ok(())
 }
 
-pub async fn is_reserved_username(db: &DatabaseConnection, username: &str) -> Result<bool, DbErr> {
+async fn is_reserved_username<C: ConnectionTrait>(db: &C, username: &str) -> Result<bool, DbErr> {
     reserved_usernames::Entity::find_by_id(username)
         .one(db)
         .await
@@ -1284,7 +1294,7 @@ pub fn normalize_email(raw: &str) -> String {
     }
 }
 
-pub async fn username_exists(db: &DatabaseConnection, username: &str) -> Result<bool, DbErr> {
+async fn username_exists<C: ConnectionTrait>(db: &C, username: &str) -> Result<bool, DbErr> {
     users::Entity::find()
         .filter(users::Column::Username.eq(username))
         .one(db)
@@ -1342,7 +1352,10 @@ pub async fn primary_email(
         .await
 }
 
-async fn reject_if_compromised(config: &Config, password: &str) -> Result<(), AuthError> {
+pub(crate) async fn reject_if_compromised(
+    config: &Config,
+    password: &str,
+) -> Result<(), AuthError> {
     if !config.check_pwned_passwords {
         return Ok(());
     }

@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use services::avatar_service;
 use services::background::{BackgroundTasks, Shutdown};
-use services::setup_service;
+use services::setup_service::{self, BootToken};
 use services::storage_service::{ObjectStore, S3Store};
 
 #[tokio::main]
@@ -35,7 +35,7 @@ async fn main() -> anyhow::Result<()> {
     // Initialize logging
     middleware::tracing::init_tracing();
 
-    let config = Config::from_env()?;
+    let mut config = Config::from_env()?;
     let port = config.port;
 
     // warn! rather than a refusal: a local instance runs on plain HTTP.
@@ -79,13 +79,17 @@ async fn main() -> anyhow::Result<()> {
         )
     })?;
 
-    let setup_token = setup_service::issue_boot_token(&db, config.setup_token.as_deref()).await?;
-
-    if let Some(token) = &setup_token {
-        // warn! rather than info!: the operator must not miss it, and it is
-        // the one line that matters on a first boot.
-        tracing::warn!("Instance not set up yet. Open /setup and use token: {token}");
-    }
+    // Taken out of the configuration: `BootToken` forgets its own once the
+    // wizard has run, and must hold the only copy.
+    let setup_token = match setup_service::issue_boot_token(&db, config.setup_token.take()).await? {
+        Some((token, notice)) => {
+            // warn! rather than info!: the operator must not miss it, and
+            // it is the one line that matters on a first boot.
+            tracing::warn!("{notice}");
+            token
+        }
+        None => BootToken::default(),
+    };
 
     let grace = Duration::from_secs(config.shutdown_grace_secs);
     // Installed before anything listens: as PID 1 in its container, the
@@ -100,7 +104,7 @@ async fn main() -> anyhow::Result<()> {
         redis,
         config: Arc::new(config),
         jwt_keys: Arc::new(state::JwtKeys { encoding, decoding }),
-        setup_token: setup_token.map(Arc::new),
+        setup_token,
         storage: Arc::new(storage),
         avatar_uploads: &avatar_service::UPLOADS,
         background: background.clone(),

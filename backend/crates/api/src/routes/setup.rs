@@ -27,7 +27,7 @@ use services::{
     audit_service::AuditContext,
     email_service, instance_service,
     rate_limit_service::{self, RateLimitDecision},
-    setup_service::{self, SetupError},
+    setup_service,
 };
 use std::net::{IpAddr, SocketAddr};
 use validator::Validate;
@@ -67,17 +67,13 @@ async fn status(State(state): State<AppState>) -> Result<Json<SetupStatusRespons
     tag = "Setup",
     responses(
         (status = 200, description = "Email configuration", body = EmailConfigResponse),
-        (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
-        (status = 404, description = "Setup already completed", body = SimpleErrorResponse),
+        (status = 404, description = "not_found: the setup has already run, or the x-setup-token header is missing or wrong", body = SimpleErrorResponse),
     )
 )]
 async fn email_config(
     State(state): State<AppState>,
     _token: SetupToken,
 ) -> Result<Json<EmailConfigResponse>, AppError> {
-    // The extractor covers the token, not the state of the instance.
-    ensure_pending(&state).await?;
-
     Ok(Json(setup_service::email_config(&state.config)))
 }
 
@@ -93,8 +89,7 @@ async fn email_config(
     responses(
         (status = 204, description = "Test email sent"),
         (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
-        (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
-        (status = 404, description = "Setup already completed", body = SimpleErrorResponse),
+        (status = 404, description = "not_found: the setup has already run, or the x-setup-token header is missing or wrong", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed or invalid_body; an address no mail can go to (a..b@example.test, a@[127.0.0.1]) is validation_failed, as a malformed one", body = UnprocessableErrorResponse),
         (status = 429, description = "Rate limited", body = RateLimitedErrorResponse),
@@ -109,8 +104,6 @@ async fn test_email(
     ConnectInfo(remote): ConnectInfo<SocketAddr>,
     JsonBody(payload): JsonBody<TestEmailRequest>,
 ) -> Result<Response, AppError> {
-    ensure_pending(&state).await?;
-
     payload.validate()?;
     require_mailbox("to", &payload.to)?;
 
@@ -155,8 +148,7 @@ async fn test_email(
     responses(
         (status = 204, description = "Admin credentials valid"),
         (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
-        (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
-        (status = 404, description = "Setup already completed", body = SimpleErrorResponse),
+        (status = 404, description = "not_found: the setup has already run, or the x-setup-token header is missing or wrong", body = SimpleErrorResponse),
         (status = 409, description = "username_taken, username_reserved or admin_email_taken: the username or the address is already an account's", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed, invalid_body, invalid_email, email_domain_not_allowed or password_compromised; an address no mail can go to (a..b@example.test, a@[127.0.0.1]) is validation_failed, as a malformed one", body = UnprocessableErrorResponse),
@@ -171,8 +163,6 @@ async fn validate_admin(
     ConnectInfo(remote): ConnectInfo<SocketAddr>,
     JsonBody(payload): JsonBody<ValidateAdminRequest>,
 ) -> Result<StatusCode, AppError> {
-    ensure_pending(&state).await?;
-
     payload.validate()?;
     require_mailbox("admin_email", &payload.admin_email)?;
 
@@ -208,8 +198,7 @@ async fn validate_admin(
     responses(
         (status = 201, description = "Setup completed", body = UserResponse),
         (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
-        (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
-        (status = 404, description = "Setup already completed", body = SimpleErrorResponse),
+        (status = 404, description = "not_found: the setup has already run, or the x-setup-token header is missing or wrong", body = SimpleErrorResponse),
         (status = 409, description = "username_taken, username_reserved or admin_email_taken: the username or the address is already an account's", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed, invalid_body, invalid_timezone, invalid_email, email_domain_not_allowed or password_compromised; an address no mail can go to (a..b@example.test, a@[127.0.0.1]) is validation_failed, as a malformed one", body = UnprocessableErrorResponse),
@@ -244,6 +233,7 @@ async fn complete(
     let ctx = audit_context(&headers, client_ip);
 
     let (user, email) = setup_service::complete(&state.db, &state.config, &ctx, payload).await?;
+    state.setup_token.forget();
 
     Ok((StatusCode::CREATED, Json(UserResponse::new(user, email))))
 }
@@ -262,19 +252,6 @@ fn audit_context(headers: &HeaderMap, client_ip: Option<IpAddr>) -> AuditContext
         ip_address: client_ip.map(IpNetwork::from),
         user_agent,
     }
-}
-
-/// Refuses once the wizard has run.
-///
-/// 404 rather than 403: the setup surface should not be advertised at all
-/// after initialisation, and the token extractor cannot know the state of the
-/// instance.
-async fn ensure_pending(state: &AppState) -> Result<(), AppError> {
-    if instance_service::is_setup_completed(&state.db).await? {
-        return Err(SetupError::AlreadyCompleted.into());
-    }
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -299,13 +276,15 @@ mod tests {
         format!("a{}", &Uuid::now_v7().simple().to_string()[1..])
     }
 
-    async fn post(app: &axum::Router, uri: &str, body: Value) -> (StatusCode, Value) {
+    type Answer = (StatusCode, Vec<u8>);
+
+    async fn call(app: &axum::Router, method: &str, uri: &str, body: &str, token: &str) -> Answer {
         let mut request = Request::builder()
-            .method("POST")
+            .method(method)
             .uri(uri)
             .header("content-type", "application/json")
-            .header("x-setup-token", TOKEN)
-            .body(Body::from(body.to_string()))
+            .header("x-setup-token", token)
+            .body(Body::from(body.to_owned()))
             .expect("request must build");
         request
             .extensions_mut()
@@ -319,6 +298,11 @@ mod tests {
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("the body must be readable");
+        (status, bytes.to_vec())
+    }
+
+    async fn post(app: &axum::Router, uri: &str, body: Value) -> (StatusCode, Value) {
+        let (status, bytes) = call(app, "POST", uri, &body.to_string(), TOKEN).await;
         let body = if bytes.is_empty() {
             Value::Null
         } else {
@@ -458,6 +442,83 @@ mod tests {
             let (status, body) = post(&app, "/api/v1/setup", setup(&username, &email)).await;
             assert_eq!(status, StatusCode::CREATED, "{body}");
             assert!(setup_done(&db).await, "the setup has run");
+        })
+        .await;
+    }
+
+    const ROUTES: [(&str, &str); 4] = [
+        ("GET", "/api/v1/setup/email-config"),
+        ("POST", "/api/v1/setup/test-email"),
+        ("POST", "/api/v1/setup/validate-admin"),
+        ("POST", "/api/v1/setup"),
+    ];
+
+    /// Once the wizard has run, the token that ran it gets what a wrong one
+    /// gets, on every route and whatever the body: a taken username, a taken
+    /// address, a free one, or no JSON at all. An instance that did not run it
+    /// itself, and still holds the token, answers the same.
+    #[tokio::test]
+    async fn a_finished_setup_says_nothing_to_the_token_that_ran_it() {
+        in_database_before_setup(|db| async move {
+            let ran_it = app_with_setup_token(&db, TOKEN).await;
+            let another = app_with_setup_token(&db, TOKEN).await;
+            let (username, email) = (name(), format!("{}@example.test", name()));
+            let before = call(&another, "GET", ROUTES[0].1, "", TOKEN).await;
+            assert_eq!(before.0, StatusCode::OK, "control: the token is good");
+            let (status, _) = post(&ran_it, "/api/v1/setup", setup(&username, &email)).await;
+            assert_eq!(status, StatusCode::CREATED);
+
+            let free = format!("{}@example.test", name());
+            let bodies = [
+                setup(&username, &free).to_string(),
+                setup(&name(), &email).to_string(),
+                setup(&name(), &free).to_string(),
+                "not json".to_owned(),
+            ];
+            let refused = (StatusCode::NOT_FOUND, br#"{"error":"not_found"}"#.to_vec());
+            for app in [&another, &ran_it] {
+                for (method, uri) in ROUTES {
+                    for body in &bodies {
+                        for token in [TOKEN, "wrong"] {
+                            let answer = call(app, method, uri, body, token).await;
+                            assert_eq!(answer, refused, "{method} {uri} {body}");
+                        }
+                    }
+                }
+            }
+        })
+        .await;
+    }
+
+    /// The token is not kept past its use: with the setup marked as still to run
+    /// again, by a restored database for instance, neither the instance that ran
+    /// it nor one that only saw it done takes it any more.
+    #[tokio::test]
+    async fn the_token_is_forgotten_once_the_setup_has_run() {
+        in_database_before_setup(|db| async move {
+            let ran_it = app_with_setup_token(&db, TOKEN).await;
+            let saw_it = app_with_setup_token(&db, TOKEN).await;
+            let fresh = app_with_setup_token(&db, TOKEN).await;
+            let email = format!("{}@example.test", name());
+            let (status, _) = post(&ran_it, "/api/v1/setup", setup(&name(), &email)).await;
+            assert_eq!(status, StatusCode::CREATED);
+            let (method, uri) = ROUTES[0];
+            call(&saw_it, method, uri, "", TOKEN).await;
+
+            instance_settings::ActiveModel {
+                id: Set(SETTINGS_ID),
+                setup_completed_at: Set(None),
+                ..Default::default()
+            }
+            .update(&db)
+            .await
+            .expect("the settings update");
+
+            assert_eq!(call(&fresh, method, uri, "", TOKEN).await.0, StatusCode::OK);
+            for app in [&ran_it, &saw_it] {
+                let (status, _) = call(app, method, uri, "", TOKEN).await;
+                assert_eq!(status, StatusCode::NOT_FOUND);
+            }
         })
         .await;
     }

@@ -211,3 +211,64 @@ async fn a_username_taken_during_the_setup_refuses_it() {
     })
     .await;
 }
+
+/// The wizard has run already: a late request is told so, never that its
+/// username or its address has an account.
+#[tokio::test]
+async fn a_finished_setup_is_all_a_late_request_learns() {
+    in_scratch_database(|db| async move {
+        migrated(&db).await;
+        let (username, address) = (name(), format!("{}@example.test", name()));
+        complete(&db, request(&username, &address))
+            .await
+            .expect("the setup runs");
+
+        for (username, address) in [
+            (username, "free@example.test".to_owned()),
+            (name(), address),
+            (name(), "free@example.test".to_owned()),
+        ] {
+            let outcome = complete(&db, request(&username, &address)).await;
+            assert!(
+                matches!(outcome, Err(SetupError::AlreadyCompleted)),
+                "{outcome:?}"
+            );
+        }
+        db.close().await.ok();
+    })
+    .await;
+}
+
+/// The log is read by more people than the configuration: a token the operator
+/// set is not repeated there. One generated at boot has nowhere else to go.
+#[tokio::test]
+async fn only_a_generated_token_is_announced() {
+    in_scratch_database(|db| async move {
+        migrated(&db).await;
+        let configured = "a-token-the-operator-chose-0123456789";
+
+        let (token, notice) = setup_service::issue_boot_token(&db, Some(configured.to_owned()))
+            .await
+            .expect("a token")
+            .expect("the setup is to run");
+        assert!(token.verify(configured).is_ok());
+        assert!(!notice.contains(configured), "{notice}");
+
+        let (token, notice) = setup_service::issue_boot_token(&db, None)
+            .await
+            .expect("a token")
+            .expect("the setup is to run");
+        let announced = notice.rsplit(' ').next().expect("a last word");
+        assert!(token.verify(announced).is_ok(), "{notice}");
+
+        complete(&db, request(&name(), "operator@example.test"))
+            .await
+            .expect("the setup runs");
+        let after = setup_service::issue_boot_token(&db, Some(configured.to_owned()))
+            .await
+            .expect("the settings read");
+        assert!(after.is_none(), "no token once it has run");
+        db.close().await.ok();
+    })
+    .await;
+}

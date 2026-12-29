@@ -392,8 +392,18 @@ one and a free one the same.
 Two places still tell. Inviting by address answers `AlreadyMember` when a
 member of the inviter's own team or workspace has that address verified,
 which tells the inviter which address one of their members holds. The setup
-wizard, behind its token and before any account can exist, names a taken
-address (`admin_email_taken`).
+wizard, behind its token and while it still has to run, names a taken address
+(`admin_email_taken`).
+
+Once it has run, the token that ran it must not become a way to ask. So
+`SetupToken`, the first extractor of every setup route but `setup/status`, reads
+the state of the setup in the database before it looks at the token, and answers
+the same `404` before the body is read. The database decides, since another
+instance may have run the wizard. `setup_service::complete` does it again under
+the lock of the settings, before any rule about names, for the requests that
+were already on their way. The token itself is dropped from memory
+(`BootToken::forget`), and one the operator set is never logged: only a
+generated one is, having nowhere else to go.
 
 ## Only nginx decides the client's address
 

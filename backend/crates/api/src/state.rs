@@ -4,6 +4,7 @@ use redis::aio::ConnectionManager;
 use sea_orm::DatabaseConnection;
 use services::background::BackgroundTasks;
 use services::config::Config;
+use services::setup_service::BootToken;
 use services::storage_service::ObjectStore;
 use services::work_slots::WorkSlots;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ pub struct AppState {
     pub redis: ConnectionManager,
     pub config: Arc<Config>,
     pub jwt_keys: Arc<JwtKeys>,
-    pub setup_token: Option<Arc<String>>,
+    pub setup_token: BootToken,
     /// Built once at boot and shared. The S3 client holds its own connection
     /// pool, so rebuilding it per request would throw that away.
     pub storage: Arc<ObjectStore>,

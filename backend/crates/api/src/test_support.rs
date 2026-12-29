@@ -15,6 +15,7 @@ use sea_orm::{ActiveModelTrait, ConnectionTrait, Database, Set};
 use services::avatar_service;
 use services::background::BackgroundTasks;
 use services::config::{Config, EmailBackend, SmtpTls, StorageConfig};
+use services::setup_service::BootToken;
 use services::storage_service::{
     AvatarKind, AvatarSize, Bucket, ObjectStore, S3Store, StorageError, avatar_key,
 };
@@ -217,7 +218,14 @@ pub(crate) async fn app_with_background(
     config: Config,
     background: BackgroundTasks,
 ) -> axum::Router {
-    build_app(db, config, background, None, &avatar_service::UPLOADS).await
+    build_app(
+        db,
+        config,
+        background,
+        BootToken::default(),
+        &avatar_service::UPLOADS,
+    )
+    .await
 }
 
 /// `app`, on an instance whose setup still runs and takes `token`.
@@ -229,7 +237,7 @@ pub(crate) async fn app_with_setup_token(
         db,
         config(),
         BackgroundTasks::new(),
-        Some(Arc::new(token.to_owned())),
+        BootToken::new(token.to_owned()),
         &avatar_service::UPLOADS,
     )
     .await
@@ -241,14 +249,21 @@ pub(crate) async fn app_with_avatar_uploads(
     db: &sea_orm::DatabaseConnection,
     slots: &'static WorkSlots,
 ) -> axum::Router {
-    build_app(db, config(), BackgroundTasks::new(), None, slots).await
+    build_app(
+        db,
+        config(),
+        BackgroundTasks::new(),
+        BootToken::default(),
+        slots,
+    )
+    .await
 }
 
 async fn build_app(
     db: &sea_orm::DatabaseConnection,
     config: Config,
     background: BackgroundTasks,
-    setup_token: Option<Arc<String>>,
+    setup_token: BootToken,
     avatar_uploads: &'static WorkSlots,
 ) -> axum::Router {
     let db = db.clone();

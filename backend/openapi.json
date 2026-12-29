@@ -1421,18 +1421,8 @@
               }
             }
           },
-          "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SimpleErrorResponse"
-                }
-              }
-            }
-          },
           "404": {
-            "description": "Setup already completed",
+            "description": "not_found: the setup has already run, or the x-setup-token header is missing or wrong",
             "content": {
               "application/json": {
                 "schema": {
@@ -1512,18 +1502,8 @@
               }
             }
           },
-          "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SimpleErrorResponse"
-                }
-              }
-            }
-          },
           "404": {
-            "description": "Setup already completed",
+            "description": "not_found: the setup has already run, or the x-setup-token header is missing or wrong",
             "content": {
               "application/json": {
                 "schema": {
@@ -1598,18 +1578,8 @@
               }
             }
           },
-          "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SimpleErrorResponse"
-                }
-              }
-            }
-          },
           "404": {
-            "description": "Setup already completed",
+            "description": "not_found: the setup has already run, or the x-setup-token header is missing or wrong",
             "content": {
               "application/json": {
                 "schema": {
@@ -1703,18 +1673,8 @@
               }
             }
           },
-          "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SimpleErrorResponse"
-                }
-              }
-            }
-          },
           "404": {
-            "description": "Setup already completed",
+            "description": "not_found: the setup has already run, or the x-setup-token header is missing or wrong",
             "content": {
               "application/json": {
                 "schema": {
