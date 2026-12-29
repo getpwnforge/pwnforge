@@ -19,14 +19,15 @@ use domain::entities::{
     team_members, teams, users, workspace_members, workspaces,
 };
 use migration::MigratorTrait;
-use sea_orm::sea_query::{LockType, OnConflict};
+use sea_orm::sea_query::{LockBehavior, LockType, OnConflict};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Unchanged, ColumnTrait, ConnectionTrait, DatabaseConnection,
     DbBackend, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set, Statement, TransactionTrait,
 };
 use serde_json::{Value, json};
 use services::activity_service::{self, ActivityEvent};
-use services::challenge_service::{self as challenge, ChallengeError};
+use services::challenge_service::{self as challenge, ChallengeError, MAX_TAGS_PER_CHALLENGE};
+use services::tag_service::{self, TagSetError};
 use services::workspace_service::WorkspaceError;
 use uuid::Uuid;
 
@@ -298,6 +299,11 @@ async fn insert_tag<C: ConnectionTrait>(db: &C, workspace: Option<Uuid>, slug: &
     .id
 }
 
+/// A slug no other tag has. The system ones are shared by the whole database.
+fn unique_tag() -> String {
+    format!("t{}", &Uuid::new_v4().simple().to_string()[..20])
+}
+
 /// A tag put on a challenge behind the service's back.
 async fn link<C: ConnectionTrait>(db: &C, challenge: Uuid, tag: Uuid) {
     challenge_tags::ActiveModel {
@@ -359,10 +365,11 @@ enum Op {
     Unsolve,
     Assign,
     Unassign,
+    SetTags,
     Delete,
 }
 
-const OPS: [Op; 9] = [
+const OPS: [Op; 10] = [
     Op::Get,
     Op::Create,
     Op::Update,
@@ -371,6 +378,7 @@ const OPS: [Op; 9] = [
     Op::Unsolve,
     Op::Assign,
     Op::Unassign,
+    Op::SetTags,
     Op::Delete,
 ];
 
@@ -426,6 +434,12 @@ async fn attempt(
                 .await
                 .expect("the boss assigns");
             challenge::unassign(db, workspace, actor, &slug, assignee)
+                .await
+                .map(drop)
+        }
+        Op::SetTags => {
+            let tag = insert_tag(db, Some(workspace), &unique_tag()).await;
+            challenge::set_tags(db, workspace, actor, &slug, &[tag])
                 .await
                 .map(drop)
         }
@@ -670,6 +684,12 @@ async fn an_archived_workspace_refuses_every_write() {
                 .map(drop),
         ),
         (
+            "set_tags",
+            challenge::set_tags(&db, ws, by, &open.slug, &[])
+                .await
+                .map(drop),
+        ),
+        (
             "delete",
             challenge::delete_challenge(&db, ws, by, &open.slug).await,
         ),
@@ -776,6 +796,12 @@ async fn refusals_come_in_the_documented_order() {
         matches!(missing, Err(ChallengeError::InvalidPoints)),
         "the input comes before the challenge, got {missing:?}"
     );
+    let (ws, by, unknown) = (open.workspace, open.member, [Uuid::now_v7()]);
+    let missing = challenge::set_tags(&db, ws, by, "no-such-challenge", &unknown).await;
+    assert!(
+        matches!(missing, Err(ChallengeError::Tags(TagSetError::UnknownTag))),
+        "the tags are input too, got {missing:?}"
+    );
     let unsolved = create(&db, open.workspace, open.captain, "Unsolved").await;
     let not_mine =
         challenge::unsolve_challenge(&db, open.workspace, open.member, &unsolved.slug).await;
@@ -838,7 +864,8 @@ async fn after_the_end_metadata_writes_are_locked() {
     }
 }
 
-/// After the end, status, solve, unsolve and assignment stay open.
+/// After the end, status, solve, unsolve, assignment and tags stay open: the
+/// feed can then hold a `challenge.updated` dated after `ends_at`.
 #[tokio::test]
 async fn after_the_end_progress_writes_stay_open() {
     let db = connect().await;
@@ -870,6 +897,14 @@ async fn after_the_end_progress_writes_stay_open() {
     challenge::unsolve_challenge(&db, ws, by, slug)
         .await
         .expect("unsolve");
+    let tag = insert_tag(&db, Some(ws), "after").await;
+    let tagged = challenge::set_tags(&db, ws, by, slug, &[tag])
+        .await
+        .expect("tags");
+    assert_eq!(
+        dated(&db, open.id, "challenge.updated").await,
+        tagged.updated_at
+    );
 }
 
 /// With the setting off, an ended event locks nothing.
@@ -1280,6 +1315,10 @@ async fn nul_in_a_category_or_a_slug_names_nothing() {
                 .map(drop),
         ),
         (
+            "set_tags",
+            challenge::set_tags(&db, ws, by, slug, &[]).await.map(drop),
+        ),
+        (
             "delete",
             challenge::delete_challenge(&db, ws, by, slug).await,
         ),
@@ -1581,6 +1620,10 @@ async fn every_write_records_one_event() {
     challenge::unassign(&db, ws, by, slug, w.member2)
         .await
         .expect("unassign");
+    let tag = insert_tag(&db, Some(ws), "feed").await;
+    challenge::set_tags(&db, ws, by, slug, &[tag])
+        .await
+        .expect("tags");
     challenge::delete_challenge(&db, ws, by, slug)
         .await
         .expect("delete");
@@ -1600,6 +1643,7 @@ async fn every_write_records_one_event() {
         ("challenge.unsolved", json!({"solved_by": w.member})),
         ("challenge.assigned", json!({"user_id": w.member2})),
         ("challenge.unassigned", json!({"user_id": w.member2})),
+        ("challenge.updated", json!({"fields": ["tags"]})),
         (
             "challenge.deleted",
             json!({"name": "Feed 2", "category": "pwn"}),
@@ -1675,6 +1719,12 @@ async fn a_failed_event_write_rolls_the_change_back() {
         ensure_categories(&db).await;
         let owner = create_user(&db).await;
         let workspace = create_workspace(&db, None, Some(owner), Settings::default()).await;
+        let made = create(&db, workspace, owner, "Before").await;
+        let (kept, refused_tag) = (
+            insert_tag(&db, Some(workspace), "kept").await,
+            insert_tag(&db, Some(workspace), "refused").await,
+        );
+        link(&db, made.id, kept).await;
         for sql in [
             "CREATE FUNCTION refuse_activity() RETURNS trigger LANGUAGE plpgsql AS \
              $$ BEGIN RAISE EXCEPTION 'activity refused by the test'; END $$",
@@ -1696,10 +1746,22 @@ async fn a_failed_event_write_rolls_the_change_back() {
             .all(&db)
             .await
             .expect("readable");
-        assert!(
-            left.is_empty(),
-            "the challenge must not outlive its line: {left:?}"
+        assert_eq!(
+            left.iter().map(|row| row.id).collect::<Vec<_>>(),
+            [made.id],
+            "the challenge must not outlive its line"
         );
+
+        let refused = challenge::set_tags(&db, workspace, owner, &made.slug, &[refused_tag]).await;
+        assert!(
+            matches!(refused, Err(ChallengeError::Db(_))),
+            "got {refused:?}"
+        );
+        let read = challenge::get_challenge(&db, workspace, owner, &made.slug)
+            .await
+            .expect("readable");
+        assert_eq!(slugs(&read), ["kept"], "nor the tags outlive theirs");
+        assert_eq!(read.updated_at, made.updated_at);
         db.close().await.ok();
     })
     .await;
@@ -1757,6 +1819,10 @@ async fn a_challenge_is_reached_only_through_its_workspace() {
             challenge::assign(&db, ws, by, slug, w.member)
                 .await
                 .map(drop),
+        ),
+        (
+            "set_tags",
+            challenge::set_tags(&db, ws, by, slug, &[]).await.map(drop),
         ),
         (
             "delete",
@@ -2079,6 +2145,23 @@ async fn a_row_and_its_line_carry_the_same_instant() {
     );
 }
 
+/// Setting the tags touches the challenge, at the instant of its line.
+#[tokio::test]
+async fn a_set_of_the_tags_and_its_line_carry_the_same_instant() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let made = create(&db, w.workspace, w.member, "Instants").await;
+    let tag = insert_tag(&db, Some(w.workspace), "now").await;
+    let tagged = challenge::set_tags(&db, w.workspace, w.member, &made.slug, &[tag])
+        .await
+        .expect("tags");
+    assert!(tagged.updated_at > made.updated_at);
+    assert_eq!(
+        dated(&db, made.id, "challenge.updated").await,
+        tagged.updated_at
+    );
+}
+
 /// Every operation answers with the challenge's tags, by slug, and a creation
 /// with none.
 #[tokio::test]
@@ -2089,9 +2172,12 @@ async fn a_challenge_is_shown_with_its_tags() {
     assert!(made.tags.is_empty(), "{:?}", made.tags);
     // Inserted out of order, and one that sorts after the others.
     let system = format!("z{}", &Uuid::new_v4().simple().to_string()[..20]);
-    link(&db, made.id, insert_tag(&db, None, &system).await).await;
+    let mut made_of = vec![insert_tag(&db, None, &system).await];
     for slug in ["rop", "c-x", "c++"] {
-        link(&db, made.id, insert_tag(&db, Some(w.workspace), slug).await).await;
+        made_of.push(insert_tag(&db, Some(w.workspace), slug).await);
+    }
+    for tag in &made_of {
+        link(&db, made.id, *tag).await;
     }
 
     let (ws, by, slug) = (w.workspace, w.member, made.slug.as_str());
@@ -2103,6 +2189,7 @@ async fn a_challenge_is_shown_with_its_tags() {
         challenge::unsolve_challenge(&db, ws, by, slug).await,
         challenge::assign(&db, ws, by, slug, w.member).await,
         challenge::unassign(&db, ws, by, slug, w.member).await,
+        challenge::set_tags(&db, ws, by, slug, &made_of).await,
     ];
     for response in shown {
         let response = response.expect("a member may");
@@ -2126,4 +2213,376 @@ async fn a_tag_of_another_workspace_is_never_shown() {
         matches!(read, Err(ChallengeError::DataIntegrity(id)) if id == made.id),
         "got {read:?}"
     );
+}
+
+/// The set replaces the one before it, whatever the order and the repeats,
+/// and one that changes nothing writes nothing.
+#[tokio::test]
+async fn a_set_of_tags_replaces_the_one_before() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let (ws, by) = (w.workspace, w.member);
+    let made = create(&db, ws, w.captain, "Replaced").await;
+    let slug = made.slug.as_str();
+    let a = insert_tag(&db, Some(ws), "a").await;
+    let b = insert_tag(&db, Some(ws), "b").await;
+    let c = insert_tag(&db, Some(ws), "c").await;
+
+    let nothing = challenge::set_tags(&db, ws, by, slug, &[])
+        .await
+        .expect("no tag on a challenge that has none");
+    assert_eq!(nothing.updated_at, made.updated_at);
+    assert_eq!(kinds(&events(&db, made.id).await), ["challenge.created"]);
+
+    let other = create(&db, ws, by, "Beside").await;
+    challenge::set_tags(&db, ws, by, &other.slug, &[a, b])
+        .await
+        .expect("two tags on another challenge");
+
+    let first = challenge::set_tags(&db, ws, by, slug, &[b, a, b])
+        .await
+        .expect("two tags");
+    assert_eq!(slugs(&first), ["a", "b"]);
+    let same = challenge::set_tags(&db, ws, by, slug, &[a, b])
+        .await
+        .expect("the same two");
+    assert_eq!(slugs(&same), ["a", "b"]);
+    assert_eq!(same.updated_at, first.updated_at);
+    let replaced = challenge::set_tags(&db, ws, by, slug, &[c, b])
+        .await
+        .expect("one out, one in");
+    assert_eq!(slugs(&replaced), ["b", "c"]);
+    let cleared = challenge::set_tags(&db, ws, by, slug, &[])
+        .await
+        .expect("all out");
+    assert!(cleared.tags.is_empty(), "{:?}", cleared.tags);
+    let beside = challenge::get_challenge(&db, ws, by, &other.slug)
+        .await
+        .expect("readable");
+    assert_eq!(
+        slugs(&beside),
+        ["a", "b"],
+        "another challenge keeps its own"
+    );
+
+    let feed = events(&db, made.id).await;
+    assert_eq!(feed.len(), 4, "one line per set that changes something");
+    for line in &feed[1..] {
+        assert_eq!(
+            line,
+            &("challenge.updated".to_owned(), json!({"fields": ["tags"]}))
+        );
+    }
+}
+
+/// A tag of another workspace is refused as one that does not exist, even for
+/// a member of both, and refuses the whole set. A system tag is anyone's.
+#[tokio::test]
+async fn only_the_workspace_s_tags_and_the_system_ones_can_be_set() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let (ws, by) = (w.workspace, w.captain);
+    let made = create(&db, ws, by, "Scoped").await;
+    let own = insert_tag(&db, Some(ws), "own").await;
+    let system = insert_tag(&db, None, &unique_tag()).await;
+    let elsewhere = insert_tag(&db, Some(w.other_workspace), "theirs").await;
+    challenge::set_tags(&db, ws, by, &made.slug, &[system])
+        .await
+        .expect("a system tag can be set");
+    let before = events(&db, made.id).await;
+
+    let mut answers = Vec::new();
+    for unusable in [elsewhere, Uuid::now_v7(), Uuid::nil()] {
+        for set in [vec![unusable], vec![own, unusable]] {
+            let refused = challenge::set_tags(&db, ws, by, &made.slug, &set).await;
+            assert!(
+                matches!(refused, Err(ChallengeError::Tags(TagSetError::UnknownTag))),
+                "got {refused:?}"
+            );
+            answers.push(format!("{refused:?}"));
+        }
+    }
+    answers.dedup();
+    assert_eq!(answers.len(), 1, "one answer for all: {answers:?}");
+
+    let read = challenge::get_challenge(&db, ws, by, &made.slug)
+        .await
+        .expect("readable");
+    let ids: Vec<Uuid> = read.tags.iter().map(|tag| tag.id).collect();
+    assert_eq!(ids, [system], "a refused set changes nothing");
+    assert_eq!(events(&db, made.id).await, before);
+}
+
+/// The bound counts what is sent, repeats included, and comes before the tags
+/// are looked up.
+#[tokio::test]
+async fn a_challenge_carries_a_bounded_number_of_tags() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let (ws, by) = (w.workspace, w.member);
+    let made = create(&db, ws, by, "Bounded").await;
+    let mut ids = Vec::new();
+    for n in 0..MAX_TAGS_PER_CHALLENGE {
+        ids.push(insert_tag(&db, Some(ws), &format!("n{n}")).await);
+    }
+    let full = challenge::set_tags(&db, ws, by, &made.slug, &ids)
+        .await
+        .expect("as many as it may carry");
+    assert_eq!(full.tags.len(), MAX_TAGS_PER_CHALLENGE);
+
+    let extra = insert_tag(&db, Some(ws), "extra").await;
+    for one_more in [extra, ids[0], Uuid::now_v7()] {
+        let mut set = ids.clone();
+        set.push(one_more);
+        let refused = challenge::set_tags(&db, ws, by, &made.slug, &set).await;
+        assert!(
+            matches!(refused, Err(ChallengeError::Tags(TagSetError::TooManyTags))),
+            "got {refused:?}"
+        );
+    }
+}
+
+type Setting = tokio::task::JoinHandle<Result<ChallengeResponse, ChallengeError>>;
+
+/// Starts a set of the tags on a connection of its own, and says whether it
+/// came to wait on a lock.
+async fn set_in_background(
+    db: &DatabaseConnection,
+    (workspace, actor): (Uuid, Uuid),
+    slug: &str,
+    tag_ids: Vec<Uuid>,
+) -> (Setting, bool) {
+    let writer = single_connection(&url()).await;
+    let pid = backend_pid(&writer).await;
+    let slug = slug.to_owned();
+    let setting = tokio::spawn(async move {
+        challenge::set_tags(&writer, workspace, actor, &slug, &tag_ids).await
+    });
+    let waited = reaches_lock(db, pid, || setting.is_finished()).await;
+    (setting, waited)
+}
+
+/// A set racing the deletion of one of its tags waits for it, then does not
+/// know the tag: a 422, not a foreign-key failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_set_racing_a_tag_s_deletion_does_not_know_it() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let made = create(&db, w.workspace, w.member, "Racing").await;
+    let doomed = insert_tag(&db, Some(w.workspace), "doomed").await;
+
+    let deleting = db.begin().await.expect("a transaction must open");
+    tags::Entity::delete_by_id(doomed)
+        .exec(&deleting)
+        .await
+        .expect("the deletion is written, not committed");
+    let by = (w.workspace, w.member);
+    let (setting, waited) = set_in_background(&db, by, &made.slug, vec![doomed]).await;
+    assert!(waited, "the set must wait for the deletion");
+    deleting.commit().await.expect("the deletion commits");
+
+    let refused = setting.await.expect("the set must not panic");
+    assert!(
+        matches!(refused, Err(ChallengeError::Tags(TagSetError::UnknownTag))),
+        "got {refused:?}"
+    );
+}
+
+/// Two sets at once: the second waits for the first and replaces it, instead
+/// of adding to a set it did not see.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn of_two_sets_at_once_the_last_one_stands() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let made = create(&db, w.workspace, w.member, "Twice").await;
+    let first = insert_tag(&db, Some(w.workspace), "first").await;
+    let second = insert_tag(&db, Some(w.workspace), "second").await;
+
+    // What a set in flight holds and has written.
+    let setting = db.begin().await.expect("a transaction must open");
+    challenges::Entity::find_by_id(made.id)
+        .lock(LockType::NoKeyUpdate)
+        .one(&setting)
+        .await
+        .expect("the row must lock");
+    link(&setting, made.id, first).await;
+    let by = (w.workspace, w.member);
+    let (other, waited) = set_in_background(&db, by, &made.slug, vec![second]).await;
+    assert!(waited, "the second set must wait for the first");
+    let set_at = Utc::now();
+    setting.commit().await.expect("the first set commits");
+
+    let last = other
+        .await
+        .expect("the set must not panic")
+        .expect("the second set goes through");
+    assert_eq!(slugs(&last), ["second"]);
+    assert!(last.updated_at >= set_at, "and is dated after its wait");
+}
+
+/// A rename in flight does not hold up a set of the same tag.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rename_does_not_block_a_set() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let made = create(&db, w.workspace, w.member, "Renaming").await;
+    let tag = insert_tag(&db, Some(w.workspace), "before").await;
+
+    let renaming = db.begin().await.expect("a transaction must open");
+    tags::ActiveModel {
+        id: Unchanged(tag),
+        slug: Set("after".to_owned()),
+        ..Default::default()
+    }
+    .update(&renaming)
+    .await
+    .expect("the rename is written, not committed");
+    let by = (w.workspace, w.member);
+    let (setting, waited) = set_in_background(&db, by, &made.slug, vec![tag]).await;
+    // Released first: a set that did wait must not outlive a failed test.
+    renaming.commit().await.expect("the rename commits");
+    let set = setting.await.expect("the set must not panic").expect("set");
+    assert!(!waited, "the set must not wait for the rename");
+    assert_eq!(slugs(&set), ["before"], "the rename was not committed yet");
+}
+
+/// The advisory lock the paused sets of the test below wait on.
+const GATE: i64 = 0x6741_7465;
+
+/// Two sets and two deletions crossing on the same links all go through.
+///
+/// `challenge_tags` has a row lock per link, which nothing orders: a set takes
+/// its challenge's links, a deletion its tag's, each in the order its plan
+/// reads them. Were two deletions free to run at once, this would close a
+/// cycle: the first set holds (one, a) and wants (one, b), which the deletion
+/// of `b` holds while it wants (two, b), which the second set holds while it
+/// wants (two, a), which the deletion of `a` holds while it wants (one, a).
+/// The catalogue lock opens it, by keeping the second deletion out.
+///
+/// The order is imposed: the links are stored so that both deletions read them
+/// the harmful way, the two sets are given opposite plans, and a trigger stops
+/// each of them on its first link until all four are in place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_deletions_and_two_sets_do_not_deadlock() {
+    in_scratch_database(|db| async move {
+        migration::Migrator::up(&db, None)
+            .await
+            .expect("migrations must apply");
+        ensure_categories(&db).await;
+        let owner = create_user(&db).await;
+        let ws = create_workspace(&db, None, Some(owner), Settings::default()).await;
+        let one = create(&db, ws, owner, "One").await;
+        let two = create(&db, ws, owner, "Two").await;
+        // UUIDv7 ids: `a` sorts before `b`, in the primary key too.
+        let a = insert_tag(&db, Some(ws), "a").await;
+        let b = insert_tag(&db, Some(ws), "b").await;
+        assert!(a < b);
+        for (challenge, tag) in [(one.id, b), (two.id, b), (two.id, a), (one.id, a)] {
+            link(&db, challenge, tag).await;
+        }
+        for sql in [
+            "CREATE FUNCTION stop_at_gate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+             IF current_setting('test.gated', true) = 'yes' THEN \
+             PERFORM pg_advisory_xact_lock_shared(TG_ARGV[0]::bigint); END IF; \
+             RETURN OLD; END $$"
+                .to_owned(),
+            format!(
+                "CREATE TRIGGER stop_at_gate BEFORE DELETE ON challenge_tags \
+                 FOR EACH ROW EXECUTE FUNCTION stop_at_gate({GATE})"
+            ),
+        ] {
+            db.execute_unprepared(&sql)
+                .await
+                .expect("the trigger must install");
+        }
+        let gate = db.begin().await.expect("a transaction must open");
+        gate.execute_unprepared(&format!("SELECT pg_advisory_xact_lock({GATE})"))
+            .await
+            .expect("the gate closes");
+
+        let here = scratch_url(&db).await;
+        let mut sets = Vec::new();
+        // The first follows the primary key, the second the table.
+        for (slug, plan) in [(one.slug, "enable_seqscan"), (two.slug, "enable_indexscan")] {
+            let writer = single_connection(&here).await;
+            writer
+                .execute_unprepared(&format!(
+                    "SET test.gated = 'yes'; SET enable_bitmapscan = off; SET {plan} = off"
+                ))
+                .await
+                .expect("the session must be set up");
+            let pid = backend_pid(&writer).await;
+            let set = tokio::spawn(async move {
+                challenge::set_tags(&writer, ws, owner, &slug, &[])
+                    .await
+                    .map(drop)
+            });
+            assert!(
+                reaches_lock(&db, pid, || set.is_finished()).await,
+                "the set must stop at the gate"
+            );
+            sets.push(set);
+        }
+        // The premise, without which the test would prove nothing.
+        let free: Vec<(Uuid, Uuid)> = challenge_tags::Entity::find()
+            .lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
+            .all(&db)
+            .await
+            .expect("readable")
+            .into_iter()
+            .map(|link| (link.challenge_id, link.tag_id))
+            .collect();
+        assert_eq!(
+            free,
+            [(one.id, b), (two.id, a)],
+            "each set must hold one link, not the same tag's"
+        );
+
+        let mut deletions = Vec::new();
+        for tag in [a, b] {
+            let writer = single_connection(&here).await;
+            let pid = backend_pid(&writer).await;
+            let deletion =
+                tokio::spawn(async move { tag_service::delete_tag(&writer, ws, owner, tag).await });
+            assert!(
+                reaches_lock(&db, pid, || deletion.is_finished()).await,
+                "the deletion must wait"
+            );
+            deletions.push(deletion);
+        }
+        gate.commit().await.expect("the gate opens");
+
+        for set in sets {
+            set.await
+                .expect("the set must not panic")
+                .expect("the set goes through");
+        }
+        for deletion in deletions {
+            deletion
+                .await
+                .expect("the deletion must not panic")
+                .expect("the deletion goes through");
+        }
+        db.close().await.ok();
+    })
+    .await;
+}
+
+/// The URL of the scratch database behind `db`.
+async fn scratch_url(db: &DatabaseConnection) -> String {
+    let name: String = db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT current_database()::text AS name",
+        ))
+        .await
+        .expect("the name query must succeed")
+        .expect("one row")
+        .try_get("", "name")
+        .expect("a name");
+    let url = url();
+    let (server, _) = url
+        .rsplit_once('/')
+        .expect("the database URL must contain a database name");
+    format!("{server}/{name}")
 }

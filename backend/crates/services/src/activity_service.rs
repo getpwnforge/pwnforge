@@ -24,7 +24,8 @@ use sea_orm::{DatabaseTransaction, DbErr, EntityTrait, Set};
 use serde::Serialize;
 use uuid::Uuid;
 
-/// A metadata field of a challenge, by name only.
+/// What `challenge.updated` can name: a metadata field of a challenge, or its
+/// tags. By name only: the feed does not say which tags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChallengeField {
@@ -35,6 +36,7 @@ pub enum ChallengeField {
     Category,
     Difficulty,
     Points,
+    Tags,
 }
 
 /// One line of a workspace's feed. The id of the challenge or of the tag
@@ -287,6 +289,7 @@ mod tests {
                 ActivityEvent::ChallengeUpdated {
                     challenge_id: id,
                     fields: [
+                        ChallengeField::Tags,
                         ChallengeField::Points,
                         ChallengeField::Name,
                         ChallengeField::ExternalUrl,
@@ -294,7 +297,7 @@ mod tests {
                     .into(),
                 },
                 "challenge.updated",
-                json!({"fields": ["name", "external_url", "points"]}),
+                json!({"fields": ["name", "external_url", "points", "tags"]}),
             ),
             (
                 ActivityEvent::ChallengeStatusChanged {

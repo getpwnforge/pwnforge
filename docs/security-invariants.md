@@ -514,3 +514,30 @@ proxy, and all the per-IP limits collapse into one shared bucket: a single
 attacker exhausting the login window locks out the entire instance. The access
 log shows it, with the same address first and after `peer=` on every line.
 `make nginx-check` tests all of this but the backend's part.
+
+## A tag is only put on something of its own workspace
+
+`challenge_tags` and `challenge_note_tags` hold two ids and no workspace, so the
+database takes a link between a challenge and the tag of another team. The
+services are all that stands in the way, and a leak here is a name another team
+gave.
+
+- **Writing goes through `tag_service::lock_usable_tags`**, for challenges and
+  for notes alike. It takes the workspace, not an id of anything else, and
+  hands back only tags of that workspace and system ones. Never insert a link
+  from ids that did not come out of it.
+- **An unknown tag and another workspace's are one answer**, `UnknownTag`, from
+  one query that filters on the workspace. Looking the tag up first and
+  comparing its workspace after would be a way to tell them apart.
+- **Reading checks again.** `ChallengeResponse::try_from_model` refuses a tag of
+  another workspace: the challenge is then a 500 with its id in the logs,
+  rather than a leak nobody sees. Notes need the same check.
+- **System tags belong to nobody.** Any workspace uses them, none renames or
+  deletes them, Captain included.
+
+The locks are taken in one order: workspace, catalogue, tags by id, then
+challenge. A write to a workspace's tags holds its catalogue lock
+(`lock_catalogue`), without which the quota can be passed and two deletions can
+deadlock with two sets of tags: `two_deletions_and_two_sets_do_not_deadlock`
+builds that case. Upgrading the workspace's own lock instead would deadlock two
+writers.

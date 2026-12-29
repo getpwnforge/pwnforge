@@ -1,7 +1,9 @@
 // backend/crates/services/src/tag_service.rs
 
 //! The tags of a workspace: listing, creating, renaming and deleting them.
-//! Setting the tags of a challenge is `challenge_service`'s.
+//! Setting the tags of a challenge is `challenge_service`'s, through
+//! `lock_usable_tags`, which holds the rule no constraint does: a tag is only
+//! ever put on something of its own workspace, unless it is a system one.
 //!
 //! A tag is its slug: there is no name beside it, so a rename changes the
 //! slug, and whatever points at a tag does so by id.
@@ -16,19 +18,21 @@
 //! here depends on the end of the event: tags change neither what a challenge
 //! is worth nor what it asks.
 //!
-//! Every write holds the workspace's catalogue lock (`lock_catalogue`), and
-//! records its line in the feed in its own transaction.
+//! Every write here holds the workspace's catalogue lock (`lock_catalogue`),
+//! and records its line in the feed in its own transaction.
+
+use std::collections::BTreeSet;
 
 use deunicode::deunicode;
 use domain::dto::tag::{TagInput, TagResponse};
 use domain::dto::team::TeamRole;
-use domain::entities::{challenge_tags, tags};
+use domain::entities::{challenge_tags, tags, workspaces};
 use domain::text::normalize_display_name;
 use sea_orm::sea_query::LockType;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ActiveValue::Unchanged, ColumnTrait, Condition,
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, EntityTrait,
-    PaginatorTrait, QueryFilter, QuerySelect, Statement, TransactionTrait,
+    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Statement, TransactionTrait,
 };
 use uuid::Uuid;
 
@@ -88,6 +92,24 @@ pub enum TagError {
     /// 422, as `team_quota_reached`: waiting does not help, deleting does.
     #[error("the workspace has as many tags as it may")]
     TagQuotaReached,
+}
+
+/// Why a set of tags cannot be put on something. Apart from `TagError`: who
+/// asks has checked the workspace and the role already.
+#[derive(Debug, thiserror::Error)]
+pub enum TagSetError {
+    /// 500, as `AppError::Db` answers it.
+    #[error(transparent)]
+    Db(#[from] DbErr),
+
+    /// 422, as `unknown_tag`: at least one is neither a tag of the workspace
+    /// nor a system one. Does not say which, nor whether it exists elsewhere.
+    #[error("a tag is unknown to this workspace")]
+    UnknownTag,
+
+    /// 422, as `too_many_tags`.
+    #[error("more tags than one item may carry")]
+    TooManyTags,
 }
 
 /// The slug `raw` makes, or `None` when it makes none that `ck_tags_slug`
@@ -395,6 +417,44 @@ pub async fn delete_tag(
 
     txn.commit().await?;
     Ok(())
+}
+
+/// The tags of `ids`, for whatever `workspace` is about to put them on, held
+/// until the end of the transaction. At most `max` ids, repeats included.
+///
+/// The only way to check a tag before linking it. A tag of another workspace
+/// and an unknown one are the same answer, from the same query. The whole
+/// workspace is asked for rather than an id, which could be anything's.
+///
+/// `FOR KEY SHARE`: a deletion waits for the link and takes it along, and one
+/// already in flight is waited for, its tag then being unknown, instead of
+/// failing the link on its foreign key. A rename goes through. In id order,
+/// and before any challenge or note is locked, whose lock is the last one.
+pub(crate) async fn lock_usable_tags(
+    txn: &DatabaseTransaction,
+    workspace: &workspaces::Model,
+    ids: &[Uuid],
+    max: usize,
+) -> Result<BTreeSet<Uuid>, TagSetError> {
+    if ids.len() > max {
+        return Err(TagSetError::TooManyTags);
+    }
+    let wanted: BTreeSet<Uuid> = ids.iter().copied().collect();
+    if wanted.is_empty() {
+        return Ok(wanted);
+    }
+
+    let found = tags::Entity::find()
+        .filter(tags::Column::Id.is_in(wanted.iter().copied()))
+        .filter(usable_in(workspace.id))
+        .order_by_asc(tags::Column::Id)
+        .lock(LockType::KeyShare)
+        .all(txn)
+        .await?;
+    if found.len() != wanted.len() {
+        return Err(TagSetError::UnknownTag);
+    }
+    Ok(wanted)
 }
 
 #[cfg(test)]

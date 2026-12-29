@@ -18,6 +18,19 @@ pub struct TagInput {
     pub name: String,
 }
 
+/// Payload for setting the tags of a challenge: the whole set, which replaces
+/// the one it has. An empty list takes them all off, and a body without the
+/// field is refused, so that forgetting it never does.
+#[derive(Debug, Deserialize, Validate, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetTagsInput {
+    /// Order and repeats do not matter, but repeats count towards the bound.
+    /// One that is neither the workspace's nor a system tag refuses them all
+    /// (422 `unknown_tag`).
+    #[validate(length(max = 20))]
+    pub tag_ids: Vec<Uuid>,
+}
+
 /// A tag as a workspace sees it. Named by its id wherever a request needs
 /// one: the slug changes with a rename.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -61,6 +74,35 @@ mod tests {
             "{}",
         ] {
             assert!(serde_json::from_str::<TagInput>(body).is_err(), "{body}");
+        }
+    }
+
+    /// Taking every tag off is said, never implied.
+    #[test]
+    fn setting_tags_needs_the_list() {
+        let cleared = serde_json::from_str::<SetTagsInput>(r#"{"tag_ids": []}"#)
+            .expect("an empty list is a set like another");
+        assert!(cleared.tag_ids.is_empty());
+        for body in [
+            "{}",
+            r#"{"tag_ids": null}"#,
+            r#"{"tags": []}"#,
+            r#"{"tag_ids": [], "add": []}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<SetTagsInput>(body).is_err(),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_set_has_a_bound() {
+        for (count, fits) in [(20, true), (21, false)] {
+            let set = SetTagsInput {
+                tag_ids: vec![Uuid::nil(); count],
+            };
+            assert_eq!(set.validate().is_ok(), fits, "{count} ids");
         }
     }
 }

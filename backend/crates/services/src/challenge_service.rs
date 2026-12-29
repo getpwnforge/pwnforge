@@ -1,7 +1,7 @@
 // backend/crates/services/src/challenge_service.rs
 
-//! Challenges: creation, reading, metadata, status, solve, assignment and
-//! deletion. Every write records its line in the workspace's feed, in its
+//! Challenges: creation, reading, metadata, status, solve, assignment, tags
+//! and deletion. Every write records its line in the workspace's feed, in its
 //! own transaction.
 //!
 //! Every function resolves the caller's access itself through
@@ -20,6 +20,11 @@
 //! for an unsolve; the assignee (404, 422) for an assignment. A creation has
 //! no challenge to find, so its lock comes right after the archive, before
 //! the input.
+//!
+//! The end-of-event lock freezes what the challenge asks and what it is worth.
+//! Setting its tags changes neither, so it stays open, as progress does. A
+//! `challenge.updated` can therefore be dated after `ends_at` on a workspace
+//! that locks: its only field is then `tags`.
 //!
 //! Every write takes one instant, once it holds its last lock (the
 //! challenge's, or the workspace's for a creation): the end-of-event lock is
@@ -48,8 +53,9 @@ use sea_orm::{
 use uuid::Uuid;
 
 use crate::activity_service::{self, ActivityEvent, ChallengeField};
+use crate::tag_service::{self, TagSetError};
 use crate::workspace_service::{self, WorkspaceError};
-use crate::{permissions_service, slug_service, tag_service, url};
+use crate::{permissions_service, slug_service, url};
 
 // The bounds of the `ck_challenges_*` checks, which all count characters.
 // Checked here too, so that a caller that skipped the route's validation gets
@@ -59,6 +65,10 @@ const SLUG_MAX_CHARS: usize = 80;
 const DESCRIPTION_MAX_CHARS: usize = 20_000;
 const CONNECTION_INFO_MAX_CHARS: usize = 2_000;
 const EXTERNAL_URL_MAX_CHARS: usize = 2_048;
+
+/// The tags one challenge may carry, the system ones counted. `SetTagsInput`
+/// has the same bound.
+pub const MAX_TAGS_PER_CHALLENGE: usize = 20;
 
 /// The HTTP answer each variant is meant for is noted on it; the routes of
 /// Phase 4.6 do the mapping.
@@ -84,6 +94,11 @@ pub enum ChallengeError {
     /// draws are exhausted.
     #[error(transparent)]
     Slug(#[from] slug_service::SlugError),
+
+    /// 422 for a tag the workspace cannot use, or too many of them; 500 for a
+    /// failed query.
+    #[error(transparent)]
+    Tags(#[from] TagSetError),
 
     /// 404: no challenge of that slug in this workspace. Also a slug holding
     /// U+0000, which names none and which Postgres would refuse to compare.
@@ -161,7 +176,7 @@ pub enum ChallengeError {
 }
 
 /// What a write may change: metadata is frozen once the event has ended on a
-/// workspace that locks it, progress (status, solve, assignment) is not.
+/// workspace that locks it, progress (status, solve, assignment, tags) is not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scope {
     Metadata,
@@ -881,6 +896,85 @@ pub async fn unassign(
         )
         .await?;
     }
+
+    let relations = load_relations(&txn, challenge.id).await?;
+    txn.commit().await?;
+    respond(challenge, &writer.workspace, relations)
+}
+
+/// Replaces the tags of a challenge with `tag_ids`, whatever their order and
+/// repeats. Each must be a tag of the workspace or a system one. Member and
+/// up, on any challenge. Allowed after the event.
+///
+/// The whole set is replaced: of two at once, the last one wins. A set that
+/// changes nothing writes nothing and records nothing; one that does records
+/// a single `challenge.updated`, which names the field and not the tags.
+pub async fn set_tags(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor_id: Uuid,
+    slug: &str,
+    tag_ids: &[Uuid],
+) -> Result<ChallengeResponse, ChallengeError> {
+    let txn = db.begin().await?;
+    let writer = open_write(&txn, workspace_id, actor_id).await?;
+    let wanted =
+        tag_service::lock_usable_tags(&txn, &writer.workspace, tag_ids, MAX_TAGS_PER_CHALLENGE)
+            .await?;
+    let (current, now) = locked_challenge(&txn, &writer.workspace, slug, Scope::Progress).await?;
+
+    let held: BTreeSet<Uuid> = challenge_tags::Entity::find()
+        .filter(challenge_tags::Column::ChallengeId.eq(current.id))
+        .all(&txn)
+        .await?
+        .into_iter()
+        .map(|link| link.tag_id)
+        .collect();
+
+    let challenge = if held == wanted {
+        current
+    } else {
+        let removed: Vec<Uuid> = held.difference(&wanted).copied().collect();
+        if !removed.is_empty() {
+            challenge_tags::Entity::delete_many()
+                .filter(challenge_tags::Column::ChallengeId.eq(current.id))
+                .filter(challenge_tags::Column::TagId.is_in(removed))
+                .exec(&txn)
+                .await?;
+        }
+        let added: Vec<_> = wanted
+            .difference(&held)
+            .map(|tag_id| challenge_tags::ActiveModel {
+                challenge_id: Set(current.id),
+                tag_id: Set(*tag_id),
+            })
+            .collect();
+        if !added.is_empty() {
+            challenge_tags::Entity::insert_many(added)
+                .exec_without_returning(&txn)
+                .await?;
+        }
+
+        let updated = challenges::ActiveModel {
+            id: Unchanged(current.id),
+            updated_at: Set(now.into()),
+            ..Default::default()
+        }
+        .update(&txn)
+        .await?;
+        activity_service::record(
+            &txn,
+            workspace_id,
+            actor_id,
+            now,
+            &ActivityEvent::ChallengeUpdated {
+                challenge_id: updated.id,
+                fields: BTreeSet::from([ChallengeField::Tags]),
+            },
+        )
+        .await?;
+        updated
+    };
 
     let relations = load_relations(&txn, challenge.id).await?;
     txn.commit().await?;
