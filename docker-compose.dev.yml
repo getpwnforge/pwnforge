@@ -1,6 +1,10 @@
 services:
   db:
     image: postgres:18-alpine
+    # An error quotes the row it is about in its DETAIL line: an address held
+    # twice would be written to the log. `terse` keeps the message and the name
+    # of the constraint, and leaves the values out.
+    command: ["postgres", "-c", "log_error_verbosity=terse"]
     restart: unless-stopped
     cap_drop: [ALL]
     cap_add: [CHOWN, FOWNER, SETGID, SETUID, DAC_OVERRIDE]

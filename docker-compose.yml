@@ -5,6 +5,10 @@ services:
     # /var/lib/postgresql/18/docker) and declares that directory as its
     # volume, hence the mount point below.
     image: postgres:18-alpine
+    # An error quotes the row it is about in its DETAIL line: an address held
+    # twice would be written to the log. `terse` keeps the message and the name
+    # of the constraint, and leaves the values out.
+    command: ["postgres", "-c", "log_error_verbosity=terse"]
     restart: unless-stopped
     user: "1001:1001"
     # No capability added back: started as uid 1001, the entrypoint skips its

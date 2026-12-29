@@ -468,6 +468,10 @@ shipped, kept and read by more people than the database.
 - **A body that carries a secret has no `Debug`.** The list in
   `domain/src/dto/mod.rs` does not compile otherwise; add a new one to it.
 
+PostgreSQL keeps a log of its own, where the `DETAIL` line of an error quotes the
+row. Both compose files set `log_error_verbosity=terse`, which leaves that line
+out. An external database needs the same setting.
+
 `the_logs_hold_nothing_a_client_typed` drives the failures and reads the log at
 `debug`. The `console` mail backend prints whole messages to the output, which
 is its purpose; it is refused outside of local development.
