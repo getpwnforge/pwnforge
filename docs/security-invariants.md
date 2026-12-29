@@ -152,6 +152,22 @@ that asked, and only if it belongs to the account.
   password from the settings kills the reset link that whoever read the mailbox
   asked for before.
 
+## A replayed refresh token ends the sessions once
+
+A refresh token presented after a rotation retired it is a copy: every session
+of the account ends. With it, every token of the account that a rotation
+retired is marked `reuse_detected`, in the same transaction, and from then on is
+refused as any ended session is. One replay is the signal; the next ones say
+nothing new. Left as they were, any old copy could sign its owner out of the
+sessions opened since, for the thirty days it had left, and fill the audit log.
+
+`auth/refresh` is limited per IP before the token is looked up, then per account
+once it is known to be live, and before it is spent. A `429` there never ends a
+session: the token was not looked at, or not touched. The frontend keeps the
+session, waits for the delay given, one timer per tab and one delay for all of
+them (`refresh-pause.ts`), and the first tab to wake up refreshes for the
+others. Only a refusal that is not a `429` signs out.
+
 ## Work that takes megabytes waits for a slot
 
 A rate limit counts requests over time, not what they hold at once, and a
@@ -195,7 +211,7 @@ deciding question is whether anything else bounds abuse of that route:
 
 | Underneath the endpoint | On limiter failure | Examples |
 | --- | --- | --- |
-| A password or an opaque token the caller must already hold | Fail **open** | `login`, `password/reset`, `email/verify`, `email/resend` |
+| A password or an opaque token the caller must already hold | Fail **open** | `login`, `refresh`, `password/reset`, `email/verify`, `email/resend` |
 | Nothing | Fail **closed** (`503`) | `register`, `password/forgot`, `contact`, `setup` |
 | A session any account can open, and nothing bounding the work | Fail **closed** (`503`) | avatar upload, password change |
 | A session on any team, and a mail to an address the caller names | Fail **closed** (`503`) | team and workspace invitations, by username or by address |

@@ -1,6 +1,6 @@
 // src/lib/query-client.ts
 import { QueryClient } from "@tanstack/react-query";
-import { isApiError } from "@/lib/api-error";
+import { isApiError, isRateLimited } from "@/lib/api-error";
 
 /**
  * Shared query client.
@@ -13,9 +13,9 @@ export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 30_000,
-      // A 401 is answered by the axios interceptor, not by retrying; anything
-      // else gets one second chance.
-      retry: 1,
+      // A 401 is answered by the axios interceptor, not by retrying, and a
+      // 429 asks not to; anything else gets one second chance.
+      retry: (failures, error) => !isRateLimited(error) && failures < 1,
     },
   },
 });
@@ -23,8 +23,9 @@ export const queryClient = new QueryClient({
 /**
  * `retry` for a query naming one resource: a 404 is an answer, that it does
  * not exist or that the caller has no access to it, and asking again would
- * not change it. Anything else gets the default's one second chance.
+ * not change it. Nor for a 429. Anything else gets the default's one second
+ * chance.
  */
 export function retryUnlessNotFound(failureCount: number, error: unknown): boolean {
-  return !(isApiError(error) && error.status === 404) && failureCount < 1;
+  return !(isApiError(error) && error.status === 404) && !isRateLimited(error) && failureCount < 1;
 }

@@ -185,7 +185,7 @@ export interface paths {
          * Rotates the session and issues a fresh access token.
          * @description Consumes the `refresh_token` cookie and replaces it. The presented token
          *     is revoked on every rotation, and presenting it again is treated as a
-         *     replay: the whole session chain is then revoked.
+         *     replay: every session of the account is then revoked, once.
          */
         post: operations["refresh"];
         delete?: never;
@@ -2261,13 +2261,22 @@ export interface operations {
                     "application/json": components["schemas"]["UserResponse"];
                 };
             };
-            /** @description Unauthorized */
+            /** @description Unauthorized: the session is over */
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Rate limited, per IP then per account. The refresh token is not spent and the session goes on: try again after the delay */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RateLimitedErrorResponse"];
                 };
             };
         };

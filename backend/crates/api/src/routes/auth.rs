@@ -180,7 +180,7 @@ async fn login(
 ///
 /// Consumes the `refresh_token` cookie and replaces it. The presented token
 /// is revoked on every rotation, and presenting it again is treated as a
-/// replay: the whole session chain is then revoked.
+/// replay: every session of the account is then revoked, once.
 #[utoipa::path(
     post,
     path = "/api/v1/auth/refresh",
@@ -188,7 +188,8 @@ async fn login(
     security(("refresh_token" = [])),
     responses(
         (status = 200, description = "Tokens refreshed", body = UserResponse),
-        (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
+        (status = 401, description = "Unauthorized: the session is over", body = SimpleErrorResponse),
+        (status = 429, description = "Rate limited, per IP then per account. The refresh token is not spent and the session goes on: try again after the delay", body = RateLimitedErrorResponse),
     )
 )]
 async fn refresh(
@@ -196,6 +197,7 @@ async fn refresh(
     jar: CookieJar,
     headers: HeaderMap,
     ClientIp(client_ip): ClientIp,
+    ConnectInfo(remote): ConnectInfo<SocketAddr>,
 ) -> Result<(CookieJar, Json<UserResponse>), AppError> {
     let refresh_token = jar
         .get("refresh_token")
@@ -203,9 +205,31 @@ async fn refresh(
         .value()
         .to_owned();
 
+    // Before the lookup it bounds. Fails open, like the login window: the
+    // 256-bit token underneath is what stops a guess, and an outage of the
+    // limiter must not sign everyone out.
+    let mut redis = state.redis.clone();
+    match rate_limit_service::check_refresh_ip(&mut redis, client_ip.unwrap_or_else(|| remote.ip()))
+        .await
+    {
+        Ok(RateLimitDecision::Limited { retry_after_secs }) => {
+            return Err(AppError::RateLimited { retry_after_secs });
+        }
+        Ok(RateLimitDecision::Allowed) => {}
+        Err(err) => {
+            tracing::error!(error = ?err, "refresh rate limit unavailable, allowing request");
+        }
+    }
+
     let ctx = session_context(&headers, client_ip);
-    let refreshed =
-        auth_service::refresh(&state.db, &state.jwt_keys.encoding, &refresh_token, ctx).await?;
+    let refreshed = auth_service::refresh(
+        &state.db,
+        &mut redis,
+        &state.jwt_keys.encoding,
+        &refresh_token,
+        ctx,
+    )
+    .await?;
 
     let jar = set_auth_cookies(
         jar,
@@ -711,6 +735,17 @@ mod tests {
             serde_json::from_slice(&bytes).expect("the body must be JSON")
         };
         (status, headers, value)
+    }
+
+    /// `name=value` of a cookie the answer sets, as a browser sends it back.
+    fn set_cookie(headers: &HeaderMap, name: &str) -> String {
+        headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok()?.split(';').next())
+            .find(|pair| pair.starts_with(&format!("{name}=")))
+            .unwrap_or_else(|| panic!("the answer must set {name}"))
+            .to_owned()
     }
 
     fn login_body(identifier: &str, password: &str, turnstile: &str) -> Value {
@@ -1732,5 +1767,66 @@ mod tests {
             })
             .await;
         }
+    }
+
+    /// The refresh limits: past either window the answer is a 429 with its
+    /// delay, and the token is not spent, so the session goes on once the
+    /// window has passed.
+    #[tokio::test]
+    async fn a_limited_refresh_keeps_the_session() {
+        let db = db().await;
+        let app = app(&db).await;
+        let mut redis = redis().await;
+        let (id, username, _) = account(&db, true).await;
+        let (status, headers, _) = post(
+            &app,
+            "/api/v1/auth/login",
+            login_body(&username, PASSWORD, ""),
+            fresh_ip(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let cookie = set_cookie(&headers, "refresh_token");
+
+        let ip = fresh_ip();
+        for (key, limit) in [
+            (format!("ratelimit:refresh:ip:{}", ip_bucket(ip)), 600),
+            (format!("ratelimit:refresh:user:{id}"), 60),
+        ] {
+            let _: () = redis.set_ex(&key, limit, 120).await.expect("must seed");
+            let (status, headers, body) =
+                post(&app, "/api/v1/auth/refresh", json!({}), ip, Some(&cookie)).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{key}");
+            assert_eq!(body["error"], "rate_limited");
+            assert!(headers.contains_key(header::RETRY_AFTER));
+            let _: () = redis.del(&key).await.expect("must clear");
+        }
+
+        let (status, _, _) = post(&app, "/api/v1/auth/refresh", json!({}), ip, Some(&cookie)).await;
+        assert_eq!(status, StatusCode::OK, "the token was not spent");
+    }
+
+    /// A made-up token spends the address's window alone: with no account
+    /// behind it there is no other to count.
+    #[tokio::test]
+    async fn an_unknown_refresh_token_counts_against_its_address() {
+        let app = app(&db().await).await;
+        let ip = fresh_ip();
+        let (status, _, _) = post(
+            &app,
+            "/api/v1/auth/refresh",
+            json!({}),
+            ip,
+            Some("refresh_token=made-up"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let count: i64 = redis()
+            .await
+            .get(format!("ratelimit:refresh:ip:{}", ip_bucket(ip)))
+            .await
+            .expect("must read");
+        assert_eq!(count, 1);
     }
 }

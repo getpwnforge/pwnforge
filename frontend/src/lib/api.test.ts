@@ -1,8 +1,11 @@
 // src/lib/api.test.ts
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api, endSession, setUnauthenticatedHandler } from "@/lib/api";
+import { api, endSession, setSessionResumedHandler, setUnauthenticatedHandler } from "@/lib/api";
+import { noteRefreshed, resetRefreshPause } from "@/lib/refresh-pause";
 import { deferred, fakeApi, type FakeReply } from "@/test/fake-api";
+
+beforeEach(resetRefreshPause);
 
 const logout = () => api.post("/auth/logout", null, { skipAuthRefresh: true });
 
@@ -138,7 +141,8 @@ describe("a refresh that fails", () => {
 
     const error = await api.get("/teams").catch((caught: unknown) => caught);
 
-    expect(error).toMatchObject({ status: 401 });
+    // Not the 401 of the first request, which reads as "nobody is signed in".
+    expect(error).toMatchObject({ status: 503 });
     expect(lost).not.toHaveBeenCalled();
     stop();
   });
@@ -155,5 +159,113 @@ describe("a refresh that fails", () => {
 
     expect(lost).toHaveBeenCalledOnce();
     stop();
+  });
+});
+
+describe("a refresh the server asks to delay", () => {
+  const limited = { status: 429, data: { error: "rate_limited", retry_after_secs: 60 } };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    return () => vi.useRealTimers();
+  });
+
+  it("keeps the session, and asks nothing more until the delay has passed", async () => {
+    const lost = vi.fn();
+    const stop = setUnauthenticatedHandler(lost);
+    const server = fakeApi({ "GET /teams": { status: 401 }, "POST /auth/refresh": limited });
+
+    for (let request = 0; request < 5; request += 1) {
+      const error = await api.get("/teams").catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ status: 429, code: "rate_limited" });
+    }
+    await vi.advanceTimersByTimeAsync(59_000);
+
+    expect(server.count("POST /auth/refresh")).toBe(1);
+    expect(lost).not.toHaveBeenCalled();
+    stop();
+    await endSession(() => Promise.resolve());
+  });
+
+  it("refreshes once the delay has passed, then says so", async () => {
+    const resumed = vi.fn();
+    const stop = setSessionResumedHandler(resumed);
+    const replies: FakeReply[] = [limited, limited, { status: 200 }];
+    const server = fakeApi({
+      "GET /teams": { status: 401 },
+      "GET /notes": { status: 401 },
+      "POST /auth/refresh": () => replies.shift() ?? { status: 599 },
+    });
+
+    await Promise.allSettled([api.get("/teams"), api.get("/notes")]);
+    await vi.advanceTimersByTimeAsync(66_000);
+    // Limited again: another wait, not a loop.
+    expect(server.count("POST /auth/refresh")).toBe(2);
+    expect(resumed).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(66_000);
+    expect(server.count("POST /auth/refresh")).toBe(3);
+    expect(resumed).toHaveBeenCalledOnce();
+
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(server.count("POST /auth/refresh")).toBe(3);
+    stop();
+  });
+
+  it("waits for a proxy that gives no delay", async () => {
+    const server = fakeApi({ "GET /teams": { status: 401 }, "POST /auth/refresh": { status: 429 } });
+
+    await api.get("/teams").catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(server.count("POST /auth/refresh")).toBe(1);
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(server.count("POST /auth/refresh")).toBe(2);
+    await endSession(() => Promise.resolve());
+  });
+
+  it("holds back when another tab was told to wait", async () => {
+    localStorage.setItem("pwnforge-refresh-paused-until", String(Date.now() + 60_000));
+    const server = fakeApi({ "GET /teams": { status: 401 }, "POST /auth/refresh": { status: 200 } });
+
+    const error = await api.get("/teams").catch((caught: unknown) => caught);
+
+    expect(error).toMatchObject({ status: 429 });
+    expect(server.count("POST /auth/refresh")).toBe(0);
+    await endSession(() => Promise.resolve());
+  });
+
+  it("does not wait on a delay longer than any the server gives", async () => {
+    localStorage.setItem("pwnforge-refresh-paused-until", String(Date.now() + 86_400_000));
+    const server = fakeApi({ "GET /teams": expiredOnce(), "POST /auth/refresh": { status: 200 } });
+
+    await expect(api.get("/teams")).resolves.toMatchObject({ status: 200 });
+    expect(server.count("POST /auth/refresh")).toBe(1);
+  });
+
+  it("drops the retry when the session ends", async () => {
+    const server = fakeApi({ "GET /teams": { status: 401 }, "POST /auth/refresh": limited });
+
+    await api.get("/teams").catch(() => undefined);
+    await endSession(() => Promise.resolve());
+    await vi.advanceTimersByTimeAsync(3_600_000);
+
+    expect(server.count("POST /auth/refresh")).toBe(1);
+  });
+});
+
+describe("another tab refreshing first", () => {
+  it("is not followed by a second rotation", async () => {
+    // The other tab holds the lock, and refreshes while this one waits.
+    const request = async (_name: string, callback: () => Promise<unknown>) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      noteRefreshed();
+      return callback();
+    };
+    vi.stubGlobal("navigator", Object.create(navigator, { locks: { value: { request } } }));
+    const server = fakeApi({ "GET /notes": expiredOnce(), "POST /auth/refresh": { status: 200 } });
+
+    await expect(api.get("/notes")).resolves.toMatchObject({ status: 200 });
+
+    expect(server.count("POST /auth/refresh")).toBe(0);
   });
 });

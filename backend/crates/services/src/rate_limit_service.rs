@@ -107,6 +107,14 @@ const INVITE_BY_EMAIL_AUTHOR_LIMIT: isize = 10;
 const INVITE_BY_EMAIL_SCOPE_LIMIT: isize = 30;
 const INVITE_WINDOW_SECS: i64 = 60 * 60;
 
+// --- Session refresh ---
+// A browser refreshes once per quarter of an hour and per session. The IP
+// window leaves room for fifty people behind one address with a dozen
+// sessions each; the account's, for sixty browsers signed in to one account.
+const REFRESH_IP_LIMIT: isize = 600;
+const REFRESH_USER_LIMIT: isize = 60;
+const REFRESH_WINDOW_SECS: i64 = 15 * 60;
+
 // --- Unsolicited mail to one address ---
 // Mail an address receives because someone else named it: an invitation,
 // from any team or workspace, or a notice that someone tried to register
@@ -205,6 +213,35 @@ pub async fn reset_login_attempts(
 ) -> Result<(), redis::RedisError> {
     let _: () = redis.del(login_identifier_key(identifier)).await?;
     Ok(())
+}
+
+/// Session refresh, per IP: checked before the token is looked up.
+pub async fn check_refresh_ip(
+    redis: &mut ConnectionManager,
+    ip: IpAddr,
+) -> Result<RateLimitDecision, redis::RedisError> {
+    check_window(
+        redis,
+        &refresh_ip_key(ip),
+        REFRESH_IP_LIMIT,
+        REFRESH_WINDOW_SECS,
+    )
+    .await
+}
+
+/// Session refresh, per account: only for a live token, so nobody without
+/// one can spend another account's share.
+pub async fn check_refresh_user(
+    redis: &mut ConnectionManager,
+    user_id: Uuid,
+) -> Result<RateLimitDecision, redis::RedisError> {
+    check_window(
+        redis,
+        &refresh_user_key(user_id),
+        REFRESH_USER_LIMIT,
+        REFRESH_WINDOW_SECS,
+    )
+    .await
 }
 
 /// Password reset requests, per IP: checked first, on every request.
@@ -569,6 +606,15 @@ fn login_identifier_key(identifier: &str) -> String {
 
 fn login_ip_key(ip: IpAddr) -> String {
     format!("ratelimit:login:ip:{}", ip_key(ip))
+}
+
+fn refresh_ip_key(ip: IpAddr) -> String {
+    format!("ratelimit:refresh:ip:{}", ip_key(ip))
+}
+
+// Readable, as the avatar keys are: the id is an opaque uuid.
+fn refresh_user_key(user_id: Uuid) -> String {
+    format!("ratelimit:refresh:user:{user_id}")
 }
 
 fn forgot_email_key(email: &str) -> String {

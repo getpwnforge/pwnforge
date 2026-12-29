@@ -1,6 +1,7 @@
 // src/lib/api.ts
 import axios, { type InternalAxiosRequestConfig } from "axios";
-import { toApiError } from "@/lib/api-error";
+import { ApiError, toApiError } from "@/lib/api-error";
+import { noteRefreshed, pauseLeftMs, pauseRefresh, refreshedSince } from "@/lib/refresh-pause";
 
 /** Same origin: the dev server proxies `/api` to the backend (see vite.config.ts). */
 export const API_BASE_URL = "/api/v1";
@@ -69,16 +70,66 @@ const REFRESH_LOCK = "pwnforge-auth-refresh";
  * HTTP, only this tab is serialized; the backend then refuses a second tab
  * arriving with the token just rotated, with a 401 rather than by revoking
  * every session (see `session_service::ROTATION_GRACE_SECS`).
+ *
+ * What changed while waiting for the lock decides what is left to do: a tab
+ * that refreshed meanwhile did it for this one, the cookies being shared,
+ * and one the server told to wait speaks for this one too.
  */
 function rotate(): Promise<void> {
-  const call = () =>
-    api.post("/auth/refresh", null, { skipAuthRefresh: true }).then(() => undefined);
+  const requestedAt = Date.now();
+
+  const call = async () => {
+    if (refreshedSince(requestedAt)) return;
+    refuseWhilePaused();
+
+    try {
+      await api.post("/auth/refresh", null, { skipAuthRefresh: true });
+    } catch (error) {
+      const { status, retryAfterSecs } = toApiError(error);
+      if (status === 429) pauseRefresh(retryAfterSecs);
+      throw error;
+    }
+    noteRefreshed();
+  };
 
   if (typeof navigator !== "undefined" && "locks" in navigator) {
     return navigator.locks.request(REFRESH_LOCK, call);
   }
 
   return call();
+}
+
+/** Throws the refusal the server already gave, without asking it again. */
+function refuseWhilePaused(): void {
+  const left = pauseLeftMs();
+  if (left > 0) throw new ApiError("rate_limited", 429, { retryAfterSecs: Math.ceil(left / 1000) });
+}
+
+/** Spreads the tabs waking up together, on top of the delay they share. */
+const RESUME_SPREAD_MS = 5000;
+
+let resumeTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Refreshes once the pause is over, one timer per tab however many requests
+ * were refused, then has what failed asked again. The first tab to wake up
+ * refreshes for all of them (see `rotate`).
+ */
+function resumeLater(): void {
+  if (resumeTimer !== null || endingSession) return;
+
+  // eslint-disable-next-line sonarjs/pseudo-random -- spreads load, guards nothing
+  const spread = Math.random() * RESUME_SPREAD_MS;
+  resumeTimer = setTimeout(() => {
+    resumeTimer = null;
+    refreshSession().then(
+      () => onResumed?.(),
+      (error: unknown) => {
+        if (toApiError(error).status === 429) resumeLater();
+        else if (isRefusal(error)) onUnauthenticated?.();
+      },
+    );
+  }, pauseLeftMs() + spread);
 }
 
 /**
@@ -97,6 +148,12 @@ function refreshSession(): Promise<void> {
   let pending = refreshInFlight;
 
   if (!pending) {
+    try {
+      refuseWhilePaused();
+    } catch (error) {
+      return Promise.reject(error);
+    }
+
     pending = rotate().finally(() => {
       refreshInFlight = null;
     });
@@ -117,6 +174,10 @@ function refreshSession(): Promise<void> {
 export async function endSession(request: () => Promise<unknown>): Promise<void> {
   sessionGeneration += 1;
   endingSession = true;
+  if (resumeTimer !== null) {
+    clearTimeout(resumeTimer);
+    resumeTimer = null;
+  }
 
   try {
     await refreshInFlight?.catch(() => undefined);
@@ -145,10 +206,31 @@ export function setUnauthenticatedHandler(handler: UnauthenticatedHandler): () =
   };
 }
 
-/** The server answered and said no: the only failure that proves the session gone. */
+type ResumedHandler = () => void;
+
+let onResumed: ResumedHandler | null = null;
+
+/**
+ * Registers the callback fired when the session refreshed after the server
+ * had asked to wait: what failed meanwhile can be asked again. Returns an
+ * unsubscribe function, as `setUnauthenticatedHandler` does.
+ */
+export function setSessionResumedHandler(handler: ResumedHandler): () => void {
+  onResumed = handler;
+
+  return () => {
+    if (onResumed === handler) onResumed = null;
+  };
+}
+
+/**
+ * The server answered and said no: the only failure that proves the session
+ * gone. Not a 429, whether from the API or from the proxy in front of it:
+ * the token was not even looked at.
+ */
 function isRefusal(error: unknown): boolean {
   const { status } = toApiError(error);
-  return typeof status === "number" && status >= 400 && status < 500;
+  return typeof status === "number" && status >= 400 && status < 500 && status !== 429;
 }
 
 type RetriedConfig = InternalAxiosRequestConfig & { retriedAfterRefresh?: boolean };
@@ -179,14 +261,19 @@ api.interceptors.response.use(
     try {
       await refreshSession();
     } catch (refreshError) {
-      // Only an answer ends the session: a refresh refused (4xx) means it is
-      // gone. No answer or a 5xx (server restarting, network down) says
-      // nothing about it, so the user stays signed in and the caller shows
-      // its own error.
-      if (isRefusal(refreshError)) onUnauthenticated?.();
-      // Surface the original failure, not the refresh's: the caller asked for
-      // the first request.
-      throw apiError;
+      // Only a refusal ends the session. The original failure is what the
+      // caller gets then: it asked for the first request.
+      if (isRefusal(refreshError)) {
+        onUnauthenticated?.();
+        throw apiError;
+      }
+      // Told to wait, no answer, or a 5xx (server restarting, network down)
+      // says nothing about the session, so the user stays signed in. The
+      // caller gets that failure: the 401 would read as "nobody is signed
+      // in".
+      const failure = toApiError(refreshError);
+      if (failure.status === 429) resumeLater();
+      throw endingSession || generation !== sessionGeneration ? apiError : failure;
     }
 
     // The session was ended while this one waited: the request belonged to

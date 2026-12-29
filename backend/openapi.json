@@ -580,7 +580,7 @@
           "Auth"
         ],
         "summary": "Rotates the session and issues a fresh access token.",
-        "description": "Consumes the `refresh_token` cookie and replaces it. The presented token\nis revoked on every rotation, and presenting it again is treated as a\nreplay: the whole session chain is then revoked.",
+        "description": "Consumes the `refresh_token` cookie and replaces it. The presented token\nis revoked on every rotation, and presenting it again is treated as a\nreplay: every session of the account is then revoked, once.",
         "operationId": "refresh",
         "responses": {
           "200": {
@@ -594,11 +594,21 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "Unauthorized: the session is over",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited, per IP then per account. The refresh token is not spent and the session goes on: try again after the delay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RateLimitedErrorResponse"
                 }
               }
             }

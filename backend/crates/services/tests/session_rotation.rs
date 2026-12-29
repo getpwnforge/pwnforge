@@ -12,11 +12,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::sync::Barrier;
 
 use domain::dto::auth::{IssuedSession, SessionContext};
-use domain::entities::refresh_tokens;
+use domain::entities::{instance_audit_logs, refresh_tokens};
+use domain::types::AuditAction;
 use migration::MigratorTrait;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Database, DatabaseConnection, EntityTrait, QueryFilter, Set,
+    ActiveModelTrait, ColumnTrait, Database, DatabaseConnection, EntityTrait, PaginatorTrait,
+    QueryFilter, Set,
 };
 use services::session_service::{self, SessionError};
 use services::token_service;
@@ -524,4 +526,86 @@ async fn a_refused_refresh_leaves_last_activity_alone() {
             "an {kind} token must not touch last_activity_at or updated_at"
         );
     }
+}
+
+async fn reuse_entries(db: &DatabaseConnection, user_id: Uuid) -> u64 {
+    instance_audit_logs::Entity::find()
+        .filter(instance_audit_logs::Column::TargetUserId.eq(user_id))
+        .filter(
+            instance_audit_logs::Column::Action.eq(AuditAction::AuthRefreshReuseDetected.as_str()),
+        )
+        .count(db)
+        .await
+        .expect("counting the audit entries must succeed")
+}
+
+/// One stolen copy is one event, however many times and from however many
+/// places it is replayed: anyone holding an old token of their own could
+/// otherwise bury the audit log under entries of their making.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replays_of_one_token_write_one_audit_entry() {
+    let db = connect().await;
+    let user_id = create_user(&db).await;
+    let issued = issue(&db, user_id).await.expect("the session must open");
+    session_service::rotate(&db, &issued.secret, &ctx())
+        .await
+        .expect("the rotation must succeed");
+    age_rotation(
+        &db,
+        issued.session_id,
+        session_service::ROTATION_GRACE_SECS + 1,
+    )
+    .await;
+
+    let replays: Vec<_> = (0..20)
+        .map(|_| {
+            let (db, secret) = (db.clone(), issued.secret.clone());
+            tokio::spawn(async move { session_service::rotate(&db, &secret, &ctx()).await })
+        })
+        .collect();
+    let mut detected = 0;
+    for replay in replays {
+        match replay.await.expect("the replay must not panic") {
+            Err(SessionError::Reused) => detected += 1,
+            Err(SessionError::NotFound) => {}
+            other => panic!("a replay must be refused, got {:?}", other.err()),
+        }
+    }
+
+    assert_eq!(detected, 1, "one replay detects the theft");
+    assert_eq!(reuse_entries(&db, user_id).await, 1);
+}
+
+/// Once a theft is dealt with, no token from before it does anything: a copy
+/// used to sign its owner out again at will, for as long as it had left.
+#[tokio::test]
+async fn an_old_copy_cannot_end_the_sessions_opened_since() {
+    let db = connect().await;
+    let user_id = create_user(&db).await;
+    // Two retired tokens: the one replayed, and another copy of the chain.
+    let first = issue(&db, user_id).await.expect("the session must open");
+    let second = session_service::rotate(&db, &first.secret, &ctx())
+        .await
+        .expect("the rotation must succeed");
+    session_service::rotate(&db, &second.secret, &ctx())
+        .await
+        .expect("the rotation must succeed");
+    for id in [first.session_id, second.session_id] {
+        age_rotation(&db, id, session_service::ROTATION_GRACE_SECS + 1).await;
+    }
+    let replay = session_service::rotate(&db, &first.secret, &ctx()).await;
+    assert!(matches!(replay, Err(SessionError::Reused)));
+
+    issue(&db, user_id).await.expect("the owner signs in again");
+    for copy in [&first.secret, &second.secret] {
+        let replay = session_service::rotate(&db, copy, &ctx()).await;
+        assert!(
+            matches!(replay, Err(SessionError::NotFound)),
+            "got {:?}",
+            replay.err()
+        );
+    }
+
+    assert_eq!(live_session_count(&db, user_id).await, 1);
+    assert_eq!(reuse_entries(&db, user_id).await, 1);
 }

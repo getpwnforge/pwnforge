@@ -172,6 +172,11 @@ export function isUnauthorized(error: unknown): boolean {
   return isApiError(error) && error.status === 401;
 }
 
+/** Told to wait, by the API or by the proxy in front of it. */
+export function isRateLimited(error: unknown): boolean {
+  return isApiError(error) && error.status === 429;
+}
+
 type ErrorBody = {
   error?: unknown;
   fields?: unknown;

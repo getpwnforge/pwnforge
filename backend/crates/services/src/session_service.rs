@@ -292,7 +292,8 @@ async fn touch_last_activity<C: ConnectionTrait>(conn: &C, user_id: Uuid) -> Res
     Ok(())
 }
 
-/// Kills every live session of the token's owner and records why.
+/// Kills every live session of the token's owner and records why, once per
+/// theft.
 ///
 /// Shared by the two ways a replay surfaces: presenting an already-retired
 /// token, and losing the race to retire a live one. Both mean the same secret
@@ -302,23 +303,43 @@ async fn touch_last_activity<C: ConnectionTrait>(conn: &C, user_id: Uuid) -> Res
 /// The sweep waits on the account's row (see `lock_user`), so a rotation
 /// still inside its transaction finishes first and its replacement is swept
 /// too.
+///
+/// Every token of the account retired by a rotation is marked reused with
+/// it, the presented one deciding: from then on each of them is refused as
+/// any other ended session. Left as `rotated`, a copy signed its owner out
+/// again on every replay, for the 30 days it had left and whatever sessions
+/// were opened since, and wrote an audit entry each time.
 async fn handle_reuse(
     db: &DatabaseConnection,
     token: &refresh_tokens::Model,
     ctx: &SessionContext,
 ) -> Result<SessionError, SessionError> {
     let txn = db.begin().await?;
+    lock_user(&txn, token.user_id).await?;
+
+    let mark = refresh_tokens::Entity::update_many()
+        .col_expr(
+            refresh_tokens::Column::RevokedReason,
+            Expr::value(RevokedReason::ReuseDetected.as_str().to_owned()),
+        )
+        .filter(refresh_tokens::Column::UserId.eq(token.user_id))
+        .filter(refresh_tokens::Column::RevokedReason.eq(RevokedReason::Rotated.as_str()));
+    let first = mark
+        .clone()
+        .filter(refresh_tokens::Column::Id.eq(token.id))
+        .exec(&txn)
+        .await?;
+    if first.rows_affected == 0 {
+        // Another replay got here first, and dealt with all of them.
+        return Ok(SessionError::NotFound);
+    }
+    mark.exec(&txn).await?;
+
     let sessions_revoked =
         revoke_all(&txn, token.user_id, RevokedReason::ReuseDetected, None).await?;
-    txn.commit().await?;
-
-    tracing::warn!(
-        user_id = %token.user_id,
-        "refresh token reuse detected, all sessions revoked"
-    );
 
     audit_service::record(
-        db,
+        &txn,
         domain::types::AuditAction::AuthRefreshReuseDetected,
         &AuditContext {
             actor_id: None,
@@ -337,6 +358,12 @@ async fn handle_reuse(
         }),
     )
     .await?;
+    txn.commit().await?;
+
+    tracing::warn!(
+        user_id = %token.user_id,
+        "refresh token reuse detected, all sessions revoked"
+    );
 
     Ok(SessionError::Reused)
 }
@@ -435,6 +462,19 @@ pub async fn find_session_id<C: ConnectionTrait>(
         .map(|row| row.id);
 
     Ok(id)
+}
+
+/// The account a refresh token would rotate a session of, `None` when the
+/// token is unknown or already ended. For the limit per account, which has
+/// to know the account before the rotation spends the token.
+pub async fn owner_of_live(
+    db: &DatabaseConnection,
+    presented: &str,
+) -> Result<Option<Uuid>, SessionError> {
+    Ok(find_by_secret(db, presented)
+        .await?
+        .filter(|token| token.revoked_at.is_none())
+        .map(|token| token.user_id))
 }
 
 async fn find_by_secret(

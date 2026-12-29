@@ -531,12 +531,29 @@ async fn authenticate(
     })
 }
 
+/// Rotates a session. The route has counted the request against the IP
+/// window; the account's comes here, once the token is known to be live and
+/// before it is spent, so a refused refresh can be tried again. It fails
+/// open: a limiter outage must not sign everyone out.
 pub async fn refresh(
     db: &DatabaseConnection,
+    redis: &mut ConnectionManager,
     encoding_key: &EncodingKey,
     refresh_token: &str,
     ctx: SessionContext,
 ) -> Result<LoggedInUser, AuthError> {
+    if let Some(user_id) = session_service::owner_of_live(db, refresh_token).await? {
+        match rate_limit_service::check_refresh_user(redis, user_id).await {
+            Ok(RateLimitDecision::Allowed) => {}
+            Ok(RateLimitDecision::Limited { retry_after_secs }) => {
+                return Err(AuthError::RateLimited { retry_after_secs });
+            }
+            Err(err) => {
+                tracing::error!(error = ?err, "refresh account rate limit unavailable, allowing request");
+            }
+        }
+    }
+
     let new_refresh_token = session_service::rotate(db, refresh_token, &ctx).await?;
 
     let user = users::Entity::find_by_id(new_refresh_token.user_id)

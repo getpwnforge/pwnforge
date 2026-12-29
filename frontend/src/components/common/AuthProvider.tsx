@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { ReactNode } from "react";
 import { hashKey, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { setUnauthenticatedHandler } from "@/lib/api";
+import { setSessionResumedHandler, setUnauthenticatedHandler } from "@/lib/api";
+import { isRateLimited } from "@/lib/api-error";
 import { AuthContext, type AuthContextValue, type AuthStatus } from "@/lib/auth";
 import {
   AUTH_ME_QUERY_KEY,
@@ -67,16 +68,19 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
     isPending,
     refetch,
     isError,
+    error,
   } = useQuery({
     queryKey: AUTH_ME_QUERY_KEY,
     queryFn: fetchCurrentUser,
     // A 401 never reaches here, fetchCurrentUser turns it into null: what
     // fails is the server itself (no answer, 5xx). Two quick retries cover a
     // restart; past that the status reads `unavailable` and the query keeps
-    // asking every few seconds until the server is back.
-    retry: 2,
+    // asking every few seconds until the server is back. Except when told to
+    // wait: the resumed handler below asks again once the delay has passed.
+    retry: (failures, failure) => !isRateLimited(failure) && failures < 2,
     retryDelay: (attempt) => 250 * 2 ** attempt,
-    refetchInterval: (query) => (query.state.status === "error" && query.state.data === undefined ? 5000 : false),
+    refetchInterval: ({ state }) =>
+      state.status === "error" && state.data === undefined && !isRateLimited(state.error) ? 5000 : false,
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: true,
   });
@@ -99,6 +103,19 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
         }
       }),
     [queryClient, t],
+  );
+
+  // The session refreshed after a wait the server asked for: ask again for
+  // what is on screen and failed meanwhile, and for nothing else.
+  useEffect(
+    () =>
+      setSessionResumedHandler(() => {
+        void queryClient.refetchQueries({
+          type: "active",
+          predicate: (query) => query.state.status === "error",
+        });
+      }),
+    [queryClient],
   );
 
   // `mutateAsync` is the only stable reference a mutation result exposes; the
@@ -146,11 +163,12 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
   // Says why the page waits while the server is away, and when it is back.
   // The "back" toast is a new one: updating by id merges the options, and it
   // would keep the endless duration, the spinner and the colors.
+  const limited = isRateLimited(error);
   const wasUnavailable = useRef(false);
   useEffect(() => {
     if (status === "unavailable") {
       wasUnavailable.current = true;
-      toast.warning(t("errors:generic.server_unreachable"), {
+      toast.warning(t(limited ? "errors:api.rate_limited" : "errors:generic.server_unreachable"), {
         id: SERVER_TOAST,
         duration: Infinity,
         richColors: true,
@@ -161,7 +179,7 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
       toast.dismiss(SERVER_TOAST);
       toast.success(t("errors:generic.server_back"), { id: SERVER_BACK_TOAST, richColors: true });
     }
-  }, [status, t]);
+  }, [status, limited, t]);
 
   // The cache changes as soon as login or logout answers, but this provider
   // only hears of it on React Query's next batched notification. A caller
