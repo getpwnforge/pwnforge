@@ -28,6 +28,7 @@ use crate::background::Shutdown;
 use crate::config::Config;
 use crate::email_service::InvitationKind;
 use crate::invitation_service::{self, CreatedInvitation, InvitationMail, MailOutcome};
+use crate::log_error::brief;
 use crate::permissions_service::PermissionsError;
 use crate::workspace_service::{self, WorkspaceError};
 use crate::{auth_service, departure_service, permissions_service, token_service};
@@ -465,7 +466,7 @@ pub async fn create_invitation(
             .await
         }
         Err(error) => {
-            tracing::error!(?error, invitation_id = %row.id, "could not address the workspace invitation email");
+            tracing::error!(error = %brief(&error), invitation_id = %row.id, "could not address the workspace invitation email");
             MailOutcome::Failed
         }
     };

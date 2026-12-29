@@ -14,6 +14,7 @@
 //!   count as acceptance after the notice period. No modal, but the tacit
 //!   acceptance is recorded so it can be proven.
 
+use crate::log_error::brief;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
@@ -109,7 +110,7 @@ fn parse_effective_at() -> Option<DateTime<Utc>> {
     match DateTime::parse_from_rfc3339(raw) {
         Ok(dt) => Some(dt.with_timezone(&Utc)),
         Err(err) => {
-            tracing::error!(value = raw, error = ?err, "LEGAL_EFFECTIVE_AT is not valid RFC 3339");
+            tracing::error!(value = raw, error = %brief(&err), "LEGAL_EFFECTIVE_AT is not valid RFC 3339");
             None
         }
     }

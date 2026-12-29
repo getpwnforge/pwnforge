@@ -49,7 +49,14 @@ pub enum PasswordError {
 #[derive(Debug, Error)]
 pub enum HibpError {
     #[error("network error: {0}")]
-    Network(#[from] reqwest::Error),
+    Network(reqwest::Error),
+}
+
+impl From<reqwest::Error> for HibpError {
+    /// Without its URL, which ends with the start of the password's digest.
+    fn from(err: reqwest::Error) -> Self {
+        Self::Network(err.without_url())
+    }
 }
 
 /// Returns a reference to a static Argon2 instance with the recommended parameters.

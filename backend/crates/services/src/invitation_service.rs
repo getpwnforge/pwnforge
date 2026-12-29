@@ -19,6 +19,7 @@ use domain::entities::{user_emails, users};
 use crate::config::Config;
 use crate::email_service::{self, InvitationKind};
 use crate::instance_service::{self, InstanceError};
+use crate::log_error::brief;
 use crate::rate_limit_service::{self, RateLimitDecision};
 use crate::suspension_cache;
 
@@ -211,7 +212,7 @@ pub async fn send_mail(
             return MailOutcome::AddressCapReached;
         }
         Err(error) => {
-            tracing::error!(?error, kind = ?mail.kind, "invitation mail limiter unavailable, mail not sent");
+            tracing::error!(error = %brief(&error), kind = ?mail.kind, "invitation mail limiter unavailable, mail not sent");
             return MailOutcome::LimiterUnavailable;
         }
     }
@@ -229,7 +230,7 @@ pub async fn send_mail(
     {
         Ok(()) => MailOutcome::Sent,
         Err(error) => {
-            tracing::error!(?error, kind = ?mail.kind, "failed to send invitation email");
+            tracing::error!(error = %brief(&error), kind = ?mail.kind, "failed to send invitation email");
             MailOutcome::Failed
         }
     }

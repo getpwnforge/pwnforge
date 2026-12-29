@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 
 use crate::auth_service::{self, AuthError};
+use crate::log_error::brief;
 use chrono::Utc;
 use domain::entities::users;
 use redis::{AsyncCommands, ExistenceCheck, SetExpiry, SetOptions, aio::ConnectionManager};
@@ -158,7 +159,7 @@ pub(crate) async fn store_blocked<C: ConnectionTrait>(
             purge_scheduled_at: Some(Utc::now().into()),
         },
         Err(err) => {
-            tracing::warn!(error = ?err, %user_id, "failed to read the state to cache, dropping the entry");
+            tracing::warn!(error = %brief(&err), %user_id, "failed to read the state to cache, dropping the entry");
             clear(redis, user_id).await;
             return;
         }
@@ -173,7 +174,7 @@ pub(crate) async fn store_blocked<C: ConnectionTrait>(
         .set_ex::<_, _, ()>(&key, payload, SUSPENSION_CACHE_TTL_SECS)
         .await
     {
-        tracing::warn!(error = ?err, %user_id, "failed to write the suspension cache");
+        tracing::warn!(error = %brief(&err), %user_id, "failed to write the suspension cache");
     }
 }
 
@@ -182,7 +183,7 @@ pub(crate) async fn store_blocked<C: ConnectionTrait>(
 /// little longer, never let it through.
 pub(crate) async fn clear(redis: &mut ConnectionManager, user_id: Uuid) {
     if let Err(err) = redis.del::<_, ()>(suspension_cache_key(user_id)).await {
-        tracing::warn!(error = ?err, %user_id, "failed to invalidate suspension cache");
+        tracing::warn!(error = %brief(&err), %user_id, "failed to invalidate suspension cache");
     }
 }
 

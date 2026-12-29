@@ -1,3 +1,4 @@
+use crate::log_error::brief;
 use crate::{
     account_password::{self, PasswordProof, PasswordWriteError},
     audit_service::{self, AuditContext, AuditError},
@@ -192,7 +193,7 @@ pub async fn suspend_user(
         )
         .await
         {
-            tracing::warn!(error = ?err, %user_id, "failed to send suspension notice mail");
+            tracing::warn!(error = %brief(&err), %user_id, "failed to send suspension notice mail");
         }
     }
 
@@ -280,7 +281,7 @@ pub async fn unsuspend_user(
         )
         .await
     {
-        tracing::warn!(error = ?err, %user_id, "failed to send account suspension mail");
+        tracing::warn!(error = %brief(&err), %user_id, "failed to send account suspension mail");
     }
 
     Ok(())
@@ -442,7 +443,7 @@ pub async fn delete_user(
         )
         .await
         {
-            tracing::warn!(error = ?err, %user_id, "failed to send account deletion mail");
+            tracing::warn!(error = %brief(&err), %user_id, "failed to send account deletion mail");
         }
     }
 
@@ -513,7 +514,7 @@ pub async fn cancel_deletion(
         )
         .await
     {
-        tracing::warn!(error = ?err, %user_id, "failed to send account deletion cancellation mail");
+        tracing::warn!(error = %brief(&err), %user_id, "failed to send account deletion cancellation mail");
     }
 
     Ok(())
@@ -583,7 +584,7 @@ pub async fn promote_admin(
         )
         .await
     {
-        tracing::warn!(error = ?err, %user_id, "failed to send account promotion mail");
+        tracing::warn!(error = %brief(&err), %user_id, "failed to send account promotion mail");
     }
 
     Ok(())
@@ -662,7 +663,7 @@ pub async fn demote_admin(
         )
         .await
     {
-        tracing::warn!(error = ?err, %user_id, "failed to send account demotion mail");
+        tracing::warn!(error = %brief(&err), %user_id, "failed to send account demotion mail");
     }
 
     Ok(())
@@ -732,7 +733,7 @@ pub async fn force_password_reset(
     if let Err(err) =
         email_service::send_password_reset(config, &primary_email.email, &user.locale, &token).await
     {
-        tracing::warn!(error = ?err, %user_id, "failed to send password reset mail");
+        tracing::warn!(error = %brief(&err), %user_id, "failed to send password reset mail");
     }
 
     Ok(())
@@ -962,7 +963,7 @@ async fn purge_each(
                 Err(error) => {
                     tracing::error!(
                         %user_id,
-                        ?error,
+                        error = %brief(&error),
                         cause = cause.as_str(),
                         "purge of this account failed, moving on to the next"
                     );

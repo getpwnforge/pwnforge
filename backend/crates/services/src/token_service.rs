@@ -1,7 +1,10 @@
 // crates/api/src/services/token_service.rs
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use jsonwebtoken::{Algorithm, EncodingKey, crypto};
 use rand::Rng;
 use sha2::{Digest, Sha256};
+
+use crate::config::Config;
 
 // Length of an opaque token, in bytes. 256 bits of entropy, brute-forcing
 // is infeasible, which is why a fast hash is sufficient for storage.
@@ -33,6 +36,19 @@ pub fn generate_opaque_token() -> OpaqueToken {
 pub fn hash_opaque_token(secret: &str) -> String {
     let digest = Sha256::digest(secret.as_bytes());
     hex::encode(digest)
+}
+
+/// HMAC-SHA-256 of the label under `JWT_SECRET`. No access token is ever a
+/// signature of a label: what those sign has a dot in it, and no label does.
+pub(crate) fn derive_key(
+    config: &Config,
+    label: &str,
+) -> Result<String, jsonwebtoken::errors::Error> {
+    crypto::sign(
+        label.as_bytes(),
+        &EncodingKey::from_secret(config.jwt_secret.as_bytes()),
+        Algorithm::HS256,
+    )
 }
 
 #[cfg(test)]

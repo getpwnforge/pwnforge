@@ -605,6 +605,50 @@ where
     }
 }
 
+// ---- Logs -----------------------------------------------------------------
+
+/// What this thread logs while it is held, every level included. For the
+/// tests of what must not be in the logs: `#[tokio::test]` runs its tasks on
+/// the thread of the test, so theirs are in it too.
+pub(crate) struct Logs {
+    written: Arc<std::sync::Mutex<Vec<u8>>>,
+    _guard: tracing::subscriber::DefaultGuard,
+}
+
+impl Logs {
+    pub(crate) fn capture() -> Self {
+        let written = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer = LogWriter(Arc::clone(&written));
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter("debug,hyper=info")
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        Self {
+            written,
+            _guard: tracing::subscriber::set_default(subscriber),
+        }
+    }
+
+    pub(crate) fn text(&self) -> String {
+        String::from_utf8_lossy(&self.written.lock().expect("the log lock")).into_owned()
+    }
+}
+
+#[derive(Clone)]
+struct LogWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("the log lock").extend(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 // ---- Mail -----------------------------------------------------------------
 
 /// One message as the SMTP server received it: its recipients, its subject
@@ -641,7 +685,17 @@ impl MailSink {
         Self::greeting_after(None).await
     }
 
+    /// A server that knows none of the recipients, and quotes them in its
+    /// answer as mail servers do.
+    pub(crate) async fn refusing() -> Self {
+        Self::serving(Some(std::time::Duration::ZERO), true).await
+    }
+
     async fn greeting_after(delay: Option<std::time::Duration>) -> Self {
+        Self::serving(delay, false).await
+    }
+
+    async fn serving(delay: Option<std::time::Duration>, refusing: bool) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a port must be free");
@@ -660,7 +714,7 @@ impl MailSink {
                             return std::future::pending().await;
                         }
                     }
-                    let _ = serve_smtp(socket, store).await;
+                    let _ = serve_smtp(socket, store, refusing).await;
                 });
             }
         });
@@ -706,6 +760,7 @@ impl MailSink {
 async fn serve_smtp(
     socket: tokio::net::TcpStream,
     store: Arc<std::sync::Mutex<Vec<SentMail>>>,
+    refusing: bool,
 ) -> std::io::Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -725,7 +780,13 @@ async fn serve_smtp(
             write.write_all(b"250 sink\r\n").await?;
         } else if command.starts_with("RCPT TO:") {
             let address = line.trim_end()[8..].trim().trim_start_matches('<');
-            to.push(address.split('>').next().unwrap_or_default().to_owned());
+            let address = address.split('>').next().unwrap_or_default().to_owned();
+            if refusing {
+                let answer = format!("550 5.1.1 <{address}>: user unknown\r\n");
+                write.write_all(answer.as_bytes()).await?;
+                continue;
+            }
+            to.push(address);
             write.write_all(b"250 OK\r\n").await?;
         } else if command == "DATA" {
             write.write_all(b"354 end with a dot\r\n").await?;

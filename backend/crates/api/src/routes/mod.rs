@@ -11,6 +11,7 @@ pub mod workspace_invitations;
 pub mod workspace_members;
 pub mod workspaces;
 
+use services::log_error::brief;
 use services::rate_limit_service::RateLimitDecision;
 
 use crate::error::AppError;
@@ -19,7 +20,7 @@ use crate::error::AppError;
 /// when the limiter cannot answer. Fails closed: a session on any team is
 /// all an invitation route asks for, and each invitation may send a mail, so
 /// unmetered they are a mailer (see docs/security-invariants.md).
-pub(crate) fn enforce_invitation_limit<E: std::fmt::Debug>(
+pub(crate) fn enforce_invitation_limit<E: std::error::Error + 'static>(
     decision: Result<RateLimitDecision, E>,
 ) -> Result<(), AppError> {
     match decision {
@@ -28,7 +29,7 @@ pub(crate) fn enforce_invitation_limit<E: std::fmt::Debug>(
             Err(AppError::RateLimited { retry_after_secs })
         }
         Err(error) => {
-            tracing::error!(?error, "invitation rate limiter unavailable");
+            tracing::error!(error = %brief(&error), "invitation rate limiter unavailable");
             Err(AppError::ServiceUnavailable)
         }
     }

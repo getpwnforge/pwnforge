@@ -7,6 +7,7 @@ use axum::http::request::Parts;
 use domain::dto::team::TeamRole;
 use domain::dto::workspace::Membership;
 use domain::entities::workspaces;
+use services::log_error::brief;
 use services::workspace_service::{self, WorkspaceError};
 use uuid::Uuid;
 
@@ -97,7 +98,7 @@ async fn extract_slug(parts: &mut Parts, state: &AppState) -> Result<String, App
         .await
         .map_err(|rejection| {
             tracing::debug!(
-                error = ?rejection,
+                error = %brief(&rejection),
                 "failed to extract slug from path parameters"
             );
             WorkspaceError::WorkspaceNotFound

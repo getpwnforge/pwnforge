@@ -530,6 +530,8 @@ where
     E: std::error::Error + ProvideErrorMetadata + Send + Sync + 'static,
     R: std::fmt::Debug,
 {
+    // logged raw: a request to the bucket holds keys made of ids, nothing a
+    // client typed.
     tracing::error!(error = ?err, "object storage request failed");
 
     match &err {

@@ -23,6 +23,7 @@ use domain::dto::{
 };
 use sea_orm::prelude::IpNetwork;
 use serde_json::json;
+use services::log_error::brief;
 use services::{
     audit_service::AuditContext,
     email_service, instance_service,
@@ -118,16 +119,19 @@ async fn test_email(
         Err(err) => {
             // Refuse rather than fail open: without a limit this is an open
             // mailer for as long as the setup is pending.
-            tracing::error!(error = ?err, "setup test-email rate limit unavailable, refusing");
+            tracing::error!(error = %brief(&err), "setup test-email rate limit unavailable, refusing");
             return Err(AppError::ServiceUnavailable);
         }
     };
 
     if let Err(err) = email_service::send_test(&state.config, &payload.to).await {
-        tracing::warn!(error = ?err, "setup test email failed");
+        tracing::warn!(error = %brief(&err), "setup test email failed");
+        let detail = err
+            .answer()
+            .map_or_else(|| err.to_string(), ToOwned::to_owned);
         return Ok((
             StatusCode::BAD_GATEWAY,
-            Json(json!({ "error": "email_send_failed", "detail": err.to_string() })),
+            Json(json!({ "error": "email_send_failed", "detail": detail })),
         )
             .into_response());
     }
@@ -176,7 +180,7 @@ async fn validate_admin(
         Err(err) => {
             // Refuse rather than fail open: every call through here reaches out
             // to the breach API on someone else's behalf.
-            tracing::error!(error = ?err, "setup validate rate limit unavailable, refusing");
+            tracing::error!(error = %brief(&err), "setup validate rate limit unavailable, refusing");
             return Err(AppError::ServiceUnavailable);
         }
     };
@@ -225,7 +229,7 @@ async fn complete(
         }
         Ok(RateLimitDecision::Allowed) => {}
         Err(err) => {
-            tracing::error!(error = ?err, "setup complete rate limit unavailable, refusing");
+            tracing::error!(error = %brief(&err), "setup complete rate limit unavailable, refusing");
             return Err(AppError::ServiceUnavailable);
         }
     };

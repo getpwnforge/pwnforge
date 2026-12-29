@@ -6,6 +6,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::config::Config;
+use crate::log_error::brief;
 
 /// Both variants answer the same `400 turnstile_failed`: the distinction is
 /// for the server, which must know whether Cloudflare was asked at all.
@@ -299,7 +300,7 @@ fn unreachable(error: &reqwest::Error, action: TurnstileAction) -> TurnstileErro
     tracing::warn!(
         action = action.as_str(),
         cause,
-        %error,
+        error = %brief(error),
         "Turnstile siteverify unreachable, refusing: the backend must reach \
          challenges.cloudflare.com over HTTPS while Turnstile is on"
     );

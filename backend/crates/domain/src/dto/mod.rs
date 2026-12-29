@@ -10,3 +10,41 @@ pub mod legal;
 pub mod setup;
 pub mod team;
 pub mod workspace;
+
+#[cfg(test)]
+mod tests {
+    /// Does not compile once one of the types has a `Debug`: a request that
+    /// carries a password, a token or a message could then be logged whole by
+    /// one `?payload`.
+    macro_rules! has_no_debug {
+        ($($request:ty),+ $(,)?) => {$(
+            const _: fn() = || {
+                // With a `Debug`, both implementations apply and the compiler
+                // cannot tell which `check` is meant.
+                trait Ambiguous<A> {
+                    fn check() {}
+                }
+                struct WithDebug;
+                impl<T> Ambiguous<()> for T {}
+                impl<T: std::fmt::Debug> Ambiguous<WithDebug> for T {}
+                <$request as Ambiguous<_>>::check();
+            };
+        )+};
+    }
+
+    has_no_debug!(
+        super::auth::RegisterRequest,
+        super::auth::LoginRequest,
+        super::auth::PasswordForgotRequest,
+        super::auth::PasswordResetRequest,
+        super::auth::PasswordChangeRequest,
+        super::auth::EmailPreviewRequest,
+        super::auth::EmailVerifyRequest,
+        super::auth::EmailResendRequest,
+        super::contact::ContactRequest,
+        super::invitation::InvitationTokenRequest,
+        super::setup::SetupRequest,
+        super::setup::ValidateAdminRequest,
+        super::team::JoinTeamRequest,
+    );
+}

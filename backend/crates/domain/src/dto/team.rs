@@ -277,7 +277,7 @@ pub struct CreateInvitationRequest {
 // request) and out of nginx's access log. Same bounds as the other opaque
 // tokens in `dto/auth.rs`: a generated one is 43 characters, the ceiling only
 // exists to bound what reaches the hashing step.
-#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
+#[derive(Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JoinTeamRequest {
     #[validate(length(min = 1, max = 128))]

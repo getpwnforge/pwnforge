@@ -6,6 +6,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde_json::json;
+use services::log_error::brief;
 use services::{
     alert_service::AlertError, auth_service::AuthError, auth_token_service::AuthTokenError,
     avatar_service::AvatarError, blocked_email_service::BlockedEmailError,
@@ -152,7 +153,7 @@ impl IntoResponse for AppError {
             AppError::Avatar(err) => avatar_response(&err),
 
             AppError::Permissions(err) => {
-                tracing::error!(error = ?err, "permission resolution failed");
+                tracing::error!(error = %brief(&err), "permission resolution failed");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({ "error": "internal_error" })),
@@ -161,7 +162,7 @@ impl IntoResponse for AppError {
             }
 
             AppError::Db(err) => {
-                tracing::error!(error = ?err, "database error");
+                tracing::error!(error = %brief(&err), "database error");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({ "error": "internal_error" })),
@@ -177,7 +178,7 @@ impl IntoResponse for AppError {
 
             AppError::Setup(err) => setup_response(&err),
             AppError::Instance(err) => {
-                tracing::error!(error = ?err, "instance settings unavailable");
+                tracing::error!(error = %brief(&err), "instance settings unavailable");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({ "error": "internal_error" })),
@@ -185,7 +186,7 @@ impl IntoResponse for AppError {
                     .into_response()
             }
             AppError::Email(err) => {
-                tracing::error!(error = ?err, "email send failed");
+                tracing::error!(error = %brief(&err), "email send failed");
                 (
                     StatusCode::BAD_GATEWAY,
                     Json(json!({ "error": "email_send_failed" })),
@@ -226,12 +227,61 @@ fn validation_response(errors: &validator::ValidationErrors) -> Response {
         .into_response()
 }
 
+fn rejection_kind(err: &JsonRejection) -> &'static str {
+    match err {
+        JsonRejection::JsonDataError(_) => "wrong shape",
+        JsonRejection::JsonSyntaxError(_) => "not JSON",
+        JsonRejection::MissingJsonContentType(_) => "content type",
+        _ => "unreadable",
+    }
+}
+
+/// The field a body was refused at and the position, out of axum's message:
+/// `Failed to ...: <field>: <what is wrong> at line 1 column 12`.
+///
+/// Only a field of ours is named. An unknown one is the client's own text.
+fn rejection_place(message: &str) -> String {
+    let position = message
+        .rfind(" at line ")
+        .map(|at| &message[at + " at ".len()..])
+        .filter(|end| {
+            end.chars()
+                .all(|c| c.is_ascii_digit() || " linecoum".contains(c))
+        })
+        .unwrap_or("position unknown");
+
+    let (_, reason) = message.split_once(": ").unwrap_or(("", message));
+    let field = reason
+        .strip_prefix("missing field `")
+        .and_then(|rest| rest.split('`').next())
+        .or_else(|| {
+            let (path, wrong) = reason.split_once(": ")?;
+            (wrong.starts_with("invalid ") || wrong.starts_with("missing ")).then_some(path)
+        })
+        .filter(|field| {
+            field.len() <= 64
+                && field
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_.[]".contains(c))
+        });
+
+    match field {
+        Some(field) => format!("{field}, {position}"),
+        None => position.to_owned(),
+    }
+}
+
 fn json_body_response(err: &JsonRejection) -> Response {
     // Logged, never returned: axum's message names the fields the
     // endpoint expects, which hands a client-side schema to
     // anyone probing the API. The log covers the only legitimate
-    // need for that detail, which is debugging.
-    tracing::debug!(error = ?err, "request body rejected");
+    // need for that detail, which is debugging. Without the value it quotes,
+    // which can be a password sent as a number.
+    tracing::debug!(
+        kind = rejection_kind(err),
+        place = rejection_place(&err.body_text()),
+        "request body rejected"
+    );
 
     let (status, code) = match err {
         // Valid JSON, wrong shape: unknown field, wrong type,
@@ -275,7 +325,7 @@ fn auth_response(err: AuthError) -> Response {
             | SessionError::RecentlyRotated => (StatusCode::UNAUTHORIZED, "invalid_refresh_token"),
             SessionError::AccountChanged => (StatusCode::UNAUTHORIZED, "invalid_credentials"),
             SessionError::Db(_) | SessionError::Audit(_) => {
-                tracing::error!(error = ?err, "session store failure");
+                tracing::error!(error = %brief(err), "session store failure");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
             }
         },
@@ -288,12 +338,12 @@ fn auth_response(err: AuthError) -> Response {
             AuthTokenError::Expired => (StatusCode::UNPROCESSABLE_ENTITY, "token_expired"),
             AuthTokenError::Consumed => (StatusCode::UNPROCESSABLE_ENTITY, "token_consumed"),
             AuthTokenError::Db(_) => {
-                tracing::error!(error = ?err, "auth token store failure");
+                tracing::error!(error = %brief(err), "auth token store failure");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
             }
         },
         AuthError::Legal(err) => {
-            tracing::error!(error = ?err, "legal acceptance write failed during register");
+            tracing::error!(error = %brief(err), "legal acceptance write failed during register");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
         }
         AuthError::Turnstile(_) => (StatusCode::BAD_REQUEST, "turnstile_failed"),
@@ -304,7 +354,7 @@ fn auth_response(err: AuthError) -> Response {
         AuthError::RateLimited { .. } => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
         // Internal failures: log the cause, return an opaque code.
         _ => {
-            tracing::error!(error = ?err, "unhandled auth error");
+            tracing::error!(error = %brief(&err), "unhandled auth error");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
         }
     };
@@ -385,7 +435,7 @@ fn avatar_response(err: &AvatarError) -> Response {
             // glance - which is the whole reason this is not
             // folded into `Backend`.
             StorageError::QuotaExceeded { .. } => {
-                tracing::error!(error = ?err, "object storage quota reached");
+                tracing::error!(error = %brief(err), "object storage quota reached");
                 (StatusCode::INSUFFICIENT_STORAGE, "storage_quota_exceeded")
             }
 
@@ -396,7 +446,7 @@ fn avatar_response(err: &AvatarError) -> Response {
             // not a 503 that suggests waiting.
             StorageError::AccessDenied { .. } => {
                 tracing::error!(
-                    error = ?err,
+                    error = %brief(err),
                     "object storage refused our credential; check the key's \
                      grants on both buckets"
                 );
@@ -404,24 +454,24 @@ fn avatar_response(err: &AvatarError) -> Response {
             }
 
             StorageError::BucketUnavailable { .. } | StorageError::Backend(_) => {
-                tracing::error!(error = ?err, "object storage unavailable");
+                tracing::error!(error = %brief(err), "object storage unavailable");
                 (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable")
             }
             StorageError::TooLarge { .. } => {
-                tracing::error!(error = ?err, "stored avatar is past the read limit");
+                tracing::error!(error = %brief(err), "stored avatar is past the read limit");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
             }
             // A prefix our own code built wrong, refused before any request
             // went out. No avatar route deletes by prefix itself (the purge
             // does, and never fails the request), so this is a bug if seen.
             StorageError::UnsafePrefix { .. } => {
-                tracing::error!(error = ?err, "refused to delete under an unsafe prefix");
+                tracing::error!(error = %brief(err), "refused to delete under an unsafe prefix");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
             }
         },
 
         AvatarError::Db(_) => {
-            tracing::error!(error = ?err, "avatar store failure");
+            tracing::error!(error = %brief(err), "avatar store failure");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
         }
     };
@@ -437,7 +487,7 @@ fn setup_response(err: &SetupError) -> Response {
         SetupError::InvalidTimezone => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_timezone"),
         SetupError::AdminEmailTaken => (StatusCode::CONFLICT, "admin_email_taken"),
         SetupError::Email(_) => {
-            tracing::error!(error = ?err, "setup email send failed");
+            tracing::error!(error = %brief(err), "setup email send failed");
             (StatusCode::BAD_GATEWAY, "email_send_failed")
         }
 
@@ -461,7 +511,7 @@ fn setup_response(err: &SetupError) -> Response {
         }
 
         _ => {
-            tracing::error!(error = ?err, "setup failure");
+            tracing::error!(error = %brief(err), "setup failure");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
         }
     };
@@ -473,7 +523,7 @@ fn alert_response(err: &AlertError) -> Response {
     let (status, code) = match err {
         AlertError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
         AlertError::Audit(_) | AlertError::Db(_) => {
-            tracing::error!(error = ?err, "alert store failure");
+            tracing::error!(error = %brief(err), "alert store failure");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
         }
     };
@@ -484,7 +534,7 @@ fn legal_response(err: &LegalError) -> Response {
     let (status, code) = match err {
         LegalError::VersionStale => (StatusCode::CONFLICT, "legal_version_stale"),
         LegalError::Db(_) => {
-            tracing::error!(error = ?err, "legal acceptance store failure");
+            tracing::error!(error = %brief(err), "legal acceptance store failure");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
         }
     };
@@ -517,7 +567,7 @@ fn contact_response(err: &ContactError) -> Response {
         // it, and it sends mail. 503 rather than 500, because the request
         // was fine and retrying later is the right advice.
         ContactError::Redis(_) => {
-            tracing::error!(error = ?err, "contact rate limiter unavailable, refusing");
+            tracing::error!(error = %brief(err), "contact rate limiter unavailable, refusing");
             (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(json!({ "error": "service_unavailable" })),
@@ -527,7 +577,7 @@ fn contact_response(err: &ContactError) -> Response {
         // The mail service did not take the notification: the request was
         // fine, and retrying later is the right advice.
         ContactError::Email(email) if email.is_delivery_failure() => {
-            tracing::error!(error = ?err, "contact notification not delivered");
+            tracing::error!(error = %brief(err), "contact notification not delivered");
             (
                 StatusCode::BAD_GATEWAY,
                 Json(json!({ "error": "email_send_failed" })),
@@ -537,7 +587,7 @@ fn contact_response(err: &ContactError) -> Response {
         // A message that could not be built: neither the visitor's address,
         // checked on the way in, nor the mail service.
         ContactError::Email(_) => {
-            tracing::error!(error = ?err, "contact notification failed");
+            tracing::error!(error = %brief(err), "contact notification failed");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": "internal_error" })),
@@ -662,7 +712,7 @@ fn team_response(err: &TeamError) -> Response {
         // `sql_err()` classifies unique and foreign-key violations
         // only, and reports None for a CHECK.
         _ => {
-            tracing::error!(error = ?err, "team operation failed");
+            tracing::error!(error = %brief(err), "team operation failed");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": "internal_error" })),
@@ -682,7 +732,7 @@ fn workspace_response(err: WorkspaceError) -> Response {
         WorkspaceError::Team(inner) => AppError::Team(inner).into_response(),
         WorkspaceError::Permissions(inner) => AppError::Permissions(inner).into_response(),
         WorkspaceError::Db(db_err) => {
-            tracing::error!(error = ?db_err, "workspace operation failed");
+            tracing::error!(error = %brief(&db_err), "workspace operation failed");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": "internal_error" })),
@@ -705,7 +755,7 @@ fn workspace_response(err: WorkspaceError) -> Response {
         )
             .into_response(),
         WorkspaceError::Slug(slug_service::SlugError::Db(db_err)) => {
-            tracing::error!(error = ?db_err, "workspace slug generation failed");
+            tracing::error!(error = %brief(&db_err), "workspace slug generation failed");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": "internal_error" })),
@@ -791,8 +841,8 @@ fn workspace_response(err: WorkspaceError) -> Response {
             Json(json!({ "error": "platform_required" })),
         )
             .into_response(),
-        WorkspaceError::DataIntegrity(integrity_err) => {
-            tracing::error!(error = ?integrity_err, "workspace operation failed");
+        WorkspaceError::DataIntegrity(workspace_id) => {
+            tracing::error!(%workspace_id, "workspace data is inconsistent");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": "internal_error" })),
@@ -806,7 +856,7 @@ fn workspace_invitation_response(err: WorkspaceInvitationError) -> Response {
     let (status, code) = match err {
         WorkspaceInvitationError::Workspace(inner) => return workspace_response(inner),
         WorkspaceInvitationError::Db(db_err) => {
-            tracing::error!(error = ?db_err, "workspace invitation operation failed");
+            tracing::error!(error = %brief(&db_err), "workspace invitation operation failed");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": "internal_error" })),
@@ -901,7 +951,10 @@ mod tests {
     /// not a crash: 502, as for the setup's test mail.
     #[tokio::test]
     async fn a_refused_contact_mail_is_502_email_send_failed() {
-        let rejected = services::email_service::EmailError::Rejected("refused".to_owned());
+        let rejected = services::email_service::EmailError::Rejected {
+            status: 422,
+            answer: "refused".to_owned(),
+        };
 
         let response = AppError::Contact(ContactError::Email(rejected)).into_response();
 
@@ -978,5 +1031,31 @@ mod tests {
             .expect_err("a division by zero");
         let response = AppError::Db(other).into_response();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    /// A refused body is logged by our field and the position. Neither the
+    /// value nor a field the client made up is in the line.
+    #[test]
+    fn a_refused_body_is_placed_without_its_content() {
+        use domain::dto::auth::LoginRequest;
+
+        for (body, place) in [
+            (
+                r#"{"username_or_email":"ada","password":123456789012}"#,
+                "password, line 1 column 50",
+            ),
+            (
+                r#"{"username_or_email":"ada"}"#,
+                "password, line 1 column 27",
+            ),
+            (r#"{"hunter2":1}"#, "line 1 column 10"),
+            (r#"{"username_or_email":hunter2}"#, "line 1 column 22"),
+        ] {
+            let refused = Json::<LoginRequest>::from_bytes(body.as_bytes())
+                .err()
+                .expect("the body is refused");
+            assert_eq!(rejection_place(&refused.body_text()), place, "{body}");
+        }
+        assert_eq!(rejection_place("said otherwise"), "position unknown");
     }
 }

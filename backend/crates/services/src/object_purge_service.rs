@@ -24,6 +24,7 @@
 //! retry or two replicas' cleanup tasks, need no lock between them.
 
 use crate::background::Shutdown;
+use crate::log_error::brief;
 use crate::storage_service::{
     AvatarKind, Bucket, ObjectStore, StorageError, attachment_workspace_prefix, avatar_prefix,
     avatar_version_prefix,
@@ -241,7 +242,7 @@ async fn purge_one(
     if let Err(error) = object_purge_queue::Entity::delete_by_id(id).exec(db).await {
         // The objects are gone. The row stays due, and the next pass finds
         // nothing left under it and removes it then.
-        tracing::warn!(%id, ?error, "objects purged, but their queue row stays for now");
+        tracing::warn!(%id, error = %brief(&error), "objects purged, but their queue row stays for now");
     }
 
     true
@@ -293,8 +294,8 @@ async fn record_failure(
                 %id,
                 ?bucket,
                 prefix,
-                ?error,
-                ?db_error,
+                error = %brief(error),
+                error = %brief(&db_error),
                 "could not purge objects, nor record the failure; the row stays due"
             );
             return;
@@ -311,7 +312,7 @@ async fn record_failure(
         .exec(db)
         .await
     {
-        tracing::warn!(%id, ?db_error, "could not push the next purge attempt back; the row stays due");
+        tracing::warn!(%id, error = %brief(&db_error), "could not push the next purge attempt back; the row stays due");
     }
 
     if attempts >= ERROR_FROM_ATTEMPT {
@@ -320,7 +321,7 @@ async fn record_failure(
             ?bucket,
             prefix,
             attempts,
-            ?error,
+            error = %brief(error),
             %next_attempt_at,
             "objects still not purged; they stay queued"
         );
@@ -330,7 +331,7 @@ async fn record_failure(
             ?bucket,
             prefix,
             attempts,
-            ?error,
+            error = %brief(error),
             %next_attempt_at,
             "could not purge objects yet; they stay queued"
         );

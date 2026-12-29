@@ -1,4 +1,5 @@
 // backend/crates/services/src/avatar_service.rs
+use crate::log_error::brief;
 use crate::object_purge_service::{self, ObjectsToPurge};
 use crate::storage_service::{
     AvatarKind, AvatarSize, Bucket, ObjectStore, StorageError, avatar_key,
@@ -207,7 +208,7 @@ async fn render_within(
             Err(AvatarError::RenderPanicked)
         }
         Ok(Err(join_error)) => {
-            tracing::error!(error = ?join_error, "avatar render task failed to join");
+            tracing::error!(error = %brief(&join_error), "avatar render task failed to join");
             Err(AvatarError::Undecodable)
         }
         Ok(Ok(result)) => result,
@@ -483,7 +484,7 @@ fn render_blocking(bytes: &[u8]) -> Result<RenderedAvatar, AvatarError> {
     // (see `Cargo.toml`), so even a disagreement between the two cannot reach
     // a decoder outside the allowlist.
     let image = reader.decode().map_err(|error| {
-        tracing::debug!(?error, "avatar decode refused");
+        tracing::debug!(error = %brief(&error), "avatar decode refused");
         match error {
             ImageError::Limits(limit) if limit.kind() == LimitErrorKind::DimensionError => {
                 AvatarError::DimensionsTooLarge {
@@ -528,7 +529,7 @@ fn encode_square_webp(image: &DynamicImage, size: AvatarSize) -> Result<Vec<u8>,
             ExtendedColorType::Rgba8,
         )
         .map_err(|error| {
-            tracing::error!(?error, "avatar WebP encode failed");
+            tracing::error!(error = %brief(&error), "avatar WebP encode failed");
             AvatarError::EncodeFailed
         })?;
 

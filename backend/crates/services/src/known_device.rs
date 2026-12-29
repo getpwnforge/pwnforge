@@ -15,6 +15,7 @@ use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, cryp
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::token_service::derive_key;
 use crate::{config::Config, jwt_service::JwtError};
 use domain::entities::users;
 
@@ -111,14 +112,4 @@ pub fn issue(
 
 fn password_message(jti: Uuid, password_hash: &str) -> Vec<u8> {
     format!("{jti} {password_hash}").into_bytes()
-}
-
-/// HMAC-SHA-256 of the label under `JWT_SECRET`. No access token is ever a
-/// signature of a label: what those sign has a dot in it, and no label does.
-fn derive_key(config: &Config, label: &str) -> Result<String, jsonwebtoken::errors::Error> {
-    crypto::sign(
-        label.as_bytes(),
-        &EncodingKey::from_secret(config.jwt_secret.as_bytes()),
-        Algorithm::HS256,
-    )
 }

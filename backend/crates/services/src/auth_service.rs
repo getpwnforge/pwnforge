@@ -6,12 +6,13 @@ use crate::account_password::{self, PasswordProof, PasswordWriteError};
 use crate::background::BackgroundTasks;
 use crate::blocked_email_service::BlockedEmailError;
 use crate::config::Config;
+use crate::log_error::{brief, pseudonym};
 use crate::rate_limit_service::{self, LoginAttempt, LoginReservation, RateLimitDecision};
 use crate::session_service::SessionError;
 use crate::turnstile_service::TurnstileAction;
 use crate::{
     audit_service, auth_token_service, instance_service, known_device, legal_service,
-    token_service, turnstile_service,
+    turnstile_service,
 };
 use chrono::Utc;
 use domain::types::{RevokedReason, TokenKind};
@@ -307,7 +308,7 @@ async fn deliver_signup_mail(
     let holder = match verified_address(db, &email_row.email).await {
         Ok(holder) => holder,
         Err(err) => {
-            tracing::error!(error = ?err, user_id = %user.id, "failed to look up the holder of an address");
+            tracing::error!(error = %brief(&err), user_id = %user.id, "failed to look up the holder of an address");
             return;
         }
     };
@@ -320,7 +321,7 @@ async fn deliver_signup_mail(
                 return;
             }
             Err(err) => {
-                tracing::error!(error = ?err, user_id = %user.id, "sign-up mail limiter unavailable, mail not sent");
+                tracing::error!(error = %brief(&err), user_id = %user.id, "sign-up mail limiter unavailable, mail not sent");
                 return;
             }
         }
@@ -332,7 +333,7 @@ async fn deliver_signup_mail(
     if let Err(err) =
         email_service::send_signup_notice(config, &address.email, &holder.locale).await
     {
-        tracing::error!(error = ?err, user_id = %holder.id, "failed to send the sign-up notice");
+        tracing::error!(error = %brief(&err), user_id = %holder.id, "failed to send the sign-up notice");
     }
 }
 
@@ -353,7 +354,7 @@ async fn deliver_verification_link(
     {
         Ok(token) => token,
         Err(err) => {
-            tracing::error!(error = ?err, user_id = %user.id, "failed to issue verification token");
+            tracing::error!(error = %brief(&err), user_id = %user.id, "failed to issue verification token");
             return;
         }
     };
@@ -367,7 +368,7 @@ async fn deliver_verification_link(
     )
     .await
     {
-        tracing::error!(error = ?err, user_id = %user.id, "failed to send verification email");
+        tracing::error!(error = %brief(&err), user_id = %user.id, "failed to send verification email");
     }
 }
 
@@ -488,7 +489,7 @@ async fn has_device_attempts(redis: &mut ConnectionManager, device: Uuid) -> boo
     match rate_limit_service::check_login_device(redis, device).await {
         Ok(decision) => matches!(decision, RateLimitDecision::Allowed),
         Err(err) => {
-            tracing::error!(error = ?err, "login device rate limit unavailable, allowing request");
+            tracing::error!(error = %brief(&err), "login device rate limit unavailable, allowing request");
             true
         }
     }
@@ -501,7 +502,7 @@ async fn over_login_ip_window(redis: &mut ConnectionManager, client_ip: IpAddr) 
         Ok(RateLimitDecision::Limited { retry_after_secs }) => Some(retry_after_secs),
         Ok(RateLimitDecision::Allowed) => None,
         Err(err) => {
-            tracing::error!(error = ?err, "login IP rate limit unavailable, allowing request");
+            tracing::error!(error = %brief(&err), "login IP rate limit unavailable, allowing request");
             None
         }
     }
@@ -518,7 +519,7 @@ async fn reserve_attempt(
         Ok(LoginAttempt::Reserved(reservation)) => Ok(Some(reservation)),
         Ok(LoginAttempt::Limited { retry_after_secs }) => Err(retry_after_secs),
         Err(err) => {
-            tracing::error!(error = ?err, "login identifier rate limit unavailable, allowing request");
+            tracing::error!(error = %brief(&err), "login identifier rate limit unavailable, allowing request");
             Ok(None)
         }
     }
@@ -526,7 +527,7 @@ async fn reserve_attempt(
 
 fn note_release(released: Result<(), redis::RedisError>) {
     if let Err(err) = released {
-        tracing::error!(error = ?err, "failed to give a sign-in attempt back");
+        tracing::error!(error = %brief(&err), "failed to give a sign-in attempt back");
     }
 }
 
@@ -626,7 +627,7 @@ async fn authenticate(
     {
         // Evidentiary only. Refusing a sign-in because a proof row could not
         // be written would be worse than the missing row.
-        tracing::error!(error = ?err, user_id = %user.id, "failed to record tacit legal acceptance");
+        tracing::error!(error = %brief(&err), user_id = %user.id, "failed to record tacit legal acceptance");
     }
 
     Ok(LoggedInUser {
@@ -655,7 +656,7 @@ pub async fn refresh(
                 return Err(AuthError::RateLimited { retry_after_secs });
             }
             Err(err) => {
-                tracing::error!(error = ?err, "refresh account rate limit unavailable, allowing request");
+                tracing::error!(error = %brief(&err), "refresh account rate limit unavailable, allowing request");
             }
         }
     }
@@ -693,7 +694,7 @@ pub async fn refresh(
     {
         // Evidentiary only. Refusing a sign-in because a proof row could not
         // be written would be worse than the missing row.
-        tracing::error!(error = ?err, user_id = %user.id, "failed to record tacit legal acceptance");
+        tracing::error!(error = %brief(&err), user_id = %user.id, "failed to record tacit legal acceptance");
     }
 
     Ok(LoggedInUser {
@@ -759,7 +760,7 @@ pub async fn password_forgot(
             return Err(AuthError::RateLimited { retry_after_secs });
         }
         Err(err) => {
-            tracing::error!(error = ?err, "password reset address rate limit unavailable, refusing");
+            tracing::error!(error = %brief(&err), "password reset address rate limit unavailable, refusing");
             return Err(AuthError::LimiterUnavailable);
         }
     }
@@ -781,20 +782,14 @@ async fn deliver_reset_link(db: &DatabaseConnection, config: &Config, email: &st
     let (email_row, user) = match verified_address(db, email).await {
         Ok(Some(found)) => found,
         Ok(None) => {
-            // Hashed, and normalised the same way `rate_limit_service`
-            // keys its buckets: without the lowercasing, `Foo@x.com` and
-            // `foo@x.com` produce different digests and the repeated-probe
-            // pattern this line exists to surface would not correlate.
-            //
-            // Named `email_hash`, not `email`: a field called `email` holding
-            // 64 hex characters reads as a bug to whoever next greps the logs,
-            // and invites someone to "fix" it back to the plaintext.
-            let email_hash = token_service::hash_opaque_token(&email.trim().to_lowercase());
-            tracing::warn!(%email_hash, "password reset requested for an address nobody verified");
+            // Lowercased as `rate_limit_service` keys its buckets, so that
+            // `Foo@x.com` and `foo@x.com` count as one address probed twice.
+            let address = pseudonym(config, &email.trim().to_lowercase());
+            tracing::warn!(address_pseudonym = %address, "password reset requested for an address nobody verified");
             return;
         }
         Err(err) => {
-            tracing::error!(error = ?err, "failed to look up the address of a password reset");
+            tracing::error!(error = %brief(&err), "failed to look up the address of a password reset");
             return;
         }
     };
@@ -809,7 +804,7 @@ async fn deliver_reset_link(db: &DatabaseConnection, config: &Config, email: &st
     {
         Ok(token) => token,
         Err(err) => {
-            tracing::error!(error = ?err, user_id = %user.id, "failed to issue reset token");
+            tracing::error!(error = %brief(&err), user_id = %user.id, "failed to issue reset token");
             return;
         }
     };
@@ -817,7 +812,7 @@ async fn deliver_reset_link(db: &DatabaseConnection, config: &Config, email: &st
     if let Err(err) =
         email_service::send_password_reset(config, &email_row.email, &user.locale, &token).await
     {
-        tracing::error!(error = ?err, user_id = %user.id, "failed to send password reset email");
+        tracing::error!(error = %brief(&err), user_id = %user.id, "failed to send password reset email");
     }
 }
 
@@ -890,7 +885,7 @@ pub async fn password_reset(
     )
     .await
     {
-        tracing::error!(error = ?err, user_id = %user.id, "failed to send password reset alert");
+        tracing::error!(error = %brief(&err), user_id = %user.id, "failed to send password reset alert");
     }
 
     Ok(known_device::issue(
@@ -961,7 +956,7 @@ pub async fn password_change(
     )
     .await
     {
-        tracing::error!(error = ?err, user_id = %user.id, "failed to send password change alert");
+        tracing::error!(error = %brief(&err), user_id = %user.id, "failed to send password change alert");
     }
 
     Ok(known_device::issue(
@@ -1198,7 +1193,7 @@ pub async fn resend_verification(
         }
         Ok(RateLimitDecision::Allowed) => {}
         Err(err) => {
-            tracing::error!(error = ?err, "email resend rate limit unavailable, allowing request");
+            tracing::error!(error = %brief(&err), "email resend rate limit unavailable, allowing request");
         }
     }
     if asker == Asker::Anyone {
@@ -1365,7 +1360,7 @@ pub(crate) async fn reject_if_compromised(
         Ok(false) => Ok(()),
         Err(err) => {
             // Fail open: a network failure or a temporary API outage must not block the user from signing up or changing their password. The risk of a compromised password is real, but the risk of a failed signup is immediate and certain.
-            tracing::warn!(error = ?err, "pwned password check unavailable");
+            tracing::warn!(error = %brief(&err), "pwned password check unavailable");
             Ok(())
         }
     }

@@ -28,6 +28,7 @@ use crate::config::Config;
 use crate::email_service::InvitationKind;
 use crate::instance_service::InstanceError;
 use crate::invitation_service::{self, CreatedInvitation, InvitationMail, MailOutcome};
+use crate::log_error::brief;
 use crate::object_purge_service::{self, ObjectsToPurge};
 use crate::permissions_service::PermissionsError;
 use crate::storage_service::{AvatarKind, ObjectStore};
@@ -1194,7 +1195,7 @@ pub async fn create_invitation(
             .await,
         ),
         Some(Err(error)) => {
-            tracing::error!(?error, invitation_id = %invitation.id, "could not address the team invitation email");
+            tracing::error!(error = %brief(&error), invitation_id = %invitation.id, "could not address the team invitation email");
             Some(MailOutcome::Failed)
         }
     };

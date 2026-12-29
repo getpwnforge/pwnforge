@@ -448,6 +448,30 @@ hash is stored. `a_slug_with_a_nul_names_nothing_on_any_route` reads the routes
 from the OpenAPI spec, so a new route that takes a slug is tested as soon as it
 is documented.
 
+## The logs hold an id and the nature of an error
+
+A log line names an account by `user_id` and says what kind of failure it was.
+It never holds a text that came from a client or from another service: logs are
+shipped, kept and read by more people than the database.
+
+- **An error is logged through `log_error::brief`**, never by its `Debug`.
+  PostgreSQL quotes the row it refused, a mail server the address it does not
+  know, an HTTP client the URL it called. What stays is the SQLSTATE and the
+  constraint, the SMTP code, the HTTP status, or the message of an error of
+  ours. `services/tests/log_fields.rs` reads the sources and refuses the rest,
+  the object storage's errors excepted.
+- **A refused JSON body** is logged by the field and the position. The value can
+  be a password sent as a number, and an unknown field is the client's text.
+- **An address with no account** is logged as `address_pseudonym`, a keyed
+  digest: repeated attempts can be told, but a guess cannot be checked against
+  the logs, as it could against a plain hash.
+- **A body that carries a secret has no `Debug`.** The list in
+  `domain/src/dto/mod.rs` does not compile otherwise; add a new one to it.
+
+`the_logs_hold_nothing_a_client_typed` drives the failures and reads the log at
+`debug`. The `console` mail backend prints whole messages to the output, which
+is its purpose; it is refused outside of local development.
+
 ## Only nginx decides the client's address
 
 `X-Forwarded-For` is attacker-controlled: anyone can send one. What makes it

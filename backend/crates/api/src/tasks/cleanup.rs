@@ -7,6 +7,7 @@ use sea_orm::{
 use services::admin_service::{self, PurgeOutcome};
 use services::background::Shutdown;
 use services::jwt_service;
+use services::log_error::brief;
 use services::object_purge_service::{self, RetryOutcome};
 use services::storage_service::ObjectStore;
 use services::workspace_invitation_service;
@@ -53,32 +54,32 @@ async fn run_once(db: &DatabaseConnection, storage: &ObjectStore, shutdown: &Shu
     match clean_refresh_tokens(db, shutdown).await {
         Ok(n) if n > 0 => tracing::info!(deleted = n, "refresh tokens cleaned"),
         Ok(_) => {}
-        Err(err) => tracing::error!(error = ?err, "refresh token cleanup failed"),
+        Err(err) => tracing::error!(error = %brief(&err), "refresh token cleanup failed"),
     }
 
     match clean_auth_tokens(db, shutdown).await {
         Ok(n) if n > 0 => tracing::info!(deleted = n, "auth tokens cleaned"),
         Ok(_) => {}
-        Err(err) => tracing::error!(error = ?err, "auth token cleanup failed"),
+        Err(err) => tracing::error!(error = %brief(&err), "auth token cleanup failed"),
     }
 
     match clean_team_invitations(db, shutdown).await {
         Ok(n) if n > 0 => tracing::info!(deleted = n, "expired team invitations cleaned"),
         Ok(_) => {}
-        Err(err) => tracing::error!(error = ?err, "team invitation cleanup failed"),
+        Err(err) => tracing::error!(error = %brief(&err), "team invitation cleanup failed"),
     }
 
     // Expired first, so an invitation closing now starts its retention now.
     match workspace_invitation_service::expire_stale(db, Utc::now(), shutdown).await {
         Ok(n) if n > 0 => tracing::info!(expired = n, "workspace invitations expired"),
         Ok(_) => {}
-        Err(err) => tracing::error!(error = ?err, "workspace invitation expiry failed"),
+        Err(err) => tracing::error!(error = %brief(&err), "workspace invitation expiry failed"),
     }
 
     match workspace_invitation_service::purge_history(db, Utc::now(), shutdown).await {
         Ok(n) if n > 0 => tracing::info!(deleted = n, "workspace invitation history purged"),
         Ok(_) => {}
-        Err(err) => tracing::error!(error = ?err, "workspace invitation purge failed"),
+        Err(err) => tracing::error!(error = %brief(&err), "workspace invitation purge failed"),
     }
 
     // Each account that failed is already logged with its id by the purge.
@@ -90,7 +91,7 @@ async fn run_once(db: &DatabaseConnection, storage: &ObjectStore, shutdown: &Shu
         Ok(PurgeOutcome { purged, failed }) => {
             tracing::info!(purged, failed, "scheduled account deletions purged")
         }
-        Err(err) => tracing::error!(error = ?err, "scheduled deletion purge failed"),
+        Err(err) => tracing::error!(error = %brief(&err), "scheduled deletion purge failed"),
     }
 
     match admin_service::purge_unverified_accounts(db, storage, shutdown).await {
@@ -101,7 +102,7 @@ async fn run_once(db: &DatabaseConnection, storage: &ObjectStore, shutdown: &Shu
         Ok(PurgeOutcome { purged, failed }) => {
             tracing::info!(purged, failed, "accounts never verified purged")
         }
-        Err(err) => tracing::error!(error = ?err, "unverified account purge failed"),
+        Err(err) => tracing::error!(error = %brief(&err), "unverified account purge failed"),
     }
 
     // Last, so a target this pass queued and could not purge is not tried
@@ -115,7 +116,7 @@ async fn run_once(db: &DatabaseConnection, storage: &ObjectStore, shutdown: &Shu
         Ok(RetryOutcome { purged, failed }) => {
             tracing::info!(purged, failed, "queued object purges retried")
         }
-        Err(err) => tracing::error!(error = ?err, "queued object purge retry failed"),
+        Err(err) => tracing::error!(error = %brief(&err), "queued object purge retry failed"),
     }
 }
 

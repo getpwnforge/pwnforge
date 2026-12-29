@@ -9,6 +9,7 @@ use thiserror::Error;
 use crate::background::BackgroundTasks;
 use crate::config::Config;
 use crate::email_service::{self, EmailError};
+use crate::log_error::brief;
 use crate::rate_limit_service::{self, RateLimitDecision};
 use crate::turnstile_service::{self, TurnstileAction, TurnstileError};
 
@@ -98,12 +99,12 @@ async fn confirm_to_visitor(
             return;
         }
         Err(err) => {
-            tracing::error!(error = ?err, %reference, "contact confirmation limiter unavailable, mail not sent");
+            tracing::error!(error = %brief(&err), %reference, "contact confirmation limiter unavailable, mail not sent");
             return;
         }
     }
 
     if let Err(err) = email_service::send_contact_confirmation(config, request, reference).await {
-        tracing::warn!(error = ?err, %reference, "failed to send contact confirmation mail");
+        tracing::warn!(error = %brief(&err), %reference, "failed to send contact confirmation mail");
     }
 }

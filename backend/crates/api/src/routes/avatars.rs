@@ -15,6 +15,7 @@ use crate::{error::AppError, state::AppState};
 use domain::dto::error_responses::{SimpleErrorResponse, UnprocessableErrorResponse};
 use domain::dto::team::TeamRole;
 use services::avatar_service::{self, AvatarError, MAX_UPLOAD_BYTES, OUTPUT_CONTENT_TYPE};
+use services::log_error::brief;
 use services::rate_limit_service::{self, RateLimitDecision};
 use services::storage_service::{AvatarKind, AvatarSize};
 use services::team_service;
@@ -177,7 +178,7 @@ async fn upload_avatar(
         // docs/security-invariants.md, and fails closed like `register` and
         // `contact`.
         Err(error) => {
-            tracing::error!(?error, "avatar rate limiter unavailable");
+            tracing::error!(error = %brief(&error), "avatar rate limiter unavailable");
             return Err(AppError::ServiceUnavailable);
         }
     }

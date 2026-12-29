@@ -51,8 +51,10 @@ pub enum EmailError {
     #[error("email rendering failed")]
     Render(#[from] askama::Error),
 
-    #[error("email provider rejected the request: {0}")]
-    Rejected(String),
+    /// `answer` is the provider's own text, which can quote the address. For
+    /// the operator who runs the setup (`answer`), never for the logs.
+    #[error("the mail provider refused the message, HTTP {status}")]
+    Rejected { status: u16, answer: String },
 
     #[error("email transport failed")]
     Smtp(#[from] lettre::transport::smtp::Error),
@@ -65,10 +67,21 @@ pub enum EmailError {
 }
 
 impl EmailError {
+    /// What the mail provider said, for the operator who asked for the mail.
+    pub fn answer(&self) -> Option<&str> {
+        match self {
+            Self::Rejected { answer, .. } => Some(answer),
+            _ => None,
+        }
+    }
+
     /// The mail service did not take the message: unreachable, down or
     /// refusing it. Not a message that could not be built, which is a bug.
     pub fn is_delivery_failure(&self) -> bool {
-        matches!(self, Self::Transport(_) | Self::Smtp(_) | Self::Rejected(_))
+        matches!(
+            self,
+            Self::Transport(_) | Self::Smtp(_) | Self::Rejected { .. }
+        )
     }
 }
 
@@ -1194,9 +1207,10 @@ async fn send(
                 .await?;
 
             if !response.status().is_success() {
-                return Err(EmailError::Rejected(
-                    response.text().await.unwrap_or_default(),
-                ));
+                return Err(EmailError::Rejected {
+                    status: response.status().as_u16(),
+                    answer: response.text().await.unwrap_or_default(),
+                });
             }
 
             Ok(())
@@ -1258,7 +1272,11 @@ mod tests {
     /// not be built, or an address that does not parse, is not.
     #[test]
     fn only_the_mail_service_failing_counts_as_a_delivery_failure() {
-        assert!(EmailError::Rejected("refused".to_owned()).is_delivery_failure());
+        let rejected = EmailError::Rejected {
+            status: 422,
+            answer: "refused".to_owned(),
+        };
+        assert!(rejected.is_delivery_failure());
 
         let unbuilt = EmailError::Message(lettre::error::Error::MissingFrom);
         assert!(!unbuilt.is_delivery_failure());

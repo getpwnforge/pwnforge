@@ -38,7 +38,7 @@ impl InvitedByFilter {
 
 /// An invitation token, in the body so it stays out of the request span and
 /// the access logs, as `JoinTeamRequest` does.
-#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
+#[derive(Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InvitationTokenRequest {
     #[validate(length(min = 1, max = 128))]

@@ -18,6 +18,7 @@ pub mod invitation_service;
 pub mod jwt_service;
 pub mod known_device;
 pub mod legal_service;
+pub mod log_error;
 pub mod object_purge_service;
 pub mod password_service;
 pub mod permissions_service;

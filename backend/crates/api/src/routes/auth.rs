@@ -17,6 +17,7 @@ use domain::dto::error_responses::{
     EmailNotVerifiedErrorResponse, RateLimitedErrorResponse, SimpleErrorResponse,
     UnprocessableErrorResponse,
 };
+use services::log_error::brief;
 use services::{
     auth_service::{self, SignInOrigin},
     jwt_service, known_device,
@@ -96,7 +97,7 @@ async fn register(
             // that gets through mails an address the caller never proved they
             // own. An unlimited signup endpoint is a free mailer plus unbounded
             // account creation, so a missing limiter must close the door.
-            tracing::error!(error = ?err, "register rate limit unavailable, refusing");
+            tracing::error!(error = %brief(&err), "register rate limit unavailable, refusing");
             return Err(AppError::ServiceUnavailable);
         }
     }
@@ -214,7 +215,7 @@ async fn refresh(
         }
         Ok(RateLimitDecision::Allowed) => {}
         Err(err) => {
-            tracing::error!(error = ?err, "refresh rate limit unavailable, allowing request");
+            tracing::error!(error = %brief(&err), "refresh rate limit unavailable, allowing request");
         }
     }
 
@@ -260,7 +261,7 @@ async fn logout(
     if let Some(token) = jar.get("refresh_token")
         && let Err(err) = auth_service::logout(&state.db, token.value()).await
     {
-        tracing::warn!(error = ?err, "logout could not revoke the refresh token");
+        tracing::warn!(error = %brief(&err), "logout could not revoke the refresh token");
     }
 
     Ok((
@@ -326,7 +327,7 @@ async fn password_forgot(
         Err(err) => {
             // Refuse rather than fail open: unlike login there is no password
             // check underneath, so an unlimited endpoint here is a free mailer.
-            tracing::error!(error = ?err, "password reset rate limit unavailable, refusing");
+            tracing::error!(error = %brief(&err), "password reset rate limit unavailable, refusing");
             return Err(AppError::ServiceUnavailable);
         }
     }
@@ -378,7 +379,7 @@ async fn password_reset(
         }
         Ok(RateLimitDecision::Allowed) => {}
         Err(err) => {
-            tracing::error!(error = ?err, "password reset rate limit unavailable, allowing request");
+            tracing::error!(error = %brief(&err), "password reset rate limit unavailable, allowing request");
         }
     }
 
@@ -434,7 +435,7 @@ async fn password_change(
         }
         Ok(RateLimitDecision::Allowed) => {}
         Err(err) => {
-            tracing::error!(error = ?err, "password change rate limit unavailable, refusing");
+            tracing::error!(error = %brief(&err), "password change rate limit unavailable, refusing");
             return Err(AppError::ServiceUnavailable);
         }
     }
@@ -505,7 +506,7 @@ async fn limit_email_link(state: &AppState, ip: IpAddr) -> Result<(), AppError> 
         }
         Ok(RateLimitDecision::Allowed) => {}
         Err(err) => {
-            tracing::error!(error = ?err, "email verify rate limit unavailable, allowing request");
+            tracing::error!(error = %brief(&err), "email verify rate limit unavailable, allowing request");
         }
     }
 
@@ -586,7 +587,7 @@ async fn email_resend(
         }
         Ok(RateLimitDecision::Allowed) => {}
         Err(err) => {
-            tracing::error!(error = ?err, "email resend rate limit unavailable, allowing request");
+            tracing::error!(error = %brief(&err), "email resend rate limit unavailable, allowing request");
         }
     }
 
@@ -1657,7 +1658,10 @@ mod tests {
     /// registration is closed until it has.
     mod registration {
         use super::*;
-        use crate::test_support::{MailSink, SentMail, app_with_background, in_scratch_database};
+        use crate::error::AppError;
+        use crate::test_support::{
+            Logs, MailSink, SentMail, app_with_background, in_scratch_database,
+        };
         use domain::legal::{CURRENT_PRIVACY_VERSION, CURRENT_TERMS_VERSION};
         use sea_orm::{ConnectionTrait, PaginatorTrait, TransactionTrait};
         use services::background::BackgroundTasks;
@@ -1709,6 +1713,13 @@ mod tests {
             (status, headers, body.to_vec())
         }
 
+        /// Asks for a reset link, answered the same whatever the address.
+        async fn forgot(app: &axum::Router, address: &str) -> StatusCode {
+            let body = json!({ "email": address, "turnstile_token": "" });
+            let uri = "/api/v1/auth/password/forgot";
+            post(app, uri, body, fresh_ip(), None).await.0
+        }
+
         /// The work left after an answer depends on who holds the address: it
         /// does not run beside the caller's next request (see
         /// `BackgroundTasks::spawn_apart`).
@@ -1746,6 +1757,83 @@ mod tests {
                         longest = longest.max(answered.elapsed());
                     }
                     assert!(longest > Duration::from_millis(50), "{path}: {longest:?}");
+                }
+            })
+            .await;
+        }
+
+        /// What clients typed never reaches the logs, at any level, failures
+        /// included: a mail server that quotes the address it refuses, a
+        /// database that quotes the row, a password sent as a number, a sign-in
+        /// that names nobody, a reset for an unknown address.
+        #[tokio::test]
+        async fn the_logs_hold_nothing_a_client_typed() {
+            in_scratch_database(|db| async move {
+                let logs = Logs::capture();
+                let sink = MailSink::refusing().await;
+                let app = app_with_config(&db, sink.config()).await;
+                let canary = |what: &str| format!("canary-{what}-{}", Uuid::now_v7().simple());
+
+                // The mail server refuses each of these, quoting the address.
+                let address = format!("{}@example.test", canary("address"));
+                let name = unique_name();
+                assert_eq!(
+                    register(&app, registration(&name, &address)).await.0,
+                    StatusCode::ACCEPTED
+                );
+                let (user, _, _) = account_at(&db, &address, true).await;
+                assert_eq!(forgot(&app, &address).await, StatusCode::ACCEPTED);
+
+                // PostgreSQL quotes the address when a second account confirms
+                // it, whatever the service checks before.
+                let other = account_at(&db, &address, false).await.0;
+                let refused = user_emails::Entity::update_many()
+                    .col_expr(
+                        user_emails::Column::VerifiedAt,
+                        sea_orm::sea_query::Expr::current_timestamp(),
+                    )
+                    .filter(user_emails::Column::UserId.eq(other))
+                    .exec(&db)
+                    .await
+                    .expect_err("the index refuses a second holder");
+                assert!(
+                    format!("{refused:?}").contains(&address),
+                    "what is left out"
+                );
+                let _ = axum::response::IntoResponse::into_response(AppError::Db(refused));
+
+                let unknown = format!("{}@example.test", canary("unknown"));
+                assert_eq!(forgot(&app, &unknown).await, StatusCode::ACCEPTED);
+                let (status, _) = login_with(&app, &canary("name"), &canary("password")).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+                let number = 918_273_645_546_372_u64;
+                let mut body = login_body("somebody", "", "");
+                body["password"] = json!(number);
+                let extra = canary("field");
+                let mut unexpected = login_body("somebody", PASSWORD, "");
+                unexpected[&extra] = json!(1);
+                for body in [body, unexpected] {
+                    let (status, _, _) =
+                        post(&app, "/api/v1/auth/login", body, fresh_ip(), None).await;
+                    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+                }
+                sink.settle().await;
+
+                let text = logs.text();
+                for canary in ["canary-", &number.to_string()] {
+                    let held: Vec<&str> = text.lines().filter(|l| l.contains(canary)).collect();
+                    assert!(held.is_empty(), "{held:#?}");
+                }
+                // And they still say what happened, to whom.
+                for told in [
+                    "the mail server answered 550",
+                    &user.to_string(),
+                    "SQLSTATE 23505, constraint idx_unique_verified_email",
+                    "address_pseudonym=",
+                    "password, line 1 column",
+                ] {
+                    assert!(text.contains(told), "{told:?} is missing from:\n{text}");
                 }
             })
             .await;

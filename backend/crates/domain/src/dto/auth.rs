@@ -103,7 +103,7 @@ pub struct RotatedSession {
     pub session_id: Uuid,
 }
 
-#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
+#[derive(Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RegisterRequest {
     #[validate(email, length(max = 254))]
@@ -145,7 +145,7 @@ pub struct UserResponse {
     pub created_at: DateTimeUtc,
 }
 
-#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
+#[derive(Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LoginRequest {
     #[validate(length(max = 254))]
