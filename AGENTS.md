@@ -29,13 +29,15 @@ pnpm lint && pnpm typecheck && pnpm test && pnpm build
 All seven must pass before the human submits a PR, and they are the checks
 `ci.yml` runs.
 
-Run the backend suite through `make test-backend`, not `cargo test` directly.
-Parts of it talk to a real Postgres, Redis and object store; the target starts
-those, loads the root `.env` and points the endpoints at the host. A bare
-`cargo test` from `backend/` reads none of that and fails on a missing
-variable, which reads like a bad value rather than a file nothing opened. CI
-sets the same variables itself and calls `cargo test --all-features
---no-fail-fast`.
+Run the backend suite through `make test-backend`, not `cargo test` directly;
+`make test-backend ARGS='-p services --test team_invitations'` runs part of it.
+Parts of the suite talk to a real Postgres, Redis and object store; the target
+starts some for the run, apart from the development stack, and removes them.
+The tests read them from `PWNFORGE_TEST_*` variables only, through
+`crates/test-env`: never make a test read `DATABASE_URL`, `REDIS_URL`,
+`PWNFORGE_S3_*` or `.env`, which name the developer's own data. A bare
+`cargo test` has none of these variables and fails with the command to run. CI
+sets them itself and calls `cargo test --all-features --no-fail-fast`.
 
 ## Code style
 
