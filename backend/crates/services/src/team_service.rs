@@ -8,7 +8,7 @@ use redis::aio::ConnectionManager;
 use sea_orm::sea_query::{Expr, LockType, Query};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection,
-    DatabaseTransaction, EntityTrait, ExprTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    DatabaseTransaction, DbErr, EntityTrait, ExprTrait, PaginatorTrait, QueryFilter, QueryOrder,
     QuerySelect, Set, TransactionTrait,
 };
 use uuid::Uuid;
@@ -959,12 +959,64 @@ pub(crate) async fn captained_teams<C: ConnectionTrait>(
 ///
 /// Written once because every read of this table needs it: an expired row
 /// must neither be offered to the invitee, nor block a replacement being
-/// issued, nor be acceptable. Leaving it out of the dedupe checks meant an
-/// expired invitation locked a person out of ever being re-invited to that
-/// team, since the unique indexes still counted the dead row. Every row has
-/// an expiry since `m20261014_120000_team_invitations_expire`.
+/// issued, nor be acceptable. The unique indexes do count it, until the hourly
+/// cleanup deletes it: see `delete_expired`. Every row has an expiry since
+/// `m20261014_120000_team_invitations_expire`.
 fn not_expired() -> Expr {
     team_invitations::Column::ExpiresAt.gt(chrono::Utc::now())
+}
+
+/// At most one invitation per account in a team, and one per address: the
+/// two unique indexes, which count expired rows too.
+const ONE_PER_INVITEE: [&str; 2] = [
+    "idx_team_invitations_unique_per_user",
+    "idx_team_invitations_unique_per_email",
+];
+
+/// The invitations of a team that name this account, or this address without
+/// an account: the rows one of the `ONE_PER_INVITEE` indexes allows one of.
+/// `None` for a generic link, of which a team has as many as it wants.
+fn for_invitee(team_id: Uuid, account: Option<Uuid>, email: Option<&str>) -> Option<Condition> {
+    let invitee = match (account, email) {
+        (Some(account), _) => team_invitations::Column::InvitedUserId.eq(account),
+        (None, Some(email)) => team_invitations::Column::InvitedUserId
+            .is_null()
+            .and(team_invitations::Column::InvitedEmail.eq(email)),
+        (None, None) => return None,
+    };
+    Some(
+        Condition::all()
+            .add(team_invitations::Column::TeamId.eq(team_id))
+            .add(invitee),
+    )
+}
+
+/// Deletes the expired invitation of this invitee, if there is one, as the
+/// cleanup would within the hour: until then it holds the place a new one
+/// takes.
+async fn delete_expired<C: ConnectionTrait>(conn: &C, invitee: Condition) -> Result<(), DbErr> {
+    team_invitations::Entity::delete_many()
+        .filter(invitee)
+        .filter(not_expired().not())
+        .exec(conn)
+        .await?;
+    Ok(())
+}
+
+/// Whether an invitation of this invitee is waiting for an answer.
+async fn already_invited<C: ConnectionTrait>(
+    conn: &C,
+    invitee: Option<Condition>,
+) -> Result<bool, DbErr> {
+    let Some(invitee) = invitee else {
+        return Ok(false);
+    };
+    Ok(team_invitations::Entity::find()
+        .filter(invitee)
+        .filter(not_expired())
+        .one(conn)
+        .await?
+        .is_some())
 }
 
 /// When a new team invitation expires: the date its author asked for, or
@@ -1051,37 +1103,18 @@ async fn resolve_invitee(
             {
                 return Err(TeamError::AlreadyMember);
             }
-
-            let already_pending = team_invitations::Entity::find()
-                .filter(team_invitations::Column::TeamId.eq(team_id))
-                .filter(team_invitations::Column::InvitedUserId.eq(invited_user_id))
-                .filter(not_expired())
-                .one(db)
-                .await?
-                .is_some();
-            if already_pending {
-                return Err(TeamError::AlreadyInvited);
-            }
         }
         (None, Some(email)) => {
             if member_holds_address(db, team_id, email).await? {
                 return Err(TeamError::AlreadyMember);
             }
-
-            // Same constraint as idx_team_invitations_unique_per_email.
-            let already_pending = team_invitations::Entity::find()
-                .filter(team_invitations::Column::TeamId.eq(team_id))
-                .filter(team_invitations::Column::InvitedUserId.is_null())
-                .filter(team_invitations::Column::InvitedEmail.eq(email.clone()))
-                .filter(not_expired())
-                .one(db)
-                .await?
-                .is_some();
-            if already_pending {
-                return Err(TeamError::AlreadyInvited);
-            }
         }
         (None, None) => {}
+    }
+
+    let invitee = for_invitee(team_id, invited_user_id, invited_email.as_deref());
+    if already_invited(db, invitee).await? {
+        return Err(TeamError::AlreadyInvited);
     }
 
     Ok((invited_user_id, invited_email))
@@ -1145,6 +1178,10 @@ pub async fn create_invitation(
         .await?
         .ok_or(TeamError::TeamNotFound)?;
 
+    if let Some(invitee) = for_invitee(team_id, invited_user_id, invited_email.as_deref()) {
+        delete_expired(&txn, invitee).await?;
+    }
+
     let invitation = team_invitations::ActiveModel {
         id: Set(Uuid::now_v7()),
         team_id: Set(team_id),
@@ -1158,7 +1195,18 @@ pub async fn create_invitation(
         ..Default::default()
     }
     .insert(&txn)
-    .await?;
+    .await
+    .map_err(|err| {
+        // The same invitee invited by someone else since `resolve_invitee`.
+        if ONE_PER_INVITEE
+            .iter()
+            .any(|index| auth_service::violates(&err, index))
+        {
+            TeamError::AlreadyInvited
+        } else {
+            TeamError::Db(err)
+        }
+    })?;
 
     txn.commit().await?;
 

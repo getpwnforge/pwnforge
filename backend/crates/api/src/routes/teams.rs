@@ -562,10 +562,13 @@ mod tests {
         create_team_workspace, create_user, db, request_as, suspend, upload_avatar,
     };
     use axum::http::StatusCode;
+    use chrono::{Duration, Utc};
     use domain::dto::team::TeamRole;
-    use domain::entities::{team_members, teams, users};
+    use domain::entities::{team_invitations, team_members, teams, users};
     use sea_orm::sea_query::Expr;
-    use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+    use sea_orm::{
+        ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set,
+    };
     use serde_json::json;
     use services::storage_service::AvatarKind;
     use std::sync::Arc;
@@ -1243,6 +1246,54 @@ mod tests {
             Some(body),
         )
         .await
+    }
+
+    /// An invitation past its date does not keep its invitee from being
+    /// invited again before the cleanup has deleted it, by username or by
+    /// address: the new one takes its place. One that is still valid refuses a
+    /// second, before as after.
+    #[tokio::test]
+    async fn an_expired_invitation_gives_way_to_a_new_one() {
+        let db = db().await;
+        let app = app(&db).await;
+        let captain = create_user(&db).await;
+        let (team_id, _) = team_with(&db, captain, &[]).await;
+        let invitee = username_of(&db, create_user(&db).await).await;
+
+        for body in [
+            json!({ "default_role": "member", "username": invitee }),
+            json!({ "default_role": "member", "invited_email": fresh_address() }),
+        ] {
+            let (status, first) = invite(&app, &db, team_id, captain, body.clone()).await;
+            assert_eq!(status, StatusCode::CREATED, "{first}");
+            let (status, answer) = invite(&app, &db, team_id, captain, body.clone()).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(answer["error"], "already_invited");
+
+            let first: Uuid = serde_json::from_value(first["id"].clone()).expect("an id");
+            team_invitations::ActiveModel {
+                id: Set(first),
+                expires_at: Set((Utc::now() - Duration::minutes(1)).into()),
+                ..Default::default()
+            }
+            .update(&db)
+            .await
+            .expect("the fixture expires");
+
+            let (status, second) = invite(&app, &db, team_id, captain, body.clone()).await;
+            assert_eq!(status, StatusCode::CREATED, "{body}: {second}");
+            assert_ne!(second["id"], json!(first));
+            assert!(
+                team_invitations::Entity::find_by_id(first)
+                    .one(&db)
+                    .await
+                    .expect("the lookup must succeed")
+                    .is_none(),
+                "the expired one is gone"
+            );
+            let (status, _) = invite(&app, &db, team_id, captain, body).await;
+            assert_eq!(status, StatusCode::CONFLICT, "the new one holds the place");
+        }
     }
 
     /// Without the fields that differ between any two invitations.

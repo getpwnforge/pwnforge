@@ -201,10 +201,9 @@ async fn clean_auth_tokens(db: &DatabaseConnection, shutdown: &Shutdown) -> Resu
 
 /// Drops invitations whose deadline has passed.
 ///
-/// Not just housekeeping: the unique indexes on `team_invitations` count
-/// expired rows, so a dead invitation kept a person from ever being re-invited
-/// to that team. The read paths now filter on the deadline, which fixes the
-/// visible symptom; this removes the rows so the indexes stop counting them.
+/// Housekeeping: the read paths filter on the deadline, and inviting the same
+/// person again deletes their expired invitation first, since the unique
+/// indexes count it.
 ///
 /// Deleted outright rather than retained like revoked refresh tokens: there is
 /// no reuse detection to support here, an expired invitation carries no

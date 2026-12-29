@@ -16,13 +16,22 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use chrono::{Duration, Utc};
+use domain::dto::team::{CreateInvitationRequest, TeamRole};
 use domain::entities::{team_invitations, team_members, teams, user_emails, users};
 use domain::types::TokenKind;
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
+use redis::aio::ConnectionManager;
+use sea_orm::{
+    ActiveModelTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QuerySelect, Set,
+    TransactionTrait,
+};
 use services::team_service::{self, TeamError};
 use services::{auth_service, auth_token_service, token_service};
 use uuid::Uuid;
 
+#[path = "common/config.rs"]
+mod config;
+#[path = "common/lock_waits.rs"]
+mod lock_waits;
 #[path = "common/shared.rs"]
 mod shared;
 
@@ -113,7 +122,7 @@ async fn create_team(db: &DatabaseConnection, creator: Uuid) -> Uuid {
 /// in the whole creation path (role checks, rate limits, mail) for scenarios
 /// that only care about which rows a later query picks up.
 async fn try_insert_invitation(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     team_id: Uuid,
     invited_user_id: Option<Uuid>,
     invited_email: Option<&str>,
@@ -454,4 +463,85 @@ async fn an_invitation_may_name_one_target_or_none() {
             .is_ok(),
         "an invitation pinned to an account must be accepted"
     );
+}
+
+/// Two invitations for the same invitee at once: the second passes the check
+/// before the first is there, then waits for the team the first holds. It is
+/// refused as the check would have refused it, and the first, which is valid,
+/// is not replaced. By account and by address, each having an index of its
+/// own.
+#[tokio::test]
+async fn a_second_invitation_sent_at_the_same_time_is_refused_as_already_sent() {
+    let db = connect().await;
+    let captain = create_user(&db).await;
+    let team_id = create_team(&db, captain).await;
+    team_members::ActiveModel {
+        team_id: Set(team_id),
+        user_id: Set(captain),
+        role: Set(TeamRole::Captain.as_str().to_owned()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .expect("the captain joins");
+    let invitee = create_user(&db).await;
+    let username = users::Entity::find_by_id(invitee)
+        .one(&db)
+        .await
+        .expect("the lookup must succeed")
+        .expect("the account")
+        .username;
+    let address = fresh_address("twice");
+
+    for (account, email) in [(Some(invitee), None), (None, Some(address.as_str()))] {
+        let first = db.begin().await.expect("a transaction opens");
+        teams::Entity::find_by_id(team_id)
+            .lock_exclusive()
+            .one(&first)
+            .await
+            .expect("the team locks");
+        let expires_at = Utc::now() + Duration::days(7);
+        let (first_id, _) =
+            try_insert_invitation(&first, team_id, account, email, expires_at, Some(captain))
+                .await
+                .expect("the first invitation inserts");
+
+        let own = lock_waits::single_connection(&test_env::database_url()).await;
+        let pid = lock_waits::backend_pid(&own).await;
+        let request = CreateInvitationRequest {
+            default_role: TeamRole::Member,
+            expires_at: None,
+            max_uses: None,
+            username: account.map(|_| username.clone()),
+            invited_email: email.map(str::to_owned),
+        };
+        let second = tokio::spawn(async move {
+            let client = redis::Client::open(test_env::redis_url()).expect("a valid Redis URL");
+            let mut redis = ConnectionManager::new(client)
+                .await
+                .expect("a Redis instance must be reachable");
+            team_service::create_invitation(
+                &own,
+                &mut redis,
+                &config::config(),
+                team_id,
+                captain,
+                request,
+            )
+            .await
+            .map(|_| ())
+        });
+        assert!(
+            lock_waits::reaches_lock(&db, pid, || second.is_finished()).await,
+            "the second must wait for the first"
+        );
+        first.commit().await.expect("the first commits");
+
+        let answer = second.await.expect("the task must not panic");
+        assert!(
+            matches!(answer, Err(TeamError::AlreadyInvited)),
+            "got {answer:?}"
+        );
+        assert!(invitation_exists(&db, first_id).await, "the first stands");
+    }
 }

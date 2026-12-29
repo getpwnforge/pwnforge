@@ -787,6 +787,43 @@ mod tests {
         }
     }
 
+    /// An invitation past its date does not keep its invitee from being
+    /// invited again before the cleanup has recorded it as expired, by
+    /// username or by address: creating the new one records it.
+    #[tokio::test]
+    async fn an_expired_invitation_gives_way_to_a_new_one() {
+        let db = db().await;
+        let app = app(&db).await;
+        let f = fixture(&db).await;
+        let invitee = username_of(&db, create_user(&db).await).await;
+
+        for body in [
+            json!({ "role": "viewer", "username": invitee }),
+            json!({ "role": "viewer", "invited_email": fresh_address() }),
+        ] {
+            let (status, first) = invite(&app, &f, f.member, body.clone()).await;
+            assert_eq!(status, StatusCode::CREATED, "{first}");
+            let first: Uuid = serde_json::from_value(first["id"].clone()).expect("an id");
+            workspace_invitations::ActiveModel {
+                id: Set(first),
+                expires_at: Set((Utc::now() - Duration::minutes(1)).into()),
+                ..Default::default()
+            }
+            .update(&db)
+            .await
+            .expect("the fixture expires");
+
+            let (status, second) = invite(&app, &f, f.member, body.clone()).await;
+            assert_eq!(status, StatusCode::CREATED, "{body}: {second}");
+            let stored = workspace_invitations::Entity::find_by_id(first)
+                .one(&db)
+                .await
+                .expect("the lookup must succeed")
+                .expect("the history keeps it");
+            assert_eq!(stored.status, "expired");
+        }
+    }
+
     /// Negative: a solo workspace has no guests to invite, on any invitation
     /// route, and an archived one takes no new invitation.
     #[tokio::test]
