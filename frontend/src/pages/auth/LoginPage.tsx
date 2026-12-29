@@ -20,6 +20,11 @@ import { usePageTitle } from "@/hooks/usePageTitle";
 import { useTurnstile } from "@/hooks/useTurnstile";
 import { TurnstileWidget } from "@/components/common/TurnstileWidget";
 
+const LOGIN_ERRORS = {
+  invalid_credentials: "auth:login.errors.invalidCredentials",
+  rate_limited: "auth:login.errors.rateLimited",
+};
+
 export function LoginPage() {
   const { t } = useTranslation(["auth", "common"]);
   const { login, resendVerification } = useAuth();
@@ -64,9 +69,13 @@ export function LoginPage() {
       <form onSubmit={handleSubmit((values) => submit.mutate(values))} className="flex flex-col gap-5">
         {/* Every login failure is deliberately vague server-side (wrong
             password and unknown account answer the same code), so there is
-            nothing to place under a specific field. */}
+            nothing to place under a specific field. What it says next is
+            the same in every case too: an address nobody confirmed signs
+            nobody in, and a reset opens the way back when others used up
+            the attempts. */}
         <FormError
           error={submit.error}
+          messages={LOGIN_ERRORS}
           action={
             unverifiedUserId ? (
               <button

@@ -6,17 +6,17 @@ use crate::account_password::{self, PasswordProof, PasswordWriteError};
 use crate::background::BackgroundTasks;
 use crate::blocked_email_service::BlockedEmailError;
 use crate::config::Config;
-use crate::rate_limit_service::{self, RateLimitDecision};
+use crate::rate_limit_service::{self, LoginAttempt, LoginReservation, RateLimitDecision};
 use crate::session_service::SessionError;
 use crate::turnstile_service::TurnstileAction;
 use crate::{
-    admin_service, audit_service, auth_token_service, instance_service, legal_service,
-    token_service, turnstile_service,
+    admin_service, audit_service, auth_token_service, instance_service, known_device,
+    legal_service, token_service, turnstile_service,
 };
 use chrono::Utc;
 use domain::types::{RevokedReason, TokenKind};
 use domain::{
-    dto::auth::{LoggedInUser, LoginRequest, RegisterRequest, SessionContext},
+    dto::auth::{LoggedInUser, LoginIdentifier, LoginRequest, RegisterRequest, SessionContext},
     dto::legal::LegalAcceptanceInput,
     entities::{reserved_usernames, user_emails, users},
 };
@@ -43,8 +43,8 @@ pub enum AuthError {
     BlockedEmail(#[from] BlockedEmailError),
 
     /// A window of `rate_limit_service` checked inside the service, after
-    /// Turnstile: the failed sign-ins of an identifier, the reset requests of
-    /// an address.
+    /// Turnstile: the sign-ins of an identifier, the reset requests of an
+    /// address.
     #[error("rate limit exceeded")]
     RateLimited { retry_after_secs: u64 },
 
@@ -377,21 +377,64 @@ async fn notify_address_holder(
     }
 }
 
-/// Signs in. The route has already counted the attempt against the IP
-/// window; Turnstile comes next, then the identifier's window of failed
-/// passwords, which only a failure that got past Turnstile fills (see
-/// `rate_limit_service::login_identifier_blocked`). Both identifier
-/// operations fail open, as the login row of the rate-limit table says: the
-/// password check still stands underneath.
+/// Where a sign-in comes from.
+pub struct SignInOrigin {
+    pub session: SessionContext,
+    /// Who the windows count: `session.ip_address` is only what is recorded.
+    pub client_ip: IpAddr,
+    /// The known-device cookie as it was sent, unchecked.
+    pub device_cookie: Option<String>,
+}
+
+pub struct SignedIn {
+    pub session: LoggedInUser,
+    /// The cookie that makes this browser a known device of the account.
+    pub device_cookie: String,
+}
+
+/// Signs in.
+///
+/// Anyone can fail a sign-in on anyone's name, so counting failures alone lets
+/// anyone keep an account's owner out. Every attempt is counted on its IP,
+/// then on its identifier, both from its network and from everywhere (see
+/// `rate_limit_service::reserve_login`). A refusal there stops any browser but
+/// a known device of the account named (see `known_device`), which has ten
+/// attempts of its own.
+///
+/// The cookie of a known device is only worth something for the account it was
+/// given out for, and nothing says which one that is: it counts on the same
+/// windows whatever it names, and when they refuse a name that is not its
+/// account's, the answer is that of a wrong password, at the same cost. A
+/// `429` there, or a window left untouched, would tell whoever stole the
+/// cookie which identifiers are its account's.
+///
+/// Every window fails open, as the rate-limit table says: the password check
+/// still stands underneath.
 pub async fn login(
     db: &DatabaseConnection,
     redis: &mut ConnectionManager,
     config: &Config,
     payload: LoginRequest,
     encoding_key: &EncodingKey,
-    ctx: SessionContext,
-    client_ip: IpAddr,
-) -> Result<LoggedInUser, AuthError> {
+    origin: SignInOrigin,
+) -> Result<SignedIn, AuthError> {
+    let SignInOrigin {
+        session,
+        client_ip,
+        device_cookie,
+    } = origin;
+
+    // The signature, then the device's own window: nothing that costs a
+    // query. Past that window the cookie is ignored, whatever is named.
+    let device = match device_cookie.and_then(|cookie| known_device::read(config, &cookie)) {
+        Some(device) if has_device_attempts(redis, device.id()).await => Some(device),
+        _ => None,
+    };
+    let over_ip = over_login_ip_window(redis, client_ip).await;
+    if let (None, Some(retry_after_secs)) = (&device, over_ip) {
+        return Err(AuthError::RateLimited { retry_after_secs });
+    }
+
     turnstile_service::verify(
         config,
         &payload.turnstile_token,
@@ -400,69 +443,135 @@ pub async fn login(
     )
     .await?;
 
-    let submitted = payload.username_or_email.clone();
-    match rate_limit_service::login_identifier_blocked(redis, &submitted).await {
-        Ok(RateLimitDecision::Limited { retry_after_secs }) => {
-            return Err(AuthError::RateLimited { retry_after_secs });
-        }
-        Ok(RateLimitDecision::Allowed) => {}
-        Err(err) => {
-            tracing::error!(error = ?err, "login identifier rate limit unavailable, allowing request");
-        }
+    let account = find_login_account(db, &payload.username_or_email).await?;
+    let recognised = device.as_ref().filter(|device| {
+        account
+            .as_ref()
+            .is_some_and(|(user, _)| device.vouches_for(config, user))
+    });
+
+    let reserved = match over_ip {
+        Some(retry_after_secs) => Err(retry_after_secs),
+        None => reserve_attempt(redis, &payload.username_or_email, client_ip).await,
+    };
+    let (reservation, account) = match reserved {
+        Ok(reservation) => (reservation, account),
+        Err(_) if recognised.is_some() => (None, account),
+        Err(_) if device.is_some() => (None, None),
+        Err(retry_after_secs) => return Err(AuthError::RateLimited { retry_after_secs }),
+    };
+
+    let outcome = authenticate(db, account, payload.password, encoding_key, session).await;
+    let failure = outcome.as_ref().err();
+    if let Some(reservation) = reservation
+        && !matches!(failure, Some(AuthError::InvalidCredentials))
+    {
+        note_release(rate_limit_service::release_login(redis, &reservation).await);
+    }
+    // The device's own count is kept on a success too (see
+    // `rate_limit_service::check_login_device`).
+    if let Some(device) = &device
+        && matches!(failure, Some(AuthError::Password(_) | AuthError::Db(_)))
+    {
+        note_release(rate_limit_service::release_login_device(redis, device.id()).await);
     }
 
-    let outcome = authenticate(db, payload, encoding_key, ctx).await;
-    let counted = match &outcome {
-        Err(AuthError::InvalidCredentials) => {
-            rate_limit_service::record_login_failure(redis, &submitted).await
+    let session = outcome?;
+    let device_cookie = known_device::issue(
+        config,
+        session.user.id,
+        &session.user.password_hash,
+        recognised,
+    )?;
+    Ok(SignedIn {
+        session,
+        device_cookie,
+    })
+}
+
+/// Whether a known device still has attempts of its own, counting this one.
+async fn has_device_attempts(redis: &mut ConnectionManager, device: Uuid) -> bool {
+    match rate_limit_service::check_login_device(redis, device).await {
+        Ok(decision) => matches!(decision, RateLimitDecision::Allowed),
+        Err(err) => {
+            tracing::error!(error = ?err, "login device rate limit unavailable, allowing request");
+            true
         }
-        Ok(_) => rate_limit_service::reset_login_attempts(redis, &submitted).await,
-        Err(_) => Ok(()),
-    };
-    if let Err(err) = counted {
-        tracing::error!(error = ?err, "failed to update the login identifier rate limit");
     }
-    outcome
+}
+
+/// The delay to give when the address is over its share, counting this
+/// attempt.
+async fn over_login_ip_window(redis: &mut ConnectionManager, client_ip: IpAddr) -> Option<u64> {
+    match rate_limit_service::check_login_ip(redis, client_ip).await {
+        Ok(RateLimitDecision::Limited { retry_after_secs }) => Some(retry_after_secs),
+        Ok(RateLimitDecision::Allowed) => None,
+        Err(err) => {
+            tracing::error!(error = ?err, "login IP rate limit unavailable, allowing request");
+            None
+        }
+    }
+}
+
+/// Counts an attempt on its identifier's windows, or gives the delay to wait.
+/// Nothing is counted when the limiter is down.
+async fn reserve_attempt(
+    redis: &mut ConnectionManager,
+    identifier: &str,
+    client_ip: IpAddr,
+) -> Result<Option<LoginReservation>, u64> {
+    match rate_limit_service::reserve_login(redis, identifier, client_ip).await {
+        Ok(LoginAttempt::Reserved(reservation)) => Ok(Some(reservation)),
+        Ok(LoginAttempt::Limited { retry_after_secs }) => Err(retry_after_secs),
+        Err(err) => {
+            tracing::error!(error = ?err, "login identifier rate limit unavailable, allowing request");
+            Ok(None)
+        }
+    }
+}
+
+fn note_release(released: Result<(), redis::RedisError>) {
+    if let Err(err) = released {
+        tracing::error!(error = ?err, "failed to give a sign-in attempt back");
+    }
+}
+
+/// The account an identifier names, with the address it was named by.
+async fn find_login_account(
+    db: &DatabaseConnection,
+    submitted: &str,
+) -> Result<Option<(users::Model, Option<user_emails::Model>)>, DbErr> {
+    match LoginIdentifier::parse(submitted) {
+        Some(LoginIdentifier::Address(address)) => Ok(user_emails::Entity::find()
+            .filter(user_emails::Column::Email.eq(normalize_email(&address)))
+            .find_also_related(users::Entity)
+            .one(db)
+            .await?
+            .and_then(|(email, user)| user.map(|user| (user, Some(email))))),
+        Some(LoginIdentifier::Username(username)) => Ok(users::Entity::find()
+            .filter(users::Column::Username.eq(username))
+            .one(db)
+            .await?
+            .map(|user| (user, None))),
+        None => Ok(None),
+    }
 }
 
 /// The credential half of `login`, after its gates.
 async fn authenticate(
     db: &DatabaseConnection,
-    payload: LoginRequest,
+    account: Option<(users::Model, Option<user_emails::Model>)>,
+    password: String,
     encoding_key: &EncodingKey,
     ctx: SessionContext,
 ) -> Result<LoggedInUser, AuthError> {
-    let identifier = payload.username_or_email.trim();
-
-    let (user, login_email) = if identifier.contains('@') {
-        let normalized = normalize_email(identifier);
-
-        let found = user_emails::Entity::find()
-            .filter(user_emails::Column::Email.eq(normalized))
-            .find_also_related(users::Entity)
-            .one(db)
-            .await?
-            .and_then(|(email, user)| user.map(|u| (u, email)));
-
-        match found {
-            Some((user, email)) => (Some(user), Some(email)),
-            None => (None, None),
-        }
-    } else {
-        let user = users::Entity::find()
-            .filter(users::Column::Username.eq(identifier))
-            .one(db)
-            .await?;
-        (user, None)
-    };
-
     // Run whether or not an account matched, so that neither the time nor a
     // refusal for lack of a slot says which.
-    let hash = user.as_ref().map(|u| u.password_hash.clone());
-    let valid_password = password_service::verify_password(payload.password, hash).await?;
+    let hash = account.as_ref().map(|(user, _)| user.password_hash.clone());
+    let valid_password = password_service::verify_password(password, hash).await?;
 
-    let user = match (user, valid_password) {
-        (Some(user), true) => user,
+    let (user, login_email) = match (account, valid_password) {
+        (Some(account), true) => account,
         _ => return Err(AuthError::InvalidCredentials),
     };
 
@@ -740,13 +849,17 @@ async fn deliver_reset_link(
 /// that writes the password (see `account_password::write`): a forced reset
 /// landing meanwhile either waits and then overrides this one, or has already
 /// spent the link.
+///
+/// Answers a known-device cookie: the link proved the mailbox, and this is the
+/// way in for an owner on a new browser while others fail sign-ins on their
+/// name.
 pub async fn password_reset(
     db: &DatabaseConnection,
     config: &Config,
     secret: &str,
     new_password: String,
     ctx: SessionContext,
-) -> Result<(), AuthError> {
+) -> Result<String, AuthError> {
     let token = auth_token_service::find(db, secret, TokenKind::PasswordReset).await?;
     if token.used_at.is_some() {
         return Err(auth_token_service::AuthTokenError::Consumed.into());
@@ -783,7 +896,7 @@ pub async fn password_reset(
         &txn,
         user.id,
         PasswordProof::ResetLink(secret),
-        hashed_password,
+        hashed_password.clone(),
         RevokedReason::PasswordReset,
         None,
     )
@@ -805,12 +918,19 @@ pub async fn password_reset(
         tracing::error!(error = ?err, user_id = %user.id, "failed to send password reset alert");
     }
 
-    Ok(())
+    Ok(known_device::issue(
+        config,
+        user.id,
+        &hashed_password,
+        None,
+    )?)
 }
 
 /// Changes the password of a signed-in user, sparing the session behind
-/// `current_refresh_token`. Refused if the password was replaced while this
-/// one was being checked, by a forced reset for instance.
+/// `current_refresh_token`, and answers the new known-device cookie of this
+/// browser: the change ended the one it had, with every other. Refused if the
+/// password was replaced while this one was being checked, by a forced reset
+/// for instance.
 pub async fn password_change(
     db: &DatabaseConnection,
     config: &Config,
@@ -819,7 +939,7 @@ pub async fn password_change(
     old_password: String,
     new_password: String,
     ctx: SessionContext,
-) -> Result<(), AuthError> {
+) -> Result<String, AuthError> {
     let user = users::Entity::find_by_id(user_id)
         .one(db)
         .await?
@@ -847,7 +967,7 @@ pub async fn password_change(
         &txn,
         user.id,
         PasswordProof::CurrentHash(&user.password_hash),
-        hashed_password,
+        hashed_password.clone(),
         RevokedReason::PasswordChange,
         current_refresh_token,
     )
@@ -869,7 +989,12 @@ pub async fn password_change(
         tracing::error!(error = ?err, user_id = %user.id, "failed to send password change alert");
     }
 
-    Ok(())
+    Ok(known_device::issue(
+        config,
+        user.id,
+        &hashed_password,
+        None,
+    )?)
 }
 
 /// Marks an address as verified.

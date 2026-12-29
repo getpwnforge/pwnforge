@@ -190,6 +190,8 @@
         "tags": [
           "Auth"
         ],
+        "summary": "Signs in.",
+        "description": "Besides the session, sets the `known_device` cookie: a browser that already\nsigned in to an account keeps ten attempts of its own on it, whatever others\nfail on the same name. It signs nobody in.",
         "operationId": "login",
         "requestBody": {
           "content": {
@@ -223,7 +225,7 @@
             }
           },
           "401": {
-            "description": "Invalid credentials",
+            "description": "Invalid credentials, the same answer whether the identifier has an account or not",
             "content": {
               "application/json": {
                 "schema": {
@@ -263,7 +265,7 @@
             }
           },
           "429": {
-            "description": "Rate limited",
+            "description": "Rate limited: per IP, then per identifier from one network, then per identifier from anywhere",
             "content": {
               "application/json": {
                 "schema": {
@@ -356,7 +358,7 @@
         },
         "responses": {
           "204": {
-            "description": "Password changed"
+            "description": "Password changed, and this browser a known device of the account (see login)"
           },
           "400": {
             "description": "malformed_json or invalid_body: the body is not JSON, or could not be read",

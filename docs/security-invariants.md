@@ -258,9 +258,50 @@ counts only the requests that got past the checks that justify it. Anyone
 could fill it otherwise, and lock the victim out of signing in or of
 resetting their password. So the IP window comes first, then Turnstile, then
 that window: a sign-in counts against its identifier only once Turnstile has
-passed and the password has failed, and a success clears the count; a reset
-request spends its address window after Turnstile; a resend checks its IP
-window before the ones kept per token.
+passed; a reset request spends its address window after Turnstile; a resend
+checks its IP window before the ones kept per token.
+
+## Failing a sign-in on a name does not keep its owner out
+
+Without Turnstile, which is the default, anyone can fail sign-ins on anyone's
+name. A count that bounds the search for a password is then also a way to lock
+its owner out, so two things go together:
+
+- **Every attempt is counted before its password is checked**
+  (`rate_limit_service::reserve_login`): ten per quarter of an hour for an
+  identifier from one network, fifty an hour for it from anywhere, both or
+  neither, in one Lua script. Counted after, attempts sent together all read
+  the count of the first. Counted one by one, a network already refused would go
+  on filling the count all networks share.
+- **A browser that already signed in to the account goes past those refusals**,
+  the one per IP included, with ten attempts per quarter of an hour of its own.
+  It holds the `known_device` cookie (`services::known_device`).
+
+An attempt is given back unless its password was wrong. Nothing ever clears a
+count: a third party who fills one would see it empty, and learn that someone
+signs in with that address.
+
+The cookie is a JWT signed with a key derived from `JWT_SECRET` and a label of
+its own. The label is not optional: its claims include those of an access token,
+and with the same key it would be one.
+
+- **The signature is checked before any query.** A forged cookie is no cookie,
+  and takes the ordinary path, IP limit included.
+- **It holds a digest of the password's hash**, checked once the account is
+  read. A new password ends every known device; the browser that chose it gets a
+  new cookie. A reset by mail sets one too, and that is the way in for an owner
+  on a new browser while their name is under attack.
+- **Its attempts are counted on its own random number**, not on its account: a
+  stolen cookie does not close the owner's other devices.
+- **It never says whose it is.** Naming another account with it counts on the
+  same windows, and once those refuse, answers `401` at the cost of a real
+  check, never `429`. So a browser known for one account that signs in to
+  another one under attack is told its password is wrong, even when it is right.
+- **A sign-out keeps it.** It is worth nothing but those attempts.
+
+An identifier no account could have (`LoginIdentifier`) names nobody and is not
+looked up. PostgreSQL's `citext` holds `İ` for an `i`, Redis keys do not: each
+spelling was a new count on the same account.
 
 ## An address is verified only from the mail sent to it
 

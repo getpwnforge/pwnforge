@@ -18,7 +18,7 @@ use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
     DbBackend, EntityTrait, PaginatorTrait, QueryFilter, Set, Statement, TransactionTrait,
 };
-use services::auth_service::{self, AuthError};
+use services::auth_service::{self, AuthError, SignInOrigin};
 use services::auth_token_service::{self, AuthTokenError};
 use services::session_service::{self, SessionError};
 use services::{jwt_service, password_service};
@@ -113,10 +113,14 @@ async fn sign_in(
             turnstile_token: String::new(),
         },
         &jwt_service::EncodingKey::from_secret(&[b'x'; 32]),
-        ctx(),
-        client_ip(),
+        SignInOrigin {
+            session: ctx(),
+            client_ip: client_ip(),
+            device_cookie: None,
+        },
     )
     .await
+    .map(|signed_in| signed_in.session)
 }
 
 async fn live_sessions(db: &DatabaseConnection, user: Uuid) -> usize {

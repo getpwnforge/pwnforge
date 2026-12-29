@@ -79,6 +79,12 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /**
+         * Signs in.
+         * @description Besides the session, sets the `known_device` cookie: a browser that already
+         *     signed in to an account keeps ten attempts of its own on it, whatever others
+         *     fail on the same name. It signs nobody in.
+         */
         post: operations["login"];
         delete?: never;
         options?: never;
@@ -1930,7 +1936,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description Invalid credentials */
+            /** @description Invalid credentials, the same answer whether the identifier has an account or not */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -1966,7 +1972,7 @@ export interface operations {
                     "application/json": components["schemas"]["UnprocessableErrorResponse"];
                 };
             };
-            /** @description Rate limited */
+            /** @description Rate limited: per IP, then per identifier from one network, then per identifier from anywhere */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -2046,7 +2052,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Password changed */
+            /** @description Password changed, and this browser a known device of the account (see login) */
             204: {
                 headers: {
                     [name: string]: unknown;

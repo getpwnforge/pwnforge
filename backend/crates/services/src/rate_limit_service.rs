@@ -14,9 +14,15 @@ const REGISTER_IP_LIMIT: isize = 30;
 const REGISTER_WINDOW_SECS: i64 = 60 * 60;
 
 // --- Login ---
-const LOGIN_IDENTIFIER_LIMIT: isize = 10;
 const LOGIN_IP_LIMIT: isize = 60;
+const LOGIN_DEVICE_LIMIT: isize = 10;
+const LOGIN_NETWORK_LIMIT: isize = 10;
 const LOGIN_WINDOW_SECS: i64 = 15 * 60;
+// One identifier, from everywhere: what bounds a search spread over many
+// networks. Anyone can fill it, which is why a known device does not depend
+// on it.
+const LOGIN_IDENTIFIER_LIMIT: isize = 50;
+const LOGIN_IDENTIFIER_WINDOW_SECS: i64 = 60 * 60;
 
 // --- Password reset request ---
 // Lower and longer than login: every request that gets through sends a mail to
@@ -154,7 +160,7 @@ pub async fn check_register_attempt(
     .await
 }
 
-/// Login, per IP: every attempt counts, checked before anything else.
+/// Login, per IP: every attempt counts. A known device's go on past it.
 pub async fn check_login_ip(
     redis: &mut ConnectionManager,
     ip: IpAddr,
@@ -162,56 +168,125 @@ pub async fn check_login_ip(
     check_window(redis, &login_ip_key(ip), LOGIN_IP_LIMIT, LOGIN_WINDOW_SECS).await
 }
 
-/// Login, per identifier: whether the submitted username or email is over its
-/// share of failed attempts, read without counting this one.
+/// Login, per known device: ten attempts that no other window refuses. Keyed on
+/// the device's random number, not on its account: whoever steals a cookie
+/// spends that device's share, not the ones the owner has elsewhere.
 ///
-/// Only failures count (see `record_login_failure`), and only those that got
-/// past Turnstile: anyone may send a request naming any account, so a window
-/// every request filled was a way to lock a known account out with eleven
-/// requests and no password. The identifier is lowercased so a case-varying
-/// caller cannot spread failures across buckets, and keyed on the submitted
-/// string, not the resolved account: someone who knows both the username and
-/// the email of a target gets two quotas. Resolving the account first would
-/// close that gap at the cost of a database round-trip on every attempt; the
-/// IP window covers the remainder.
-pub async fn login_identifier_blocked(
+/// Every attempt counts, whatever identifier it names, and a success is not
+/// given back: past the IP window, nothing else bounds the Argon2 an account's
+/// owner can ask for. Once it is full the cookie is ignored, and the sign-in
+/// goes through the ordinary windows.
+pub async fn check_login_device(
     redis: &mut ConnectionManager,
-    identifier: &str,
+    device: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
-    peek_window(
-        redis,
-        &login_identifier_key(identifier),
-        LOGIN_IDENTIFIER_LIMIT,
-    )
-    .await
-}
-
-/// Counts one failed password for the identifier.
-pub async fn record_login_failure(
-    redis: &mut ConnectionManager,
-    identifier: &str,
-) -> Result<(), redis::RedisError> {
     check_window(
         redis,
-        &login_identifier_key(identifier),
-        LOGIN_IDENTIFIER_LIMIT,
+        &login_device_key(device),
+        LOGIN_DEVICE_LIMIT,
         LOGIN_WINDOW_SECS,
     )
     .await
-    .map(|_| ())
 }
 
-/// Clears the per-identifier window after a successful login.
+/// Gives back an attempt `check_login_device` counted, when no password was
+/// looked at.
+pub async fn release_login_device(
+    redis: &mut ConnectionManager,
+    device: Uuid,
+) -> Result<(), redis::RedisError> {
+    release(redis, &[login_device_key(device)]).await
+}
+
+/// A sign-in counted before its password is checked. Kept on a wrong
+/// password, given back (`release_login`) on anything else.
+pub struct LoginReservation {
+    keys: [String; 2],
+}
+
+pub enum LoginAttempt {
+    Reserved(LoginReservation),
+    Limited { retry_after_secs: u64 },
+}
+
+/// Counts a sign-in on two windows at once: this identifier from this network,
+/// and this identifier from anywhere.
 ///
-/// Only the identifier bucket is cleared, not the per-IP one: resetting the IP
-/// bucket on any success would let an attacker who owns one valid account buy a
-/// fresh IP-wide budget by logging into it, defeating the point of that window,
-/// which is to catch a single IP spraying attempts across many identifiers.
-pub async fn reset_login_attempts(
+/// - **Before the password, not after**: attempts sent together would
+///   otherwise all read the count of the first.
+/// - **Both or neither**: a network already blocked would otherwise go on
+///   filling the window everyone shares, and be enough on its own to close it.
+/// - **Never cleared.** A success gives its own attempt back and nothing else:
+///   clearing the window told whoever was filling it that someone had just
+///   signed in, so that the identifier has an account.
+///
+/// Keyed on the submitted identifier, not on the account: a username and an
+/// address of one account are two counts, since a shared one would say which
+/// address goes with which name.
+pub async fn reserve_login(
     redis: &mut ConnectionManager,
     identifier: &str,
+    ip: IpAddr,
+) -> Result<LoginAttempt, redis::RedisError> {
+    let keys = [
+        login_network_key(identifier, ip),
+        login_identifier_key(identifier),
+    ];
+    let (limited, retry_after_secs): (bool, u64) = redis::Script::new(RESERVE)
+        .key(&keys)
+        .arg(LOGIN_NETWORK_LIMIT)
+        .arg(LOGIN_WINDOW_SECS)
+        .arg(LOGIN_IDENTIFIER_LIMIT)
+        .arg(LOGIN_IDENTIFIER_WINDOW_SECS)
+        .invoke_async(redis)
+        .await?;
+    Ok(if limited {
+        LoginAttempt::Limited { retry_after_secs }
+    } else {
+        LoginAttempt::Reserved(LoginReservation { keys })
+    })
+}
+
+/// Gives a reservation back.
+pub async fn release_login(
+    redis: &mut ConnectionManager,
+    reservation: &LoginReservation,
 ) -> Result<(), redis::RedisError> {
-    let _: () = redis.del(login_identifier_key(identifier)).await?;
+    release(redis, &reservation.keys).await
+}
+
+/// `KEYS` are windows, `ARGV` the limit and the length of each. Refuses with
+/// the delay of the first full one, having counted nothing.
+const RESERVE: &str = r"
+for i = 1, #KEYS do
+  if tonumber(redis.call('GET', KEYS[i]) or '0') >= tonumber(ARGV[2 * i - 1]) then
+    return {1, math.max(redis.call('TTL', KEYS[i]), 1)}
+  end
+end
+for i = 1, #KEYS do
+  if redis.call('INCR', KEYS[i]) == 1 then
+    redis.call('EXPIRE', KEYS[i], ARGV[2 * i])
+  end
+end
+return {0, 0}
+";
+
+/// Never below zero, and never a key without an end: a window that closed
+/// meanwhile has nothing to give back.
+const RELEASE: &str = r"
+for i = 1, #KEYS do
+  if tonumber(redis.call('GET', KEYS[i]) or '0') > 0 then
+    redis.call('DECR', KEYS[i])
+  end
+end
+return 0
+";
+
+async fn release(redis: &mut ConnectionManager, keys: &[String]) -> Result<(), redis::RedisError> {
+    let _: i64 = redis::Script::new(RELEASE)
+        .key(keys)
+        .invoke_async(redis)
+        .await?;
     Ok(())
 }
 
@@ -604,6 +679,18 @@ fn login_identifier_key(identifier: &str) -> String {
     )
 }
 
+fn login_network_key(identifier: &str, ip: IpAddr) -> String {
+    format!(
+        "ratelimit:login:network:{}:{}",
+        hash_opaque_token(&identifier.trim().to_lowercase()),
+        ip_key(ip)
+    )
+}
+
+fn login_device_key(device: Uuid) -> String {
+    format!("ratelimit:login:device:{device}")
+}
+
 fn login_ip_key(ip: IpAddr) -> String {
     format!("ratelimit:login:ip:{}", ip_key(ip))
 }
@@ -740,24 +827,6 @@ fn canonical_mailbox(email: &str) -> Option<String> {
         "gmail.com" | "googlemail.com" => format!("{}@gmail.com", base.replace('.', "")),
         _ => format!("{base}@{domain}"),
     })
-}
-
-/// Reads a fixed window without counting this request: limited once the
-/// window already holds `limit`, so the request that would make it go over
-/// is the one refused. Absent means nothing counted yet.
-async fn peek_window(
-    redis: &mut ConnectionManager,
-    key: &str,
-    limit: isize,
-) -> Result<RateLimitDecision, redis::RedisError> {
-    let count: Option<isize> = redis.get(key).await?;
-    if count.unwrap_or(0) >= limit {
-        let ttl: i64 = redis.ttl(key).await?;
-        return Ok(RateLimitDecision::Limited {
-            retry_after_secs: ttl.max(0) as u64,
-        });
-    }
-    Ok(RateLimitDecision::Allowed)
 }
 
 /// Increments a single fixed window and reports whether it is over `limit`.

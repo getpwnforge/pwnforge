@@ -8,7 +8,7 @@ use sea_orm::{entity::prelude::IpNetwork, prelude::DateTimeUtc};
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 use uuid::Uuid;
-use validator::{Validate, ValidationError};
+use validator::{Validate, ValidateEmail, ValidationError};
 
 // Alphanumeric, underscore and dash. Must start with a letter or digit.
 pub static USERNAME_RE: LazyLock<Regex> =
@@ -31,6 +31,30 @@ pub(crate) fn password_composition(value: &str) -> Result<(), ValidationError> {
         Ok(())
     } else {
         Err(ValidationError::new("password_composition"))
+    }
+}
+
+/// What a sign-in names an account by, once it is one an account could have.
+///
+/// Whatever could not be registered names nobody, and is never looked up. The
+/// database compares these case-insensitively with rules of its own: to it,
+/// `İ` (U+0130) is an `i`, while the count of failed attempts, kept outside of
+/// it, sees two identifiers. Every `i` of a name was then a second count.
+pub enum LoginIdentifier {
+    Username(String),
+    Address(String),
+}
+
+impl LoginIdentifier {
+    pub fn parse(submitted: &str) -> Option<Self> {
+        let identifier = submitted.trim();
+        if identifier.contains('@') {
+            (identifier.len() <= 254 && identifier.validate_email())
+                .then(|| Self::Address(identifier.to_owned()))
+        } else {
+            ((3..=32).contains(&identifier.len()) && USERNAME_RE.is_match(identifier))
+                .then(|| Self::Username(identifier.to_owned()))
+        }
     }
 }
 

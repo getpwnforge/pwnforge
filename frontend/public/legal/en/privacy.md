@@ -126,8 +126,8 @@ the provider actually offers.
 ## 8. Cookies and trackers
 
 If your instance sets no tracker beyond what is strictly necessary to
-function (session cookies, CSRF protection, a bot-check like Turnstile/
-hCaptcha if you use one), you likely do not need a consent banner under
+function (session and sign-in security cookies, CSRF protection, a bot-check
+like Turnstile/hCaptcha if you use one), you likely do not need a consent banner under
 EU/UK law — but this is a factual claim about what your deployment actually
 sets, not a default you can assume without checking your own configuration.
 
@@ -135,6 +135,13 @@ sets, not a default you can assume without checking your own configuration.
 | --- | --- | --- | --- |
 | `[session cookie name]` | `httpOnly` cookie | Session access | `[TTL]` |
 | `[refresh cookie name]` | `httpOnly` cookie | Session renewal | `[TTL]` |
+| `known_device` | `httpOnly` cookie | Sign-in security: recognises a browser already used for this account, so that other people's attempts cannot keep its owner from signing in | 90 days after the last sign-in |
+
+The `known_device` cookie holds the account's internal identifier, a random
+number specific to the browser, a keyed digest tied to the password (never the
+password), and the dates it was created and expires. It signs nobody in, does
+not track browsing, and is only sent to the API's authentication routes. It is
+kept when you sign out, and stops being valid as soon as the password changes.
 
 ---
 

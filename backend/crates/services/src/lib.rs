@@ -16,6 +16,7 @@ pub mod email_service;
 pub mod instance_service;
 pub mod invitation_service;
 pub mod jwt_service;
+pub mod known_device;
 pub mod legal_service;
 pub mod object_purge_service;
 pub mod password_service;

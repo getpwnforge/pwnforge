@@ -6,7 +6,6 @@
 //! reason only one test here holds the Argon2 ones. CI provisions Postgres
 //! and Redis and sets their URLs; locally the dev compose exposes them.
 
-use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -17,25 +16,29 @@ use domain::entities::{instance_settings, user_emails, users};
 use domain::legal::{CURRENT_PRIVACY_VERSION, CURRENT_TERMS_VERSION};
 use domain::types::TokenKind;
 use migration::MigratorTrait;
+use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
-use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use services::audit_service::AuditContext;
-use services::auth_service::{self, AuthError};
+use services::auth_service::{self, AuthError, SignInOrigin};
 use services::avatar_service::{self, AvatarError};
 use services::background::BackgroundTasks;
 use services::instance_service::SETTINGS_ID;
 use services::password_service::{HASHES, PasswordError, hash_password};
-use services::rate_limit_service::login_identifier_blocked;
 use services::setup_service::{self, SetupError};
 use services::work_slots::{Permit, WorkSlots};
-use services::{admin_service, auth_token_service};
+use services::{admin_service, auth_token_service, known_device};
 use uuid::Uuid;
 
+#[path = "common/address.rs"]
+#[allow(dead_code)]
+mod address;
 #[path = "common/config.rs"]
 mod config;
 #[path = "common/scratch.rs"]
 mod scratch;
 
+use address::fresh_ip;
 use config::config;
 use scratch::in_scratch_database;
 
@@ -72,6 +75,15 @@ fn audit() -> AuditContext {
 }
 
 async fn login(db: &DatabaseConnection, name: &str, password: &str) -> Result<(), AuthError> {
+    login_from(db, name, password, None).await
+}
+
+async fn login_from(
+    db: &DatabaseConnection,
+    name: &str,
+    password: &str,
+    device_cookie: Option<String>,
+) -> Result<(), AuthError> {
     auth_service::login(
         db,
         &mut redis().await,
@@ -82,14 +94,17 @@ async fn login(db: &DatabaseConnection, name: &str, password: &str) -> Result<()
             turnstile_token: String::new(),
         },
         &jsonwebtoken::EncodingKey::from_secret(&[b'x'; 32]),
-        context(),
-        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        SignInOrigin {
+            session: context(),
+            client_ip: fresh_ip(),
+            device_cookie,
+        },
     )
     .await
     .map(|_| ())
 }
 
-fn is_busy(outcome: Result<(), AuthError>) -> bool {
+fn is_busy<T>(outcome: Result<T, AuthError>) -> bool {
     matches!(outcome, Err(AuthError::Password(PasswordError::Busy(_))))
 }
 
@@ -132,6 +147,16 @@ async fn no_flow_runs_argon2_without_a_slot() {
             .await
             .expect("the reset link is issued");
         let unknown = format!("n{}", &name[1..]);
+        let hash = users::Entity::find_by_id(user)
+            .one(&db)
+            .await
+            .expect("the account reads")
+            .expect("the account exists")
+            .password_hash;
+        let cookie = known_device::issue(&config(), user, &hash, None).expect("a device");
+        let device = known_device::read(&config(), &cookie)
+            .expect("it is ours")
+            .id();
 
         let (config, redis_conn, background) = (config(), redis().await, BackgroundTasks::new());
         let admin = audit();
@@ -152,7 +177,7 @@ async fn no_flow_runs_argon2_without_a_slot() {
                     turnstile_token: String::new(),
                 },
                 context(),
-                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                fresh_ip(),
             )
             .await
         };
@@ -209,7 +234,8 @@ async fn no_flow_runs_argon2_without_a_slot() {
             let outcome = login(&db, name, password).await;
             (is_busy(outcome), started.elapsed())
         };
-        let (right, wrong, nobody, registered, changed, reset_done, forced) = tokio::join!(
+        let (known, right, wrong, nobody, registered, changed, reset_done, forced) = tokio::join!(
+            login_from(&db, &name, PASSWORD, Some(cookie)),
             timed(&name, PASSWORD),
             timed(&name, "Not-The-Password-42!"),
             timed(&unknown, PASSWORD),
@@ -234,14 +260,21 @@ async fn no_flow_runs_argon2_without_a_slot() {
                 "{case}: waited {took:?}"
             );
         }
+        assert!(is_busy(known), "sign-in from a known device");
+        let spent: i64 = redis()
+            .await
+            .get(format!("ratelimit:login:device:{device}"))
+            .await
+            .expect("the count reads");
+        assert_eq!(spent, 0, "a refusal costs a known device no attempt");
         assert!(is_busy(registered), "register");
         assert!(is_busy(changed), "password change");
         assert!(is_busy(reset_done), "password reset");
         assert!(forced.is_err(), "forced reset");
 
-        // Refused is not failed: nothing counts towards the lock of an
-        // identifier. Its window opens on the first failure, so ten refusals
-        // would have to fill it, and one leaves no key at all.
+        // Refused is not failed: nothing counts towards the windows of an
+        // identifier. Nine failures and the refusals leave one attempt, which
+        // the sign-in below takes.
         drop(held);
         for _ in 0..9 {
             assert!(matches!(
@@ -249,13 +282,6 @@ async fn no_flow_runs_argon2_without_a_slot() {
                 Err(AuthError::InvalidCredentials)
             ));
         }
-        assert!(
-            matches!(
-                login_identifier_blocked(&mut redis().await, &name).await,
-                Ok(services::rate_limit_service::RateLimitDecision::Allowed)
-            ),
-            "nine failures and a refusal must leave one attempt"
-        );
 
         login(&db, &name, PASSWORD)
             .await

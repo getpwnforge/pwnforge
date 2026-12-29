@@ -17,7 +17,8 @@ use domain::dto::error_responses::{
     UnprocessableErrorResponse,
 };
 use services::{
-    auth_service, jwt_service,
+    auth_service::{self, SignInOrigin},
+    jwt_service, known_device,
     rate_limit_service::{self, RateLimitDecision},
 };
 use services::{config::Config, legal_service};
@@ -112,6 +113,11 @@ async fn register(
     Ok(StatusCode::ACCEPTED)
 }
 
+/// Signs in.
+///
+/// Besides the session, sets the `known_device` cookie: a browser that already
+/// signed in to an account keeps ten attempts of its own on it, whatever others
+/// fail on the same name. It signs nobody in.
 #[utoipa::path(
     post,
     path = "/api/v1/auth/login",
@@ -120,11 +126,11 @@ async fn register(
     responses(
         (status = 200, description = "Signed in", body = UserResponse),
         (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read; or turnstile_failed", body = SimpleErrorResponse),
-        (status = 401, description = "Invalid credentials", body = SimpleErrorResponse),
+        (status = 401, description = "Invalid credentials, the same answer whether the identifier has an account or not", body = SimpleErrorResponse),
         (status = 403, description = "Email not verified", body = EmailNotVerifiedErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "invalid_body: the body is JSON of the wrong shape", body = UnprocessableErrorResponse),
-        (status = 429, description = "Rate limited", body = RateLimitedErrorResponse),
+        (status = 429, description = "Rate limited: per IP, then per identifier from one network, then per identifier from anywhere", body = RateLimitedErrorResponse),
         (status = 503, description = "service_unavailable: too many passwords being checked, whether the account exists or not", body = SimpleErrorResponse),
     )
 )]
@@ -136,44 +142,31 @@ async fn login(
     ConnectInfo(remote): ConnectInfo<SocketAddr>,
     JsonBody(payload): JsonBody<LoginRequest>,
 ) -> Result<(CookieJar, Json<UserResponse>), AppError> {
-    // Falls back to the raw TCP peer when nginx gave no usable client
-    // address, so that such a request cannot dodge the rate limit.
-    let rate_limit_ip = client_ip.unwrap_or_else(|| remote.ip());
-    let mut redis = state.redis.clone();
-    // The IP window first, on every attempt. The identifier's window of
-    // failed passwords is the service's, after Turnstile.
-    match rate_limit_service::check_login_ip(&mut redis, rate_limit_ip).await {
-        Ok(RateLimitDecision::Limited { retry_after_secs }) => {
-            return Err(AppError::RateLimited { retry_after_secs });
-        }
-        Ok(RateLimitDecision::Allowed) => {}
-        Err(err) => {
-            tracing::error!(error = ?err, "login rate limit check failed, allowing request");
-        }
-    }
-
-    let ctx = session_context(&headers, client_ip);
-    let logged_in = auth_service::login(
+    let signed_in = auth_service::login(
         &state.db,
-        &mut redis,
+        &mut state.redis.clone(),
         &state.config,
         payload,
         &state.jwt_keys.encoding,
-        ctx,
-        rate_limit_ip,
+        SignInOrigin {
+            session: session_context(&headers, client_ip),
+            // Falls back to the raw TCP peer when nginx gave no usable client
+            // address, so that such a request cannot dodge the rate limit.
+            client_ip: client_ip.unwrap_or_else(|| remote.ip()),
+            device_cookie: jar.get(KNOWN_DEVICE).map(|c| c.value().to_owned()),
+        },
     )
     .await?;
 
+    let session = signed_in.session;
     let jar = set_auth_cookies(
         jar,
         &state.config,
-        &logged_in.access_token,
-        &logged_in.refresh_token,
+        &session.access_token,
+        &session.refresh_token,
     );
-    Ok((
-        jar,
-        Json(UserResponse::new(logged_in.user, logged_in.email)),
-    ))
+    let jar = set_known_device(jar, &state.config, signed_in.device_cookie);
+    Ok((jar, Json(UserResponse::new(session.user, session.email))))
 }
 
 /// Rotates the session and issues a fresh access token.
@@ -365,11 +358,12 @@ async fn password_forgot(
 )]
 async fn password_reset(
     State(state): State<AppState>,
+    jar: CookieJar,
     headers: HeaderMap,
     ClientIp(ip): ClientIp,
     ConnectInfo(remote): ConnectInfo<SocketAddr>,
     JsonBody(payload): JsonBody<PasswordResetRequest>,
-) -> Result<StatusCode, AppError> {
+) -> Result<(CookieJar, StatusCode), AppError> {
     payload.validate()?;
 
     let rate_limit_ip = ip.unwrap_or_else(|| remote.ip());
@@ -386,7 +380,7 @@ async fn password_reset(
 
     let ctx = session_context(&headers, ip);
 
-    auth_service::password_reset(
+    let device_cookie = auth_service::password_reset(
         &state.db,
         &state.config,
         &payload.token,
@@ -395,7 +389,10 @@ async fn password_reset(
     )
     .await?;
 
-    Ok(StatusCode::NO_CONTENT)
+    Ok((
+        set_known_device(jar, &state.config, device_cookie),
+        StatusCode::NO_CONTENT,
+    ))
 }
 
 #[utoipa::path(
@@ -405,7 +402,7 @@ async fn password_reset(
     request_body = PasswordChangeRequest,
     security(("access_token" = [])),
     responses(
-        (status = 204, description = "Password changed"),
+        (status = 204, description = "Password changed, and this browser a known device of the account (see login)"),
         (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
@@ -421,7 +418,7 @@ async fn password_change(
     user: AuthUser,
     jar: CookieJar,
     JsonBody(payload): JsonBody<PasswordChangeRequest>,
-) -> Result<StatusCode, AppError> {
+) -> Result<(CookieJar, StatusCode), AppError> {
     payload.validate()?;
 
     // Per account, before the Argon2 verification it bounds. Fails closed,
@@ -443,7 +440,7 @@ async fn password_change(
 
     tracing::debug!(has_refresh = refresh_token.is_some(), "password change");
 
-    auth_service::password_change(
+    let device_cookie = auth_service::password_change(
         &state.db,
         &state.config,
         user.id,
@@ -454,7 +451,10 @@ async fn password_change(
     )
     .await?;
 
-    Ok(StatusCode::NO_CONTENT)
+    Ok((
+        set_known_device(jar, &state.config, device_cookie),
+        StatusCode::NO_CONTENT,
+    ))
 }
 
 /// Marks an email address as verified.
@@ -580,6 +580,23 @@ fn set_auth_cookies(jar: CookieJar, config: &Config, access: &str, refresh: &str
         .build();
 
     jar.add(access_cookie).add(refresh_cookie)
+}
+
+/// The cookie of `services::known_device`.
+const KNOWN_DEVICE: &str = "known_device";
+
+/// Not cleared by a sign-out: it is for the sign-in that comes after. Scoped
+/// to the auth routes, the only ones that read it.
+fn set_known_device(jar: CookieJar, config: &Config, value: String) -> CookieJar {
+    jar.add(
+        Cookie::build((KNOWN_DEVICE, value))
+            .http_only(true)
+            .secure(config.cookie_secure)
+            .same_site(SameSite::Strict)
+            .path("/api/v1/auth")
+            .max_age(Duration::seconds(known_device::TTL_SECS))
+            .build(),
+    )
 }
 
 fn clear_auth_cookies(jar: CookieJar, config: &Config) -> CookieJar {
@@ -752,12 +769,56 @@ mod tests {
         json!({ "username_or_email": identifier, "password": password, "turnstile_token": turnstile })
     }
 
+    /// The window of an identifier from anywhere.
     fn identifier_key(identifier: &str) -> String {
         format!(
             "ratelimit:login:identifier:{}",
             hash_opaque_token(&identifier.trim().to_lowercase())
         )
     }
+
+    /// The window of an identifier from the network of `ip`.
+    fn network_key(identifier: &str, ip: IpAddr) -> String {
+        format!(
+            "ratelimit:login:network:{}:{}",
+            hash_opaque_token(&identifier.trim().to_lowercase()),
+            ip_bucket(ip)
+        )
+    }
+
+    async fn count(key: String) -> Option<i64> {
+        redis().await.get(key).await.expect("GET")
+    }
+
+    /// Fills the window every network shares, as fifty failures would.
+    async fn close(identifier: &str) {
+        let _: () = redis()
+            .await
+            .set_ex(identifier_key(identifier), 50, 120)
+            .await
+            .expect("must seed");
+    }
+
+    async fn sign_in(
+        app: &axum::Router,
+        identifier: &str,
+        password: &str,
+        ip: IpAddr,
+        cookie: Option<&str>,
+    ) -> (StatusCode, HeaderMap) {
+        let body = login_body(identifier, password, "");
+        let (status, headers, _) = post(app, "/api/v1/auth/login", body, ip, cookie).await;
+        (status, headers)
+    }
+
+    /// Signs in with `PASSWORD` and gives the known-device cookie back.
+    async fn known_device(app: &axum::Router, identifier: &str) -> String {
+        let (status, headers) = sign_in(app, identifier, PASSWORD, fresh_ip(), None).await;
+        assert_eq!(status, StatusCode::OK);
+        set_cookie(&headers, "known_device")
+    }
+
+    const WRONG: &str = "wrong-password-12";
 
     fn turnstile_on() -> services::config::Config {
         let mut config = config();
@@ -866,14 +927,12 @@ mod tests {
         }
     }
 
-    /// The identifier's window counts failed passwords, and only those past
-    /// Turnstile: requests refused by the challenge leave it empty, while the
-    /// IP window, checked first, counts every one.
+    /// A request Turnstile refuses costs its sender a share of the IP window,
+    /// and the identifier it names nothing: anyone may name anyone.
     #[tokio::test]
-    async fn only_failed_passwords_past_turnstile_count_against_the_identifier() {
+    async fn a_sign_in_refused_by_turnstile_spends_no_window_of_its_identifier() {
         let db = db().await;
         let app = app_with_config(&db, turnstile_on()).await;
-        let mut redis = redis().await;
         let (_, username, _) = account(&db, true).await;
         let ip = fresh_ip();
 
@@ -881,7 +940,7 @@ mod tests {
             let (status, _, body) = post(
                 &app,
                 "/api/v1/auth/login",
-                login_body(&username, "wrong-password-12", ""),
+                login_body(&username, WRONG, ""),
                 ip,
                 None,
             )
@@ -889,73 +948,272 @@ mod tests {
             assert_eq!(status, StatusCode::BAD_REQUEST);
             assert_eq!(body["error"], "turnstile_failed");
         }
-        let counted: Option<i64> = redis.get(identifier_key(&username)).await.expect("GET");
-        assert_eq!(
-            counted, None,
-            "a request refused by Turnstile is not a failed password"
-        );
-        let by_ip: Option<i64> = redis
-            .get(format!("ratelimit:login:ip:{}", ip_bucket(ip)))
-            .await
-            .expect("GET");
+        assert_eq!(count(identifier_key(&username)).await, None);
+        assert_eq!(count(network_key(&username, ip)).await, None);
+        let by_ip = count(format!("ratelimit:login:ip:{}", ip_bucket(ip))).await;
         assert_eq!(by_ip, Some(12));
     }
 
-    /// Ten failed passwords block the identifier, the right password
-    /// included, until the window ends; a success before that clears it.
+    /// Ten failures on a name from one network, and a success gives back no
+    /// more than itself: clearing the count would tell whoever fills it that
+    /// the name's owner just signed in. Another network is not concerned.
     #[tokio::test]
-    async fn ten_failed_passwords_block_the_identifier_and_a_success_clears_it() {
+    async fn one_network_has_ten_failures_a_success_does_not_clear() {
+        let db = db().await;
+        let app = app(&db).await;
+        let (_, username, _) = account(&db, true).await;
+        let ip = fresh_ip();
+
+        for _ in 0..9 {
+            let (status, _) = sign_in(&app, &username, WRONG, ip, None).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let (status, _) = sign_in(&app, &username, PASSWORD, ip, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = sign_in(&app, &username, WRONG, ip, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "the tenth failure");
+
+        let (status, headers) = sign_in(&app, &username, PASSWORD, ip, None).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(headers.contains_key(header::RETRY_AFTER));
+        let (status, _) = sign_in(&app, &username, PASSWORD, fresh_ip(), None).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn successes_spend_no_window_of_the_identifier() {
+        let db = db().await;
+        let app = app(&db).await;
+        let (_, username, _) = account(&db, true).await;
+        let ip = fresh_ip();
+        for _ in 0..12 {
+            let (status, _) = sign_in(&app, &username, PASSWORD, ip, None).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        assert_eq!(count(network_key(&username, ip)).await, Some(0));
+        assert_eq!(count(identifier_key(&username)).await, Some(0));
+    }
+
+    /// Fifty failures from fifty networks close a name to every browser but
+    /// those that already signed in to its account, even behind an address
+    /// that spent its own share.
+    #[tokio::test]
+    async fn failures_from_everywhere_do_not_keep_a_known_device_out() {
         let db = db().await;
         let app = app(&db).await;
         let mut redis = redis().await;
         let (_, username, _) = account(&db, true).await;
+        let device = known_device(&app, &username).await;
 
-        for _ in 0..3 {
-            let (status, _, _) = post(
-                &app,
-                "/api/v1/auth/login",
-                login_body(&username, "wrong-password-12", ""),
-                fresh_ip(),
-                None,
-            )
-            .await;
+        for _ in 0..50 {
+            let (status, _) = sign_in(&app, &username, WRONG, fresh_ip(), None).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED);
         }
-        let (status, _, _) = post(
+        let ip = fresh_ip();
+        let (status, _) = sign_in(&app, &username, PASSWORD, ip, None).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "a new browser");
+        let _: () = redis
+            .set_ex(format!("ratelimit:login:ip:{}", ip_bucket(ip)), 60, 120)
+            .await
+            .expect("must seed");
+        let (status, _) = sign_in(&app, &username, PASSWORD, ip, Some(&device)).await;
+        assert_eq!(status, StatusCode::OK, "a known one");
+    }
+
+    /// Ten attempts, on the device's number: whoever stole one cookie does not
+    /// close the owner's other devices, and signing in again does not open a
+    /// new share.
+    #[tokio::test]
+    async fn a_known_device_has_ten_attempts_of_its_own() {
+        let db = db().await;
+        let app = app(&db).await;
+        let (_, username, _) = account(&db, true).await;
+        let stolen = known_device(&app, &username).await;
+        let other = known_device(&app, &username).await;
+        close(&username).await;
+
+        for _ in 0..9 {
+            let (status, _) = sign_in(&app, &username, WRONG, fresh_ip(), Some(&stolen)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let (status, headers) = sign_in(&app, &username, PASSWORD, fresh_ip(), Some(&stolen)).await;
+        assert_eq!(status, StatusCode::OK, "the tenth");
+        let renewed = set_cookie(&headers, "known_device");
+        for cookie in [&stolen, &renewed] {
+            let (status, _) = sign_in(&app, &username, PASSWORD, fresh_ip(), Some(cookie)).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        }
+        let (status, _) = sign_in(&app, &username, PASSWORD, fresh_ip(), Some(&other)).await;
+        assert_eq!(status, StatusCode::OK, "another device of the account");
+    }
+
+    /// Whoever holds a cookie cannot find which identifiers are its account's:
+    /// with every window closed, its own and another one's get the same
+    /// answer, and each attempt leaves the same counts behind.
+    #[tokio::test]
+    async fn a_known_device_does_not_say_whose_it_is() {
+        let db = db().await;
+        let app = app(&db).await;
+        let (_, own, own_address) = account(&db, true).await;
+        let (_, other, _) = account(&db, true).await;
+        let nobody = format!("{}@example.test", unique("nobody"));
+        let device = known_device(&app, &own).await;
+
+        for identifier in [&own, &own_address, &other, &nobody] {
+            let ip = fresh_ip();
+            let (status, _) = sign_in(&app, identifier, WRONG, ip, Some(&device)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert_eq!(count(network_key(identifier, ip)).await, Some(1), "open");
+            assert_eq!(count(identifier_key(identifier)).await, Some(1), "open");
+
+            close(identifier).await;
+            let (status, headers) = sign_in(&app, identifier, WRONG, ip, Some(&device)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "closed");
+            assert!(!headers.contains_key(header::RETRY_AFTER));
+            assert!(!headers.contains_key(header::SET_COOKIE));
+        }
+        let (status, _) = sign_in(&app, &other, PASSWORD, fresh_ip(), Some(&device)).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "it opens no other account"
+        );
+        let (status, _) = sign_in(&app, &own, PASSWORD, fresh_ip(), Some(&device)).await;
+        assert_eq!(status, StatusCode::OK, "it opens its own");
+    }
+
+    /// A cookie this instance did not sign with that key is no cookie: an
+    /// access token, the same claims under `JWT_SECRET`, or anything else.
+    #[tokio::test]
+    async fn a_forged_device_goes_through_the_ordinary_windows() {
+        let db = db().await;
+        let app = app(&db).await;
+        let (id, username, _) = account(&db, true).await;
+        let own = known_device(&app, &username).await;
+        let claims = own.split('.').nth(1).expect("a payload");
+        let access = cookie_for(id).replace("access_token=", "");
+        let head = access.split('.').next().expect("a header");
+        close(&username).await;
+
+        for forged in [
+            format!("known_device={access}"),
+            format!(
+                "known_device={head}.{claims}.{}",
+                access.rsplit('.').next().unwrap()
+            ),
+            "known_device=x".to_owned(),
+        ] {
+            let (status, _) = sign_in(&app, &username, PASSWORD, fresh_ip(), Some(&forged)).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        }
+    }
+
+    /// The cookie is no session, though it carries the claims of one.
+    #[tokio::test]
+    async fn a_known_device_is_not_signed_in() {
+        let db = db().await;
+        let app = app(&db).await;
+        let (_, username, _) = account(&db, true).await;
+        let device = known_device(&app, &username).await;
+        let cookie = device.replace("known_device=", "access_token=");
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/auth/me")
+                    .header("cookie", cookie)
+                    .body(Body::empty())
+                    .expect("request must build"),
+            )
+            .await
+            .expect("router must answer");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// A new password ends every known device but the browser that chose it,
+    /// from the settings or from a mailed link, which is how an owner on a new
+    /// browser gets in while their name is closed. An old cookie is answered as
+    /// one naming another account is: never as limited.
+    #[tokio::test]
+    async fn a_new_password_leaves_one_known_device() {
+        const NEXT: &str = "another-test-password-2!";
+        const LAST: &str = "a-third-test-password-3!";
+        let db = db().await;
+        let app = app(&db).await;
+        let (id, username, _) = account(&db, true).await;
+        let before = known_device(&app, &username).await;
+        close(&username).await;
+
+        let (status, headers, _) = post(
             &app,
-            "/api/v1/auth/login",
-            login_body(&username, PASSWORD, ""),
+            "/api/v1/auth/password/change",
+            json!({ "current_password": PASSWORD, "new_password": NEXT }),
             fresh_ip(),
-            None,
+            Some(&cookie_for(id)),
         )
         .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let changed = set_cookie(&headers, "known_device");
+        let (status, _) = sign_in(&app, &username, NEXT, fresh_ip(), Some(&before)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "the old cookie");
+        let (status, _) = sign_in(&app, &username, NEXT, fresh_ip(), Some(&changed)).await;
         assert_eq!(status, StatusCode::OK);
-        let counted: Option<i64> = redis.get(identifier_key(&username)).await.expect("GET");
-        assert_eq!(counted, None, "a success clears the failures");
 
-        for _ in 0..10 {
-            let (status, _, _) = post(
-                &app,
-                "/api/v1/auth/login",
-                login_body(&username, "wrong-password-12", ""),
-                fresh_ip(),
-                None,
-            )
-            .await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED);
-        }
-        let (status, headers, body) = post(
+        let email = user_emails::Entity::find()
+            .filter(user_emails::Column::UserId.eq(id))
+            .one(&db)
+            .await
+            .expect("the lookup must succeed")
+            .expect("the address exists");
+        let link = services::auth_token_service::issue(
+            &db,
+            id,
+            email.id,
+            domain::types::TokenKind::PasswordReset,
+        )
+        .await
+        .expect("a link");
+        let (status, headers, _) = post(
             &app,
-            "/api/v1/auth/login",
-            login_body(&username, PASSWORD, ""),
+            "/api/v1/auth/password/reset",
+            json!({ "token": link, "new_password": LAST }),
             fresh_ip(),
             None,
         )
         .await;
-        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
-        assert_eq!(body["error"], "rate_limited");
-        assert!(headers.contains_key(header::RETRY_AFTER));
-        let _: () = redis.del(identifier_key(&username)).await.expect("DEL");
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let reset = set_cookie(&headers, "known_device");
+        let (status, _) = sign_in(&app, &username, LAST, fresh_ip(), Some(&changed)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "the old cookie");
+        let (status, _) = sign_in(&app, &username, LAST, fresh_ip(), Some(&reset)).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    /// To PostgreSQL `İ` (U+0130) is an `i`, to the windows it is not. A name
+    /// written with one is not a name, so it neither finds the account nor
+    /// gives a second count on it.
+    #[tokio::test]
+    async fn another_spelling_of_a_name_is_nobody() {
+        let db = db().await;
+        let app = app(&db).await;
+        let (id, username, _) = account(&db, true).await;
+        let name = format!("i{}", &username[1..]);
+        users::Entity::update_many()
+            .col_expr(
+                users::Column::Username,
+                sea_orm::sea_query::Expr::value(name.clone()),
+            )
+            .filter(users::Column::Id.eq(id))
+            .exec(&db)
+            .await
+            .expect("the name must be set");
+        let (status, _) = sign_in(&app, &name, PASSWORD, fresh_ip(), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = sign_in(&app, &name.to_uppercase(), PASSWORD, fresh_ip(), None).await;
+        assert_eq!(status, StatusCode::OK, "the case does not matter");
+        for spelling in [name.replacen('i', "\u{130}", 1), format!("{name}\0")] {
+            let (status, _) = sign_in(&app, &spelling, PASSWORD, fresh_ip(), None).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{spelling:?}");
+        }
     }
 
     /// GET /auth/me and the login answer carry the account's own names and

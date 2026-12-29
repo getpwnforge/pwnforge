@@ -135,10 +135,10 @@ au prestataire concerné.
 ## 8. Cookies et traceurs
 
 Si votre instance ne dépose aucun traceur au-delà de ce qui est strictement
-nécessaire à son fonctionnement (cookies de session, protection CSRF, un
-anti-bot type Turnstile/hCaptcha si vous en utilisez un), vous n'avez
-probablement pas besoin de bandeau de consentement au regard du droit
-UE/UK — mais c'est une affirmation factuelle sur ce que votre déploiement
+nécessaire à son fonctionnement (cookies de session et de sécurité de la
+connexion, protection CSRF, un anti-bot type Turnstile/hCaptcha si vous en
+utilisez un), vous n'avez probablement pas besoin de bandeau de consentement
+au regard du droit UE/UK — mais c'est une affirmation factuelle sur ce que votre déploiement
 dépose réellement, pas une valeur par défaut que vous pouvez présumer sans
 vérifier votre propre configuration.
 
@@ -146,6 +146,14 @@ vérifier votre propre configuration.
 | --- | --- | --- | --- |
 | `[nom du cookie de session]` | Cookie `httpOnly` | Accès à la session | `[Durée]` |
 | `[nom du cookie de rafraîchissement]` | Cookie `httpOnly` | Renouvellement de session | `[Durée]` |
+| `known_device` | Cookie `httpOnly` | Sécurité de la connexion : reconnaît un navigateur déjà utilisé pour ce compte, pour que les tentatives d'autrui n'empêchent pas son titulaire de se connecter | 90 jours après la dernière connexion |
+
+Le cookie `known_device` contient l'identifiant interne du compte, un numéro
+aléatoire propre au navigateur, une empreinte à clé liée au mot de passe
+(jamais le mot de passe), sa date de création et celle d'expiration. Il ne
+connecte personne, ne suit pas la navigation et n'est envoyé qu'aux routes
+d'authentification de l'API. Il est conservé à la déconnexion et cesse d'être
+valable dès que le mot de passe change.
 
 ---
 
