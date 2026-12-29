@@ -18,6 +18,7 @@ dependencies = [
  "dialoguer",
  "domain",
  "dotenvy",
+ "migration",
  "sea-orm",
  "seed",
  "serde_json",

@@ -708,7 +708,7 @@ mod tests {
         verified: bool,
     ) -> (Uuid, String, Uuid) {
         let id = Uuid::now_v7();
-        let username = format!("a{}", &id.simple().to_string()[1..]);
+        let username = format!("u{}", &id.simple().to_string()[1..]);
         let hash = services::password_service::hash_password(PASSWORD.to_owned())
             .await
             .expect("the password must hash");
@@ -1745,6 +1745,44 @@ mod tests {
                     }
                     assert!(longest > Duration::from_millis(50), "{path}: {longest:?}");
                 }
+            })
+            .await;
+        }
+
+        /// A new name cannot read as the id of an account, in either case; one
+        /// taken before that rule still signs in.
+        #[tokio::test]
+        async fn a_name_that_reads_as_an_account_id_is_refused() {
+            in_scratch_database(|db| async move {
+                let app = app(&db).await;
+                let id = Uuid::now_v7().simple().to_string();
+                for name in [id.clone(), id.to_uppercase()] {
+                    let (status, _, body) =
+                        register(&app, registration(&name, &free_address())).await;
+                    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+                    let body = String::from_utf8_lossy(&body);
+                    assert!(body.contains("username_reads_as_an_id"), "{body}");
+                }
+                assert_eq!(users::Entity::find().count(&db).await.expect("counts"), 0);
+
+                let (user, _, _) = account(&db, true).await;
+                users::ActiveModel {
+                    id: Set(user),
+                    username: Set(id.clone()),
+                    ..Default::default()
+                }
+                .update(&db)
+                .await
+                .expect("an earlier name");
+                let (status, _, body) = post(
+                    &app,
+                    "/api/v1/auth/login",
+                    login_body(&id, PASSWORD, ""),
+                    fresh_ip(),
+                    None,
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK, "{body}");
             })
             .await;
         }

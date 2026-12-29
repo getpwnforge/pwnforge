@@ -5,6 +5,7 @@
 mod commands;
 mod datetime;
 mod lookup;
+mod target;
 
 use clap::{Parser, Subcommand};
 use sea_orm::DatabaseConnection;
@@ -13,11 +14,14 @@ use services::{ConnectionManager, config::Config};
 use commands::{alerts, audit, email, stats, team, user};
 use uuid::Uuid;
 
-use crate::lookup::resolve_user;
+use crate::lookup::find_user;
 
 #[derive(Parser)]
 #[command(name = "pwnforge-admin", version, about)]
 struct Cli {
+    /// The administrator to record in the audit log: `id:<id>`,
+    /// `username:<name>` or `email:<address>`. The bare value works too, as
+    /// long as it matches one account only.
     #[arg(long, global = true)]
     actor: Option<String>,
 
@@ -78,7 +82,7 @@ async fn build_context(actor: Option<&str>) -> anyhow::Result<CliContext> {
     let db = services::connect_db(&config).await?;
     let redis = services::connect_redis(&config).await?;
     let actor_id = match actor {
-        Some(identifier) => Some(resolve_user(&db, identifier).await?),
+        Some(identifier) => Some(find_user(&db, identifier).await?.user.id),
         None => None,
     };
     Ok(CliContext {

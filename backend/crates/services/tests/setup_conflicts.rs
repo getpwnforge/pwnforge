@@ -43,7 +43,7 @@ async fn migrated(db: &DatabaseConnection) {
 
 /// A username of its own, at most 32 characters as the API requires.
 fn name() -> String {
-    format!("a{}", &Uuid::now_v7().simple().to_string()[1..])
+    format!("u{}", &Uuid::now_v7().simple().to_string()[1..])
 }
 
 fn request(username: &str, email: &str) -> SetupRequest {

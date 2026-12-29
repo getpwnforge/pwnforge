@@ -405,6 +405,30 @@ were already on their way. The token itself is dropped from memory
 (`BootToken::forget`), and one the operator set is never logged: only a
 generated one is, having nowhere else to go.
 
+## A command names one account, and shows it before changing it
+
+Usernames are chosen by their owners, so a value typed by an operator can mean
+two things. `pwnforge-admin` never settles that by an order of preference: a
+name that reads as the id of someone else used to be taken for the id, and the
+suspension meant for its owner fell on the other account.
+
+- **One lookup, `lookup::find_user`**, for every account named on the command
+  line, `--actor` and the audit search included. `id:`, `username:` and
+  `email:` say what the value is. A bare value is accepted only when it matches
+  one account; otherwise the command is refused and lists each match with its
+  id.
+- **One way to a change, `target::TargetArgs::confirm`.** A command that changes
+  an account takes `TargetArgs`, which prints the account and asks. A new
+  command gets both by using it, and must not look the account up itself.
+- **`--yes` needs a selector.** It removes the step where someone reads which
+  account was matched, so it is refused with a bare value. Without a terminal
+  and without `--yes`, nothing runs.
+
+A new account cannot take a name that reads as an id
+(`username_is_no_id`: registration, setup, and the setup's validation of the
+administrator). Names taken before that rule stay valid, sign-in included, and
+`pwnforge-admin user list --uuid-like` shows them.
+
 ## Only nginx decides the client's address
 
 `X-Forwarded-For` is attacker-controlled: anyone can send one. What makes it

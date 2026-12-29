@@ -95,7 +95,8 @@ const KNOWN_CODES: ReadonlySet<string> = new Set(API_ERROR_CODES);
  * Validator codes a `validation_failed` answer can list in `fields`, by field
  * name: the `validator` rules the DTOs declare (`length`, `email`, `regex`),
  * and the codes of the backend's own checks (`uuid` for an `invited_by`
- * filter, `password_composition`, `invitee_named_twice`, `invitee_required`).
+ * filter, `password_composition`, `username_reads_as_an_id`,
+ * `invitee_named_twice`, `invitee_required`).
  *
  * A check on the body as a whole, the two `invitee_*` codes, is listed under
  * `FORM_FIELD` rather than under one input.
@@ -106,6 +107,7 @@ export const API_FIELD_CODES = [
   "regex",
   "uuid",
   "password_composition",
+  "username_reads_as_an_id",
   "invitee_named_twice",
   "invitee_required",
 ] as const;

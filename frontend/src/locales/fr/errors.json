@@ -78,6 +78,7 @@
     "regex": "Format invalide",
     "uuid": "Identifiant invalide",
     "password_composition": "Au moins un chiffre et un caractère spécial",
+    "username_reads_as_an_id": "Ce nom se lit comme un identifiant de compte",
     "invitee_named_twice": "Indiquez un nom d'utilisateur ou une adresse, pas les deux",
     "invitee_required": "Indiquez un nom d'utilisateur ou une adresse"
   },

@@ -8,7 +8,7 @@
 //! action is.
 
 use crate::CliContext;
-use crate::lookup::resolve_user;
+use crate::target::TargetArgs;
 
 use clap::{Args, Subcommand};
 use services::audit_service::AuditContext;
@@ -26,9 +26,9 @@ enum TeamCommand {
     Transfer {
         /// The team's slug
         slug: String,
-        /// The member who becomes Captain, by username (a user id or an
-        /// email address works too)
-        user: String,
+        /// The member who becomes Captain
+        #[command(flatten)]
+        target: TargetArgs,
         #[arg(long)]
         reason: Option<String>,
     },
@@ -63,26 +63,37 @@ fn report(err: TeamError) -> anyhow::Error {
 
 pub async fn handle(ctx: &CliContext, args: TeamArgs) -> anyhow::Result<()> {
     match args.command {
-        TeamCommand::Transfer { slug, user, reason } => transfer(ctx, slug, user, reason).await,
+        TeamCommand::Transfer {
+            slug,
+            target,
+            reason,
+        } => transfer(ctx, slug, target, reason).await,
     }
 }
 
 async fn transfer(
     ctx: &CliContext,
     slug: String,
-    identifier: String,
+    target: TargetArgs,
     reason: Option<String>,
 ) -> anyhow::Result<()> {
     let team = team_service::get_team_by_slug(&ctx.db, &slug)
         .await
         .map_err(report)?;
-    let target = resolve_user(&ctx.db, &identifier).await?;
+    let Some(user) = target
+        .confirm(&ctx.db, |user| {
+            format!("This makes {} the Captain of {slug}.", user.username)
+        })
+        .await?
+    else {
+        return Ok(());
+    };
 
     let audit = cli_ctx(ctx);
     team_service::transfer_captaincy(
         &ctx.db,
         team.id,
-        target,
+        user.id,
         TransferBy::InstanceAdmin {
             ctx: &audit,
             reason: reason.as_deref(),
@@ -92,7 +103,8 @@ async fn transfer(
     .map_err(report)?;
 
     println!(
-        "{identifier} is now the Captain of {slug}. The previous Captain, if any, is an Admin."
+        "{} is now the Captain of {slug}. The previous Captain, if any, is an Admin.",
+        user.username
     );
 
     Ok(())

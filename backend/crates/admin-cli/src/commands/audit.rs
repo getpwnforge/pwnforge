@@ -4,7 +4,7 @@
 //! revoke nothing on `instance_audit_logs` and no trigger guards it, so a role
 //! that can write to the table can change it.
 
-use crate::{CliContext, datetime::parse_datetime, lookup::resolve_user};
+use crate::{CliContext, datetime::parse_datetime, lookup::find_user};
 
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
@@ -27,6 +27,8 @@ enum AuditCommand {
     },
     /// Search the audit log by actor, action type and/or date
     Search {
+        /// `id:<id>`, `username:<name>` or `email:<address>`. The bare value
+        /// works too, as long as it matches one account only.
         #[arg(long)]
         actor: Option<String>,
         #[arg(long)]
@@ -99,7 +101,7 @@ async fn recent(ctx: &CliContext, limit: u64) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Filters the audit log by actor handle, action type, and/or a lower date bound.
+/// Filters the audit log by actor, action type, and/or a lower date bound.
 async fn search(
     ctx: &CliContext,
     actor: Option<String>,
@@ -109,7 +111,7 @@ async fn search(
     let mut query = instance_audit_logs::Entity::find();
 
     if let Some(identifier) = actor {
-        let actor_id = resolve_user(&ctx.db, &identifier).await?;
+        let actor_id = find_user(&ctx.db, &identifier).await?.user.id;
         query = query.filter(instance_audit_logs::Column::ActorId.eq(actor_id));
     }
 

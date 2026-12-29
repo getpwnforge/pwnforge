@@ -273,7 +273,7 @@ mod tests {
 
     /// A username of its own, at most 32 characters.
     fn name() -> String {
-        format!("a{}", &Uuid::now_v7().simple().to_string()[1..])
+        format!("u{}", &Uuid::now_v7().simple().to_string()[1..])
     }
 
     type Answer = (StatusCode, Vec<u8>);
@@ -519,6 +519,30 @@ mod tests {
                 let (status, _) = call(app, method, uri, "", TOKEN).await;
                 assert_eq!(status, StatusCode::NOT_FOUND);
             }
+        })
+        .await;
+    }
+
+    /// Neither route that takes the administrator's username accepts one that
+    /// reads as the id of an account.
+    #[tokio::test]
+    async fn a_name_that_reads_as_an_account_id_is_refused_on_both_routes() {
+        in_database_before_setup(|db| async move {
+            let app = app_with_setup_token(&db, TOKEN).await;
+            let id = Uuid::now_v7().simple().to_string();
+            let email = format!("{}@example.test", name());
+            for (uri, body) in [
+                ("/api/v1/setup/validate-admin", admin(&id, &email)),
+                ("/api/v1/setup", setup(&id, &email)),
+            ] {
+                let (status, body) = post(&app, uri, body).await;
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {body}");
+                assert!(
+                    body.to_string().contains("username_reads_as_an_id"),
+                    "{uri}: {body}"
+                );
+            }
+            assert!(!setup_done(&db).await);
         })
         .await;
     }

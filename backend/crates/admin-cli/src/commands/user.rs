@@ -1,23 +1,22 @@
 //! `pwnforge-admin user ...` - account lifecycle and access management.
 //!
-//! `delete` and `cancel-deletion` ask for interactive confirmation; the other
-//! commands act as soon as they are run. The guards are in `admin_service`,
-//! not here: with an `--actor`, an admin cannot suspend, delete or demote
+//! Every command that changes an account shows it and asks for confirmation
+//! first (`crate::target`). The guards are in `admin_service`, not here: with
+//! an `--actor`, an admin cannot suspend, delete or demote
 //! their own account, and the last instance admin cannot be deleted or
 //! demoted.
 
 use crate::CliContext;
 use crate::datetime::parse_datetime;
-use crate::lookup::resolve_user;
+use crate::target::{TargetArgs, status};
 
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
-use dialoguer::Confirm;
+use domain::dto::auth::reads_as_an_id;
 use domain::entities::users;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use services::admin_service::{self, AdminError, DeletionRequest};
 use services::audit_service::AuditContext;
-use services::auth_service;
 use services::storage_service::{ObjectStore, S3Store};
 use tabled::{Table, Tabled};
 use uuid::Uuid;
@@ -34,27 +33,18 @@ struct UserRow {
     username: String,
     #[tabled(rename = "admin")]
     is_instance_admin: bool,
-    status: String,
+    status: &'static str,
     /// The last sign-in or token refresh, or `never`: an empty cell would read
     /// like a missing value rather than an account nobody has used.
     #[tabled(rename = "last activity")]
     last_activity: String,
 }
 
-#[derive(Tabled)]
-struct UserDetailRow {
-    id: Uuid,
-    username: String,
-    email: String,
-    #[tabled(rename = "admin")]
-    is_instance_admin: bool,
-    status: String,
-}
-
 #[derive(Subcommand)]
 enum UserCommand {
     Suspend {
-        id: String,
+        #[command(flatten)]
+        target: TargetArgs,
         #[arg(long)]
         reason: String,
         /// Suspend until this date instead of permanently. Accepts an RFC 3339
@@ -64,41 +54,53 @@ enum UserCommand {
         until: Option<DateTime<Utc>>,
     },
     Unsuspend {
-        id: String,
+        #[command(flatten)]
+        target: TargetArgs,
         #[arg(long)]
         reason: Option<String>,
     },
-    List,
+    List {
+        /// Only the accounts whose username reads as an account id. None can
+        /// be registered any more; those that were are still valid.
+        #[arg(long)]
+        uuid_like: bool,
+    },
     ListSuspended,
     Delete {
-        id: String,
+        #[command(flatten)]
+        target: TargetArgs,
         #[arg(long, value_enum, default_value = "standard")]
         kind: DeletionKindArg,
         #[arg(long)]
         reason: Option<String>,
     },
     CancelDeletion {
-        id: String,
+        #[command(flatten)]
+        target: TargetArgs,
         #[arg(long)]
         reason: Option<String>,
     },
     PromoteInstanceAdmin {
-        id: String,
+        #[command(flatten)]
+        target: TargetArgs,
         #[arg(long)]
         reason: Option<String>,
     },
     DemoteInstanceAdmin {
-        id: String,
+        #[command(flatten)]
+        target: TargetArgs,
         #[arg(long)]
         reason: Option<String>,
     },
     RevokeSessions {
-        id: String,
+        #[command(flatten)]
+        target: TargetArgs,
         #[arg(long)]
         reason: Option<String>,
     },
     ForcePasswordReset {
-        id: String,
+        #[command(flatten)]
+        target: TargetArgs,
         #[arg(long)]
         reason: Option<String>,
     },
@@ -161,21 +163,51 @@ fn report(err: AdminError) -> anyhow::Error {
 
 pub async fn handle(ctx: &CliContext, args: UserArgs) -> anyhow::Result<()> {
     match args.command {
-        UserCommand::Suspend { id, reason, until } => suspend(ctx, id, reason, until).await,
-        UserCommand::Unsuspend { id, reason } => unsuspend(ctx, id, reason).await,
-        UserCommand::List => list(ctx, false).await,
-        UserCommand::ListSuspended => list(ctx, true).await,
-        UserCommand::Delete { id, kind, reason } => delete(ctx, id, kind, reason).await,
-        UserCommand::CancelDeletion { id, reason } => cancel_deletion(ctx, id, reason).await,
-        UserCommand::PromoteInstanceAdmin { id, reason } => {
-            set_instance_admin(ctx, id, true, reason).await
+        UserCommand::Suspend {
+            target,
+            reason,
+            until,
+        } => suspend(ctx, target, reason, until).await,
+        UserCommand::Unsuspend { target, reason } => unsuspend(ctx, target, reason).await,
+        UserCommand::List { uuid_like } => {
+            list(
+                ctx,
+                Listed {
+                    uuid_like,
+                    ..Listed::default()
+                },
+            )
+            .await
         }
-        UserCommand::DemoteInstanceAdmin { id, reason } => {
-            set_instance_admin(ctx, id, false, reason).await
+        UserCommand::ListSuspended => {
+            list(
+                ctx,
+                Listed {
+                    suspended: true,
+                    ..Listed::default()
+                },
+            )
+            .await
         }
-        UserCommand::RevokeSessions { id, reason } => revoke_sessions(ctx, id, reason).await,
-        UserCommand::ForcePasswordReset { id, reason } => {
-            force_password_reset(ctx, id, reason).await
+        UserCommand::Delete {
+            target,
+            kind,
+            reason,
+        } => delete(ctx, target, kind, reason).await,
+        UserCommand::CancelDeletion { target, reason } => {
+            cancel_deletion(ctx, target, reason).await
+        }
+        UserCommand::PromoteInstanceAdmin { target, reason } => {
+            set_instance_admin(ctx, target, true, reason).await
+        }
+        UserCommand::DemoteInstanceAdmin { target, reason } => {
+            set_instance_admin(ctx, target, false, reason).await
+        }
+        UserCommand::RevokeSessions { target, reason } => {
+            revoke_sessions(ctx, target, reason).await
+        }
+        UserCommand::ForcePasswordReset { target, reason } => {
+            force_password_reset(ctx, target, reason).await
         }
     }
 }
@@ -183,17 +215,30 @@ pub async fn handle(ctx: &CliContext, args: UserArgs) -> anyhow::Result<()> {
 /// Suspends a user (soft suspension: data preserved, login refused).
 async fn suspend(
     ctx: &CliContext,
-    identifier: String,
+    target: TargetArgs,
     reason: String,
     until: Option<DateTime<Utc>>,
 ) -> anyhow::Result<()> {
-    let id = resolve_user(&ctx.db, &identifier).await?;
-
     if let Some(until) = until
         && until <= Utc::now()
     {
         anyhow::bail!("--until must be in the future");
     }
+
+    let Some(user) = target
+        .confirm(&ctx.db, |user| match until {
+            Some(until) => format!(
+                "This suspends {} until {}.",
+                user.username,
+                until.to_rfc3339()
+            ),
+            None => format!("This suspends {} permanently.", user.username),
+        })
+        .await?
+    else {
+        return Ok(());
+    };
+    let id = user.id;
 
     let mut redis = ctx.redis.clone();
     let until = until.map(|dt| dt.fixed_offset());
@@ -224,10 +269,18 @@ async fn suspend(
 /// Reactivates a previously suspended user.
 async fn unsuspend(
     ctx: &CliContext,
-    identifier: String,
+    target: TargetArgs,
     reason: Option<String>,
 ) -> anyhow::Result<()> {
-    let id = resolve_user(&ctx.db, &identifier).await?;
+    let Some(user) = target
+        .confirm(&ctx.db, |user| {
+            format!("This lifts the suspension of {}.", user.username)
+        })
+        .await?
+    else {
+        return Ok(());
+    };
+    let id = user.id;
     let mut redis = ctx.redis.clone();
 
     admin_service::unsuspend_user(
@@ -249,11 +302,18 @@ async fn unsuspend(
     Ok(())
 }
 
-/// Lists users, optionally filtered to suspended-only.
-async fn list(ctx: &CliContext, suspended_only: bool) -> anyhow::Result<()> {
+/// Which accounts to list: all of them by default.
+#[derive(Default)]
+struct Listed {
+    suspended: bool,
+    uuid_like: bool,
+}
+
+/// Lists the accounts, or those `only` keeps.
+async fn list(ctx: &CliContext, only: Listed) -> anyhow::Result<()> {
     let mut query = users::Entity::find();
 
-    if suspended_only {
+    if only.suspended {
         query = query.filter(users::Column::SuspendedAt.is_not_null());
     }
 
@@ -261,15 +321,12 @@ async fn list(ctx: &CliContext, suspended_only: bool) -> anyhow::Result<()> {
         .all(&ctx.db)
         .await?
         .into_iter()
+        .filter(|user| !only.uuid_like || reads_as_an_id(&user.username))
         .map(|user| UserRow {
             id: user.id,
+            status: status(&user),
             username: user.username,
             is_instance_admin: user.is_instance_admin,
-            status: if user.suspended_at.is_some() {
-                "suspended".into()
-            } else {
-                "active".into()
-            },
             last_activity: user
                 .last_activity_at
                 .map(|at| at.to_rfc3339())
@@ -284,48 +341,28 @@ async fn list(ctx: &CliContext, suspended_only: bool) -> anyhow::Result<()> {
 
 /// Schedules or immediately deletes a user, depending on the `kind` argument.
 /// The `reason` argument is optional but recommended for audit purposes.
-/// The operator is prompted for confirmation before proceeding.
 async fn delete(
     ctx: &CliContext,
-    identifier: String,
+    target: TargetArgs,
     kind: DeletionKindArg,
     reason: Option<String>,
 ) -> anyhow::Result<()> {
-    let id = resolve_user(&ctx.db, &identifier).await?;
-    let (user, email) = auth_service::fetch_user(&ctx.db, id).await?;
-
-    println!(
-        "{}",
-        Table::new(vec![UserDetailRow {
-            id: user.id,
-            username: user.username,
-            email: email.email,
-            is_instance_admin: user.is_instance_admin,
-            status: if user.suspended_at.is_some() {
-                "suspended".into()
-            } else {
-                "active".into()
-            },
-        }])
-    );
-
-    let prompt = match kind {
-        DeletionKindArg::Standard => format!(
-            "This schedules user {id} for deletion in 30 days (data stays exportable until then). Continue?"
-        ),
-        DeletionKindArg::IllicitContent | DeletionKindArg::SecurityThreat => format!(
-            "This permanently deletes user {id} immediately and cannot be undone. Continue?"
-        ),
-    };
-
-    if !Confirm::new()
-        .with_prompt(prompt)
-        .default(false)
-        .interact()?
-    {
-        println!("Aborted.");
+    let Some(user) = target
+        .confirm(&ctx.db, |user| match kind {
+            DeletionKindArg::Standard => format!(
+                "This schedules {} for deletion in 30 days (data stays exportable until then).",
+                user.username
+            ),
+            DeletionKindArg::IllicitContent | DeletionKindArg::SecurityThreat => format!(
+                "This permanently deletes {} immediately and cannot be undone.",
+                user.username
+            ),
+        })
+        .await?
+    else {
         return Ok(());
-    }
+    };
+    let id = user.id;
 
     let mut redis = ctx.redis.clone();
     // An immediate deletion purges the account's objects, so this command
@@ -363,37 +400,18 @@ async fn delete(
 
 async fn cancel_deletion(
     ctx: &CliContext,
-    id: String,
+    target: TargetArgs,
     reason: Option<String>,
 ) -> anyhow::Result<()> {
-    let id = resolve_user(&ctx.db, &id).await?;
-    let (user, email) = auth_service::fetch_user(&ctx.db, id).await?;
-
-    println!(
-        "{}",
-        Table::new(vec![UserDetailRow {
-            id: user.id,
-            username: user.username,
-            email: email.email,
-            is_instance_admin: user.is_instance_admin,
-            status: if user.suspended_at.is_some() {
-                "suspended".into()
-            } else {
-                "active".into()
-            },
-        }])
-    );
-
-    if !Confirm::new()
-        .with_prompt(format!(
-            "This cancels the scheduled deletion of user {id}. Continue?"
-        ))
-        .default(false)
-        .interact()?
-    {
-        println!("Aborted.");
+    let Some(user) = target
+        .confirm(&ctx.db, |user| {
+            format!("This cancels the scheduled deletion of {}.", user.username)
+        })
+        .await?
+    else {
         return Ok(());
-    }
+    };
+    let id = user.id;
 
     admin_service::cancel_deletion(&ctx.db, &ctx.config, &cli_ctx(ctx), id, reason.as_deref())
         .await?;
@@ -409,11 +427,29 @@ async fn cancel_deletion(
 /// Grants or revokes instance-admin rights.
 async fn set_instance_admin(
     ctx: &CliContext,
-    identifier: String,
+    target: TargetArgs,
     promote: bool,
     reason: Option<String>,
 ) -> anyhow::Result<()> {
-    let id = resolve_user(&ctx.db, &identifier).await?;
+    let Some(user) = target
+        .confirm(&ctx.db, |user| {
+            if promote {
+                format!(
+                    "This makes {} an administrator of the instance.",
+                    user.username
+                )
+            } else {
+                format!(
+                    "This removes {} from the administrators of the instance.",
+                    user.username
+                )
+            }
+        })
+        .await?
+    else {
+        return Ok(());
+    };
+    let id = user.id;
     let result = if promote {
         admin_service::promote_admin(&ctx.db, &ctx.config, &cli_ctx(ctx), id, reason.as_deref())
             .await
@@ -440,10 +476,18 @@ async fn set_instance_admin(
 /// Revokes every active refresh token for a user (forces logout everywhere).
 async fn revoke_sessions(
     ctx: &CliContext,
-    identifier: String,
+    target: TargetArgs,
     reason: Option<String>,
 ) -> anyhow::Result<()> {
-    let id = resolve_user(&ctx.db, &identifier).await?;
+    let Some(user) = target
+        .confirm(&ctx.db, |user| {
+            format!("This signs {} out everywhere.", user.username)
+        })
+        .await?
+    else {
+        return Ok(());
+    };
+    let id = user.id;
     let count = admin_service::revoke_sessions(&ctx.db, &cli_ctx(ctx), id, reason.as_deref())
         .await
         .map_err(report)?;
@@ -460,10 +504,16 @@ async fn revoke_sessions(
 /// Forces a password reset on next login (invalidates the current password).
 async fn force_password_reset(
     ctx: &CliContext,
-    identifier: String,
+    target: TargetArgs,
     reason: Option<String>,
 ) -> anyhow::Result<()> {
-    let id = resolve_user(&ctx.db, &identifier).await?;
+    let Some(user) = target.confirm(&ctx.db, |user| {
+        format!(
+            "This cancels the password of {}, signs them out everywhere and mails them a reset link.",
+            user.username
+        )
+    }).await? else { return Ok(()); };
+    let id = user.id;
     admin_service::force_password_reset(&ctx.db, &ctx.config, &cli_ctx(ctx), id, reason.as_deref())
         .await
         .map_err(report)?;

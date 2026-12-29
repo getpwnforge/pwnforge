@@ -9,6 +9,9 @@ import { z } from "zod";
  */
 export const USERNAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
 
+/** Mirrors `username_is_no_id`, same file: a name that reads as an account id. */
+const ACCOUNT_ID_PATTERN = /^[0-9a-f]{32}$/i;
+
 // Messages are i18n keys, resolved with `t()` at render time — a schema module
 // has no business holding user-facing English.
 
@@ -24,7 +27,8 @@ export const usernameRule = z
   .trim()
   .min(3, { message: "auth:validation.usernameLength" })
   .max(32, { message: "auth:validation.usernameLength" })
-  .regex(USERNAME_PATTERN, { message: "auth:validation.usernamePattern" });
+  .regex(USERNAME_PATTERN, { message: "auth:validation.usernamePattern" })
+  .refine((value) => !ACCOUNT_ID_PATTERN.test(value), { message: "auth:validation.usernameAccountId" });
 
 // Length on the raw string, format through `z.email()` — `.email()` as a
 // method on ZodString is deprecated in zod 4.

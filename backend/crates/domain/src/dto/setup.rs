@@ -1,4 +1,4 @@
-use crate::dto::auth::{USERNAME_RE, password_composition};
+use crate::dto::auth::{USERNAME_RE, password_composition, username_is_no_id};
 use serde::{Deserialize, Serialize};
 use validator::Validate;
 
@@ -41,7 +41,11 @@ pub struct TestEmailRequest {
 #[derive(Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ValidateAdminRequest {
-    #[validate(length(min = 3, max = 32), regex(path = *USERNAME_RE))]
+    #[validate(
+        length(min = 3, max = 32),
+        regex(path = *USERNAME_RE),
+        custom(function = username_is_no_id)
+    )]
     pub admin_username: String,
 
     #[validate(email, length(max = 254))]
@@ -54,7 +58,11 @@ pub struct ValidateAdminRequest {
 #[derive(Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetupRequest {
-    #[validate(length(min = 3, max = 32), regex(path = *USERNAME_RE))]
+    #[validate(
+        length(min = 3, max = 32),
+        regex(path = *USERNAME_RE),
+        custom(function = username_is_no_id)
+    )]
     pub admin_username: String,
 
     #[validate(email, length(max = 254))]

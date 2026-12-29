@@ -17,6 +17,25 @@ use validator::{Validate, ValidateEmail, ValidationError};
 pub static USERNAME_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$").unwrap());
 
+/// Whether a username reads as an account id: 32 hexadecimal digits, the one
+/// form of a UUID that the characters and the length of a username allow.
+pub fn reads_as_an_id(username: &str) -> bool {
+    Uuid::parse_str(username).is_ok()
+}
+
+/// A new account cannot take a name that reads as the id of another: wherever
+/// an operator names an account by either, the name would stand for both.
+///
+/// Applied where a name is chosen, never where one is given back: the names
+/// taken before this rule are still valid.
+pub(crate) fn username_is_no_id(username: &str) -> Result<(), ValidationError> {
+    if reads_as_an_id(username) {
+        Err(ValidationError::new("username_reads_as_an_id"))
+    } else {
+        Ok(())
+    }
+}
+
 /// At least one digit and one non-alphanumeric character.
 ///
 /// A function rather than a regex: the `regex` crate has no lookahead, so
@@ -90,7 +109,11 @@ pub struct RegisterRequest {
     #[validate(email, length(max = 254))]
     pub email: String,
 
-    #[validate(length(min = 3, max = 32), regex(path = *USERNAME_RE))]
+    #[validate(
+        length(min = 3, max = 32),
+        regex(path = *USERNAME_RE),
+        custom(function = username_is_no_id)
+    )]
     pub username: String,
 
     #[validate(length(min = 12, max = 128), custom(function = password_composition))]
