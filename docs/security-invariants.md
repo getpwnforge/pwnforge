@@ -130,6 +130,28 @@ A guest who is removed from a workspace, or leaves it, has the other invitations
 to that workspace still pending for them cancelled, for the same reason: access
 that ended comes back by a new decision, not by an older invitation.
 
+## A password is written in one place, and sessions follow it
+
+`account_password::write` is the only code that writes `users.password_hash`,
+for the change from the settings, the reset by mail and the operator's
+commands. In the transaction of its caller it locks the account, checks that
+what justified the change still holds, writes the hash, spends every reset link
+still pending and ends every session. The settings alone spare one, the session
+that asked, and only if it belongs to the account.
+
+- **The account's row is the lock, and it comes first**
+  (`session_service::lock_user`), before its sessions and its links. Opening a
+  session, rotating one, issuing a link and changing the password all take it,
+  so one of them waits for the other and then reads what it left.
+- **What was checked before the lock is read again under it.** Argon2 runs
+  outside of any transaction, and a password can change in the time it takes. A
+  sign-in whose password was replaced meanwhile, or whose account was
+  suspended, opens no session; a change whose current password is no longer the
+  current one writes nothing.
+- **A link is spent by the reset it allows, or by any other.** Changing the
+  password from the settings kills the reset link that whoever read the mailbox
+  asked for before.
+
 ## Work that takes megabytes waits for a slot
 
 A rate limit counts requests over time, not what they hold at once, and a

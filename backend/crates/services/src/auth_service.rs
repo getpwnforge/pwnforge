@@ -2,17 +2,19 @@ use std::net::IpAddr;
 
 // crates/services/src/auth_service.rs
 use super::{blocked_email_service, email_service, jwt_service, password_service, session_service};
+use crate::account_password::{self, PasswordProof, PasswordWriteError};
 use crate::background::BackgroundTasks;
 use crate::blocked_email_service::BlockedEmailError;
 use crate::config::Config;
 use crate::rate_limit_service::{self, RateLimitDecision};
+use crate::session_service::SessionError;
 use crate::turnstile_service::TurnstileAction;
 use crate::{
     admin_service, audit_service, auth_token_service, instance_service, legal_service,
     token_service, turnstile_service,
 };
 use chrono::Utc;
-use domain::types::TokenKind;
+use domain::types::{RevokedReason, TokenKind};
 use domain::{
     dto::auth::{LoggedInUser, LoginRequest, RegisterRequest, SessionContext},
     dto::legal::LegalAcceptanceInput,
@@ -115,6 +117,18 @@ pub enum AuthError {
 
     #[error(transparent)]
     Db(#[from] sea_orm::DbErr),
+}
+
+impl From<PasswordWriteError> for AuthError {
+    fn from(err: PasswordWriteError) -> Self {
+        match err {
+            // The password the caller proved is no longer the account's.
+            PasswordWriteError::Superseded => AuthError::InvalidCredentials,
+            PasswordWriteError::Link(err) => err.into(),
+            PasswordWriteError::Session(err) => err.into(),
+            PasswordWriteError::Db(err) => err.into(),
+        }
+    }
 }
 
 /// Creates an account, or does nothing visible: the caller gets the same
@@ -480,10 +494,20 @@ async fn authenticate(
         return Err(AuthError::EmailNotVerified { resend_token });
     }
 
+    // Generate access and refresh tokens. The account is checked once more
+    // as the session opens: a password that changed since, or a suspension,
+    // is the same refusal as before the check.
+    let access_token = jwt_service::generate_access_token(user.id, encoding_key)?;
+    let refresh_token = match session_service::issue(db, &user, &ctx).await {
+        Err(SessionError::AccountChanged) => return Err(AuthError::InvalidCredentials),
+        issued => issued?,
+    };
+
     // Article 23: continued use after the notice period counts as
     // acceptance. Recorded here rather than on the request path: at most one
     // write per user per revision, and a sign-in is the moment at which
-    // continued use is actually observed.
+    // continued use is actually observed. After the session, which may still
+    // be refused.
     if let Err(err) = legal_service::apply_tacit_acceptance(
         db,
         user.id,
@@ -498,10 +522,6 @@ async fn authenticate(
         // be written would be worse than the missing row.
         tracing::error!(error = ?err, user_id = %user.id, "failed to record tacit legal acceptance");
     }
-
-    // Generate access and refresh tokens.
-    let access_token = jwt_service::generate_access_token(user.id, encoding_key)?;
-    let refresh_token = session_service::issue(db, user.id, &ctx).await?;
 
     Ok(LoggedInUser {
         user,
@@ -562,7 +582,7 @@ pub async fn refresh(
 }
 
 pub async fn logout(db: &DatabaseConnection, refresh_token: &str) -> Result<(), AuthError> {
-    session_service::revoke(db, refresh_token, domain::types::RevokedReason::UserLogout).await?;
+    session_service::revoke(db, refresh_token, RevokedReason::UserLogout).await?;
 
     Ok(())
 }
@@ -700,9 +720,9 @@ async fn deliver_reset_link(
 /// The link is looked up first, without being spent, so a made-up one is
 /// refused before the breach check: otherwise every guess cost an outbound
 /// request to the breach database. It is spent last, inside the transaction
-/// that writes the password, after the account's row is taken (see
-/// `session_service::lock_user`): a forced reset landing meanwhile either
-/// waits and then overrides this one, or has already spent the link.
+/// that writes the password (see `account_password::write`): a forced reset
+/// landing meanwhile either waits and then overrides this one, or has already
+/// spent the link.
 pub async fn password_reset(
     db: &DatabaseConnection,
     config: &Config,
@@ -742,24 +762,15 @@ pub async fn password_reset(
     let hashed_password = password_service::hash_password(new_password).await?;
 
     let txn = db.begin().await?;
-    session_service::lock_user(&txn, user.id).await?;
-    auth_token_service::consume(&txn, secret, TokenKind::PasswordReset).await?;
-
-    users::Entity::update_many()
-        .col_expr(users::Column::UpdatedAt, Expr::current_timestamp())
-        .col_expr(users::Column::PasswordHash, Expr::value(hashed_password))
-        .filter(users::Column::Id.eq(user.id))
-        .exec(&txn)
-        .await?;
-
-    session_service::revoke_all(
+    account_password::write(
         &txn,
         user.id,
-        domain::types::RevokedReason::PasswordReset,
+        PasswordProof::ResetLink(secret),
+        hashed_password,
+        RevokedReason::PasswordReset,
         None,
     )
     .await?;
-
     txn.commit().await?;
 
     // Best effort: a mail failure must not undo a completed reset.
@@ -780,7 +791,9 @@ pub async fn password_reset(
     Ok(())
 }
 
-/// Changes the password of a signed-in user.
+/// Changes the password of a signed-in user, sparing the session behind
+/// `current_refresh_token`. Refused if the password was replaced while this
+/// one was being checked, by a forced reset for instance.
 pub async fn password_change(
     db: &DatabaseConnection,
     config: &Config,
@@ -803,7 +816,7 @@ pub async fn password_change(
         return Err(AuthError::PasswordUnchanged);
     }
 
-    if !password_service::verify_password(old_password, Some(user.password_hash)).await? {
+    if !password_service::verify_password(old_password, Some(user.password_hash.clone())).await? {
         return Err(AuthError::InvalidCredentials);
     }
 
@@ -813,31 +826,17 @@ pub async fn password_change(
     let hashed_password = password_service::hash_password(new_password).await?;
 
     let txn = db.begin().await?;
-
-    // Resolve the session to spare, if the caller sent one. The ownership
-    // check matters: without it, presenting another account's cookie would
-    // spare a session that is not ours.
-    let except = match current_refresh_token {
-        Some(secret) => session_service::find_session_id(db, secret, user_id).await?,
-        None => None,
-    };
-
-    users::Entity::update_many()
-        .col_expr(users::Column::UpdatedAt, Expr::current_timestamp())
-        .col_expr(users::Column::PasswordHash, Expr::value(hashed_password))
-        .filter(users::Column::Id.eq(user.id))
-        .exec(&txn)
-        .await?;
-
-    session_service::revoke_all(
+    account_password::write(
         &txn,
         user.id,
-        domain::types::RevokedReason::PasswordChange,
-        except,
+        PasswordProof::CurrentHash(&user.password_hash),
+        hashed_password,
+        RevokedReason::PasswordChange,
+        current_refresh_token,
     )
     .await?;
-
     txn.commit().await?;
+
     // Best effort: a mail failure must not undo a completed reset.
     if let Err(err) = email_service::send_security_alert(
         config,
@@ -1095,7 +1094,7 @@ async fn reject_if_compromised(config: &Config, password: &str) -> Result<(), Au
     }
 }
 
-fn check_account_suspended(user: &users::Model) -> Option<AuthError> {
+pub(crate) fn check_account_suspended(user: &users::Model) -> Option<AuthError> {
     suspension_error(
         user.suspended_at,
         user.suspended_until,

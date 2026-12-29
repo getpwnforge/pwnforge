@@ -1,4 +1,5 @@
 // crates/services/src/auth_token_service.rs
+use crate::session_service;
 use crate::token_service::{self, OpaqueToken};
 use chrono::{Duration, Utc};
 use domain::{entities::auth_tokens, types::TokenKind};
@@ -25,7 +26,9 @@ pub enum AuthTokenError {
 }
 
 /// Called by password_forgot, email verification send and resend.
-/// Calls invalidate_pending first.
+/// Calls invalidate_pending first, under the account's lock (see
+/// `session_service::lock_user`): two requests at once would each invalidate
+/// the links of before, not each other's, and leave two live.
 pub async fn issue(
     db: &DatabaseConnection,
     user_id: Uuid,
@@ -34,6 +37,7 @@ pub async fn issue(
 ) -> Result<String, AuthTokenError> {
     let txn = db.begin().await?;
 
+    session_service::lock_user(&txn, user_id).await?;
     invalidate_pending(&txn, user_id, kind).await?;
 
     let OpaqueToken { secret, hash } = token_service::generate_opaque_token();
@@ -122,8 +126,8 @@ pub async fn find_any<C: ConnectionTrait>(
 }
 
 /// Spends every unused token of `kind` for the user. Called by `issue`, so
-/// only one link per kind is live, and by the forced password reset, inside
-/// its own transaction, so no reset link survives it.
+/// only one link per kind is live, and by `account_password::write`, inside
+/// its transaction, so no reset link survives a new password.
 pub(crate) async fn invalidate_pending<C: ConnectionTrait>(
     txn: &C,
     user_id: Uuid,

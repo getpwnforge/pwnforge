@@ -1,7 +1,7 @@
 // crates/services/src/session_service.rs
 use crate::{
     audit_service::{self, AuditContext, AuditError, AuditTarget},
-    jwt_service, token_service,
+    auth_service, jwt_service, token_service,
 };
 use chrono::Utc;
 use domain::{
@@ -33,6 +33,11 @@ pub enum SessionError {
     #[error("refresh token was rotated moments ago")]
     RecentlyRotated,
 
+    /// The account changed between the check of its password and the opening
+    /// of the session: another password, a suspension, a deletion.
+    #[error("the account changed since its password was verified")]
+    AccountChanged,
+
     #[error(transparent)]
     Audit(#[from] AuditError),
 
@@ -51,8 +56,11 @@ pub enum SessionError {
 pub const ROTATION_GRACE_SECS: i64 = 10;
 
 /// Serializes, per account, the writes that open, rotate or end its
-/// sessions: `issue`, `rotate`, `revoke_all`, and the forced password
-/// reset. Each takes the account's row first, inside its transaction.
+/// sessions (`issue`, `rotate`, `revoke_all`), that replace its password
+/// (`account_password::write`) and that issue its mailed links
+/// (`auth_token_service::issue`). Each takes the account's row first, inside
+/// its transaction, and gets it back as it stands once locked: whatever the
+/// caller read before may be out of date by then.
 ///
 /// Without it a rotation could claim a token, then a `revoke_all` begin and
 /// wait on that token, and the rotation commit a replacement that
@@ -64,15 +72,14 @@ pub const ROTATION_GRACE_SECS: i64 = 10;
 /// each other, but an insert into another table that references the account
 /// only needs `FOR KEY SHARE` on it, which this mode leaves free, so a
 /// session write never holds up an audit entry or a team membership.
-pub(crate) async fn lock_user<C: ConnectionTrait>(conn: &C, user_id: Uuid) -> Result<(), DbErr> {
+pub(crate) async fn lock_user<C: ConnectionTrait>(
+    conn: &C,
+    user_id: Uuid,
+) -> Result<Option<users::Model>, DbErr> {
     users::Entity::find_by_id(user_id)
-        .select_only()
-        .column(users::Column::Id)
         .lock(LockType::NoKeyUpdate)
-        .into_tuple::<Uuid>()
         .one(conn)
-        .await?;
-    Ok(())
+        .await
 }
 
 /// Whether the token was retired by a rotation less than
@@ -97,18 +104,33 @@ async fn rotated_recently<C: ConnectionTrait>(conn: &C, token_id: Uuid) -> Resul
     Ok(recent.is_some())
 }
 
-/// Called by auth_service::login and, later, the OAuth callback.
+/// Opens a session for the account the caller just authenticated. Called by
+/// auth_service::login and, later, the OAuth callback.
+///
+/// `verified` is the row the password was checked against. The account is
+/// read again under its lock, and the session refused if its password is no
+/// longer that one, or if it was suspended or scheduled for deletion since:
+/// each of those revokes every session, and one opened just after would
+/// outlive it by 30 days.
 pub async fn issue(
     db: &DatabaseConnection,
-    user_id: Uuid,
+    verified: &users::Model,
     ctx: &SessionContext,
 ) -> Result<IssuedSession, SessionError> {
+    let user_id = verified.id;
     let refresh_token = token_service::generate_opaque_token();
 
     // One transaction for the session and the activity stamp, so a sign-in
     // never records activity for a session that does not exist.
     let txn = db.begin().await?;
-    lock_user(&txn, user_id).await?;
+    let account = lock_user(&txn, user_id)
+        .await?
+        .ok_or(SessionError::AccountChanged)?;
+    if account.password_hash != verified.password_hash
+        || auth_service::check_account_suspended(&account).is_some()
+    {
+        return Err(SessionError::AccountChanged);
+    }
 
     // Store the refresh token in the database, associated with the user.
     let issued_session = refresh_tokens::ActiveModel {
@@ -148,10 +170,12 @@ pub async fn issue(
 /// nothing was revoked at the time either of them looked.
 ///
 /// A caller that loses the claim to a rotation less than
-/// `ROTATION_GRACE_SECS` old is a second tab: refused, nothing else. Any
-/// other loss is treated exactly like a replay, because from the server's
-/// side the two are the same event: one secret presented twice. The whole
-/// chain is revoked and both parties must sign in again.
+/// `ROTATION_GRACE_SECS` old is a second tab: refused, nothing else. Lost to
+/// an older rotation, it is treated exactly like a replay, because from the
+/// server's side the two are the same event: one secret presented twice. The
+/// whole chain is revoked and both parties must sign in again. Lost to
+/// anything else, a sign-out or a password change on another device, it is a
+/// session that has ended: refused, and the session that change spared stays.
 pub async fn rotate(
     db: &DatabaseConnection,
     presented: &str,
@@ -167,14 +191,7 @@ pub async fn rotate(
     // rotated a moment ago, which is a second tab rather than a copy (see
     // `ROTATION_GRACE_SECS`).
     if token.revoked_at.is_some() {
-        if token.revoked_reason.as_deref() == Some(RevokedReason::Rotated.as_str()) {
-            if rotated_recently(db, token.id).await? {
-                return Err(SessionError::RecentlyRotated);
-            }
-            return Err(handle_reuse(db, &token, ctx).await?);
-        }
-
-        return Err(SessionError::NotFound);
+        return Err(refusal(db, &token, ctx).await?);
     }
 
     if token.expires_at < Utc::now() {
@@ -203,13 +220,13 @@ pub async fn rotate(
     if claimed.rows_affected == 0 {
         // Someone else retired this token between the read above and here.
         // Roll back before touching the chain, so the revocation is not undone
-        // along with this transaction. A concurrent rotation that won is the
-        // grace case; anything else is a replay.
+        // along with this transaction. Read again why: the row above says it
+        // was live.
         txn.rollback().await?;
-        if rotated_recently(db, token.id).await? {
-            return Err(SessionError::RecentlyRotated);
-        }
-        return Err(handle_reuse(db, &token, ctx).await?);
+        let token = find_by_secret(db, presented)
+            .await?
+            .ok_or(SessionError::NotFound)?;
+        return Err(refusal(db, &token, ctx).await?);
     }
 
     let new_row = refresh_tokens::ActiveModel {
@@ -238,6 +255,21 @@ pub async fn rotate(
         secret: new_refresh_token.secret,
         session_id: new_row.id,
     })
+}
+
+/// Why a revoked token is refused, handling the replay if it is one.
+async fn refusal(
+    db: &DatabaseConnection,
+    token: &refresh_tokens::Model,
+    ctx: &SessionContext,
+) -> Result<SessionError, SessionError> {
+    if token.revoked_reason.as_deref() != Some(RevokedReason::Rotated.as_str()) {
+        return Ok(SessionError::NotFound);
+    }
+    if rotated_recently(db, token.id).await? {
+        return Ok(SessionError::RecentlyRotated);
+    }
+    handle_reuse(db, token, ctx).await
 }
 
 /// Stamps the account's last activity, with the database clock.
@@ -310,6 +342,10 @@ async fn handle_reuse(
 }
 
 /// Called by auth_service::logout. Idempotent.
+///
+/// Conditional on the token being live, in the statement itself: a rotation
+/// or a revocation committing just before keeps its own reason, which the
+/// reuse detection reads.
 pub async fn revoke(
     db: &DatabaseConnection,
     presented: &str,
@@ -319,18 +355,16 @@ pub async fn revoke(
         .await?
         .ok_or(SessionError::NotFound)?;
 
-    if token.revoked_at.is_some() {
-        return Ok(());
-    }
-
-    refresh_tokens::ActiveModel {
-        id: Set(token.id),
-        revoked_at: Set(Some(Utc::now().into())),
-        revoked_reason: Set(Some(reason.as_str().to_owned())),
-        ..Default::default()
-    }
-    .update(db)
-    .await?;
+    refresh_tokens::Entity::update_many()
+        .col_expr(refresh_tokens::Column::RevokedAt, Expr::current_timestamp())
+        .col_expr(
+            refresh_tokens::Column::RevokedReason,
+            Expr::value(reason.as_str().to_owned()),
+        )
+        .filter(refresh_tokens::Column::Id.eq(token.id))
+        .filter(refresh_tokens::Column::RevokedAt.is_null())
+        .exec(db)
+        .await?;
 
     Ok(())
 }
@@ -385,8 +419,8 @@ pub async fn list_active(
 /// Returns the id of the live session behind this secret, but only if it
 /// belongs to `user_id`. Any mismatch yields None rather than an error: the
 /// caller only wants to know which session to spare.
-pub async fn find_session_id(
-    db: &DatabaseConnection,
+pub async fn find_session_id<C: ConnectionTrait>(
+    db: &C,
     presented: &str,
     user_id: Uuid,
 ) -> Result<Option<Uuid>, SessionError> {

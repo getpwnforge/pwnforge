@@ -1,4 +1,5 @@
 use crate::{
+    account_password::{self, PasswordProof, PasswordWriteError},
     audit_service::{self, AuditContext, AuditError},
     auth_service,
     auth_token_service::{self, AuthTokenError},
@@ -8,7 +9,7 @@ use crate::{
     email_service::{self, EmailError},
     object_purge_service::{self, ObjectsToPurge},
     password_service::{self, PasswordError},
-    session_service::{self, SessionError, revoke_all},
+    session_service::{self, SessionError},
     storage_service::{AvatarKind, ObjectStore},
     suspension_cache,
     team_service::{self, Succession, TeamError},
@@ -82,6 +83,18 @@ pub enum AdminError {
     /// Handing on or deleting a team the account is Captain of failed.
     #[error(transparent)]
     Team(#[from] TeamError),
+}
+
+impl From<PasswordWriteError> for AdminError {
+    fn from(err: PasswordWriteError) -> Self {
+        match err {
+            // Forced, so nothing was verified: the account itself is gone.
+            PasswordWriteError::Superseded => AdminError::UserNotFound,
+            PasswordWriteError::Link(err) => err.into(),
+            PasswordWriteError::Session(err) => err.into(),
+            PasswordWriteError::Db(err) => err.into(),
+        }
+    }
 }
 
 /// Suspends an account, optionally until a date.
@@ -676,28 +689,17 @@ pub async fn force_password_reset(
 
     let txn = db.begin().await?;
 
-    // The account first, as every session write takes it (see
-    // `session_service::lock_user`): a reset by link in progress either
-    // finishes before this one, which then overrides it, or waits and finds
-    // its link spent below.
-    session_service::lock_user(&txn, user.id).await?;
-
-    users::Entity::update_many()
-        .col_expr(users::Column::UpdatedAt, Expr::current_timestamp())
-        .col_expr(users::Column::PasswordHash, Expr::value(locked_hash))
-        .filter(users::Column::Id.eq(user.id))
-        .exec(&txn)
-        .await?;
-
-    // In this transaction, not in `issue` after the commit: a reset link that
-    // outlived the forced reset, because the replacement could not be issued,
-    // would hand the account back to whoever held the old one.
-    auth_token_service::invalidate_pending(&txn, user.id, domain::types::TokenKind::PasswordReset)
-        .await?;
-
-    let session_count = revoke_all(
+    // A reset by link or a change in progress either finishes before this
+    // one, which then overrides it, or waits and finds its link spent or its
+    // password replaced. The pending links go in this transaction, not in
+    // `issue` after the commit: one that outlived the forced reset, because
+    // the replacement could not be issued, would hand the account back to
+    // whoever held it.
+    let session_count = account_password::write(
         &txn,
-        user_id,
+        user.id,
+        PasswordProof::Operator,
+        locked_hash,
         domain::types::RevokedReason::AdminForcePasswordReset,
         None,
     )

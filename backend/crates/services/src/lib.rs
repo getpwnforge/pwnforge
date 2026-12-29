@@ -1,3 +1,4 @@
+mod account_password;
 pub mod activity_service;
 pub mod admin_service;
 pub mod alert_service;

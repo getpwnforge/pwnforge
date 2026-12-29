@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use tokio::sync::Barrier;
 
-use domain::dto::auth::SessionContext;
+use domain::dto::auth::{IssuedSession, SessionContext};
 use domain::entities::refresh_tokens;
 use migration::MigratorTrait;
 use sea_orm::sea_query::Expr;
@@ -65,6 +65,15 @@ fn ctx() -> SessionContext {
     }
 }
 
+/// A session for the account as it stands, as a sign-in just verified it.
+async fn issue(db: &DatabaseConnection, user_id: Uuid) -> Result<IssuedSession, SessionError> {
+    let account = domain::entities::users::Entity::find_by_id(user_id)
+        .one(db)
+        .await?
+        .expect("the fixture user exists");
+    session_service::issue(db, &account, &ctx()).await
+}
+
 async fn live_session_count(db: &DatabaseConnection, user_id: Uuid) -> usize {
     session_service::list_active(db, user_id)
         .await
@@ -91,7 +100,7 @@ async fn concurrent_rotation_lets_exactly_one_caller_win() {
 
     for attempt in 0..ATTEMPTS {
         let user_id = create_user(&db).await;
-        let issued = session_service::issue(&db, user_id, &ctx())
+        let issued = issue(&db, user_id)
             .await
             .expect("issuing the initial session must succeed");
 
@@ -143,7 +152,7 @@ async fn concurrent_rotation_retires_the_presented_token() {
     let db = connect().await;
     let user_id = create_user(&db).await;
 
-    let issued = session_service::issue(&db, user_id, &ctx())
+    let issued = issue(&db, user_id)
         .await
         .expect("issuing the initial session must succeed");
 
@@ -199,7 +208,7 @@ async fn replaying_a_spent_token_revokes_the_whole_chain() {
     let db = connect().await;
     let user_id = create_user(&db).await;
 
-    let issued = session_service::issue(&db, user_id, &ctx())
+    let issued = issue(&db, user_id)
         .await
         .expect("issuing the initial session must succeed");
 
@@ -240,7 +249,7 @@ async fn replaying_a_spent_token_revokes_the_whole_chain() {
 async fn a_token_rotated_moments_ago_is_refused_without_revoking_anything() {
     let db = connect().await;
     let user_id = create_user(&db).await;
-    let issued = session_service::issue(&db, user_id, &ctx())
+    let issued = issue(&db, user_id)
         .await
         .expect("issuing the initial session must succeed");
     session_service::rotate(&db, &issued.secret, &ctx())
@@ -270,7 +279,7 @@ async fn a_sweep_waits_for_a_rotation_in_progress_and_sweeps_its_session() {
 
     let db = connect().await;
     let user_id = create_user(&db).await;
-    let issued = session_service::issue(&db, user_id, &ctx())
+    let issued = issue(&db, user_id)
         .await
         .expect("issuing the initial session must succeed");
 
@@ -401,7 +410,7 @@ async fn uncontended_rotation_replaces_the_session() {
     let db = connect().await;
     let user_id = create_user(&db).await;
 
-    let issued = session_service::issue(&db, user_id, &ctx())
+    let issued = issue(&db, user_id)
         .await
         .expect("issuing the initial session must succeed");
 
@@ -445,9 +454,7 @@ async fn issuing_a_session_records_last_activity() {
     let (never, created) = activity_and_updated_at(&db, user_id).await;
     assert_eq!(never, None, "a fresh account has no activity yet");
 
-    session_service::issue(&db, user_id, &ctx())
-        .await
-        .expect("issuing must succeed");
+    issue(&db, user_id).await.expect("issuing must succeed");
 
     let (activity, updated_at) = activity_and_updated_at(&db, user_id).await;
     assert!(activity.is_some(), "the sign-in must record activity");
@@ -460,9 +467,7 @@ async fn issuing_a_session_records_last_activity() {
 async fn a_successful_refresh_moves_last_activity_forward() {
     let db = connect().await;
     let user_id = create_user(&db).await;
-    let issued = session_service::issue(&db, user_id, &ctx())
-        .await
-        .expect("issuing must succeed");
+    let issued = issue(&db, user_id).await.expect("issuing must succeed");
     let (signed_in, updated_before) = activity_and_updated_at(&db, user_id).await;
 
     session_service::rotate(&db, &issued.secret, &ctx())
@@ -483,9 +488,7 @@ async fn a_successful_refresh_moves_last_activity_forward() {
 async fn a_refused_refresh_leaves_last_activity_alone() {
     let db = connect().await;
     let user_id = create_user(&db).await;
-    let issued = session_service::issue(&db, user_id, &ctx())
-        .await
-        .expect("issuing must succeed");
+    let issued = issue(&db, user_id).await.expect("issuing must succeed");
     session_service::rotate(&db, &issued.secret, &ctx())
         .await
         .expect("the first rotation must succeed");

@@ -239,6 +239,7 @@ fn auth_response(err: AuthError) -> Response {
             | SessionError::Expired
             | SessionError::Reused
             | SessionError::RecentlyRotated => (StatusCode::UNAUTHORIZED, "invalid_refresh_token"),
+            SessionError::AccountChanged => (StatusCode::UNAUTHORIZED, "invalid_credentials"),
             SessionError::Db(_) | SessionError::Audit(_) => {
                 tracing::error!(error = ?err, "session store failure");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
