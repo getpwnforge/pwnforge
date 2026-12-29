@@ -253,7 +253,7 @@ pub async fn list_tags(
 
 /// The order tags are shown in. Not left to the database, whose collation
 /// decides where a hyphen goes.
-fn sort_by_slug(tags: &mut [tags::Model]) {
+pub(crate) fn sort_by_slug(tags: &mut [tags::Model]) {
     tags.sort_by(|a, b| (&a.slug, a.id).cmp(&(&b.slug, b.id)));
 }
 

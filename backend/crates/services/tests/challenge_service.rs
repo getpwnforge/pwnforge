@@ -15,8 +15,8 @@ use domain::dto::challenge::{
 use domain::dto::team::TeamRole;
 use domain::dto::workspace::Membership;
 use domain::entities::{
-    activity_log, categories, challenge_assignments, challenges, team_members, teams, users,
-    workspace_members, workspaces,
+    activity_log, categories, challenge_assignments, challenge_tags, challenges, tags,
+    team_members, teams, users, workspace_members, workspaces,
 };
 use migration::MigratorTrait;
 use sea_orm::sea_query::{LockType, OnConflict};
@@ -282,6 +282,36 @@ async fn archive(db: &DatabaseConnection, workspace: Uuid) {
     .update(db)
     .await
     .expect("the workspace must archive");
+}
+
+/// A tag of `workspace`, or a system one for `None`.
+async fn insert_tag<C: ConnectionTrait>(db: &C, workspace: Option<Uuid>, slug: &str) -> Uuid {
+    tags::ActiveModel {
+        workspace_id: Set(workspace),
+        slug: Set(slug.to_owned()),
+        is_system: Set(workspace.is_none()),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("the fixture tag must insert")
+    .id
+}
+
+/// A tag put on a challenge behind the service's back.
+async fn link<C: ConnectionTrait>(db: &C, challenge: Uuid, tag: Uuid) {
+    challenge_tags::ActiveModel {
+        challenge_id: Set(challenge),
+        tag_id: Set(tag),
+    }
+    .insert(db)
+    .await
+    .expect("the database takes the link");
+}
+
+/// The slugs a response shows, in its order.
+fn slugs(response: &ChallengeResponse) -> Vec<&str> {
+    response.tags.iter().map(|tag| tag.slug.as_str()).collect()
 }
 
 /// The feed lines of one challenge, oldest first: type and payload.
@@ -2046,5 +2076,54 @@ async fn a_row_and_its_line_carry_the_same_instant() {
     assert_eq!(
         dated(&db, made.id, "challenge.assigned").await,
         assigned.assignees[0].assigned_at
+    );
+}
+
+/// Every operation answers with the challenge's tags, by slug, and a creation
+/// with none.
+#[tokio::test]
+async fn a_challenge_is_shown_with_its_tags() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let made = create(&db, w.workspace, w.captain, "Tagged").await;
+    assert!(made.tags.is_empty(), "{:?}", made.tags);
+    // Inserted out of order, and one that sorts after the others.
+    let system = format!("z{}", &Uuid::new_v4().simple().to_string()[..20]);
+    link(&db, made.id, insert_tag(&db, None, &system).await).await;
+    for slug in ["rop", "c-x", "c++"] {
+        link(&db, made.id, insert_tag(&db, Some(w.workspace), slug).await).await;
+    }
+
+    let (ws, by, slug) = (w.workspace, w.member, made.slug.as_str());
+    let shown = [
+        challenge::get_challenge(&db, ws, w.viewer, slug).await,
+        challenge::update_challenge(&db, ws, by, slug, patch(json!({"points": 1}))).await,
+        challenge::set_status(&db, ws, by, slug, OpenStatus::Blocked).await,
+        challenge::solve_challenge(&db, ws, by, slug).await,
+        challenge::unsolve_challenge(&db, ws, by, slug).await,
+        challenge::assign(&db, ws, by, slug, w.member).await,
+        challenge::unassign(&db, ws, by, slug, w.member).await,
+    ];
+    for response in shown {
+        let response = response.expect("a member may");
+        assert_eq!(slugs(&response), ["c++", "c-x", "rop", &system]);
+        assert!(response.tags[3].is_system && !response.tags[0].is_system);
+    }
+}
+
+/// The database takes a link to a tag of another workspace; the service does
+/// not show it.
+#[tokio::test]
+async fn a_tag_of_another_workspace_is_never_shown() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let made = create(&db, w.workspace, w.captain, "Crossed").await;
+    let foreign = insert_tag(&db, Some(w.other_workspace), "theirs").await;
+    link(&db, made.id, foreign).await;
+
+    let read = challenge::get_challenge(&db, w.workspace, w.viewer, &made.slug).await;
+    assert!(
+        matches!(read, Err(ChallengeError::DataIntegrity(id)) if id == made.id),
+        "got {read:?}"
     );
 }

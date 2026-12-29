@@ -35,7 +35,9 @@ use domain::dto::challenge::{
 };
 use domain::dto::team::TeamRole;
 use domain::dto::workspace::Membership;
-use domain::entities::{categories, challenge_assignments, challenges, users, workspaces};
+use domain::entities::{
+    categories, challenge_assignments, challenge_tags, challenges, tags, users, workspaces,
+};
 use domain::text::{holds_unsafe_control, normalize_display_name};
 use sea_orm::sea_query::{LockType, OnConflict};
 use sea_orm::{
@@ -47,7 +49,7 @@ use uuid::Uuid;
 
 use crate::activity_service::{self, ActivityEvent, ChallengeField};
 use crate::workspace_service::{self, WorkspaceError};
-use crate::{permissions_service, slug_service, url};
+use crate::{permissions_service, slug_service, tag_service, url};
 
 // The bounds of the `ck_challenges_*` checks, which all count characters.
 // Checked here too, so that a caller that skipped the route's validation gets
@@ -152,8 +154,9 @@ pub enum ChallengeError {
     #[error("a viewer cannot be assigned")]
     AssigneeReadOnly,
 
-    /// 500: a stored status or difficulty this code does not know.
-    #[error("challenge {0} has an unrecognized status or difficulty in the database")]
+    /// 500: a stored status or difficulty this code does not know, or a tag of
+    /// another workspace on the challenge.
+    #[error("challenge {0} has an unrecognized status or difficulty, or a foreign tag")]
     DataIntegrity(Uuid),
 }
 
@@ -295,13 +298,48 @@ async fn load_assignees<C: ConnectionTrait>(
         .collect())
 }
 
+/// The tags a challenge carries, by slug. Not filtered by workspace: a tag of
+/// another one is refused by `respond`, not left out in silence.
+async fn load_tags<C: ConnectionTrait>(
+    conn: &C,
+    challenge_id: Uuid,
+) -> Result<Vec<tags::Model>, DbErr> {
+    let mut tags: Vec<tags::Model> = challenge_tags::Entity::find()
+        .filter(challenge_tags::Column::ChallengeId.eq(challenge_id))
+        .find_also_related(tags::Entity)
+        .all(conn)
+        .await?
+        .into_iter()
+        .filter_map(|(_, tag)| tag)
+        .collect();
+    tag_service::sort_by_slug(&mut tags);
+    Ok(tags)
+}
+
+/// What a challenge's response needs beside its row.
+struct Relations {
+    assignees: Vec<ChallengeAssignee>,
+    tags: Vec<tags::Model>,
+}
+
+async fn load_relations<C: ConnectionTrait>(
+    conn: &C,
+    challenge_id: Uuid,
+) -> Result<Relations, DbErr> {
+    Ok(Relations {
+        assignees: load_assignees(conn, challenge_id).await?,
+        tags: load_tags(conn, challenge_id).await?,
+    })
+}
+
 fn respond(
     model: challenges::Model,
     workspace: &workspaces::Model,
-    assignees: Vec<ChallengeAssignee>,
+    relations: Relations,
 ) -> Result<ChallengeResponse, ChallengeError> {
     let id = model.id;
-    ChallengeResponse::try_from_model(model, workspace, assignees)
+    let Relations { assignees, tags } = relations;
+    ChallengeResponse::try_from_model(model, workspace, assignees, tags)
         .ok_or(ChallengeError::DataIntegrity(id))
 }
 
@@ -450,7 +488,11 @@ pub async fn create_challenge(
     .await?;
 
     txn.commit().await?;
-    respond(created, &writer.workspace, Vec::new())
+    let nothing_yet = Relations {
+        assignees: Vec::new(),
+        tags: Vec::new(),
+    };
+    respond(created, &writer.workspace, nothing_yet)
 }
 
 /// One challenge, for any member of the workspace, archived or not.
@@ -466,8 +508,8 @@ pub async fn get_challenge(
         .one(db)
         .await?
         .ok_or(ChallengeError::ChallengeNotFound)?;
-    let assignees = load_assignees(db, challenge.id).await?;
-    respond(challenge, &workspace, assignees)
+    let relations = load_relations(db, challenge.id).await?;
+    respond(challenge, &workspace, relations)
 }
 
 /// Changes a challenge's metadata: name, category, difficulty, points,
@@ -553,9 +595,9 @@ pub async fn update_challenge(
         updated
     };
 
-    let assignees = load_assignees(&txn, challenge.id).await?;
+    let relations = load_relations(&txn, challenge.id).await?;
     txn.commit().await?;
-    respond(challenge, &writer.workspace, assignees)
+    respond(challenge, &writer.workspace, relations)
 }
 
 /// Deletes a challenge and everything hanging off it. An Admin and up may
@@ -646,9 +688,9 @@ pub async fn set_status(
         updated
     };
 
-    let assignees = load_assignees(&txn, challenge.id).await?;
+    let relations = load_relations(&txn, challenge.id).await?;
     txn.commit().await?;
-    respond(challenge, &writer.workspace, assignees)
+    respond(challenge, &writer.workspace, relations)
 }
 
 /// Marks a challenge solved by the caller, now: `solved_by` and `solved_at`
@@ -693,9 +735,9 @@ pub async fn solve_challenge(
     )
     .await?;
 
-    let assignees = load_assignees(&txn, solved.id).await?;
+    let relations = load_relations(&txn, solved.id).await?;
     txn.commit().await?;
-    respond(solved, &writer.workspace, assignees)
+    respond(solved, &writer.workspace, relations)
 }
 
 /// Takes a solve back: the challenge returns to `in_progress`, with
@@ -743,9 +785,9 @@ pub async fn unsolve_challenge(
     )
     .await?;
 
-    let assignees = load_assignees(&txn, unsolved.id).await?;
+    let relations = load_relations(&txn, unsolved.id).await?;
     txn.commit().await?;
-    respond(unsolved, &writer.workspace, assignees)
+    respond(unsolved, &writer.workspace, relations)
 }
 
 /// Assigns `assignee_id` to a challenge. They must hold at least Member on
@@ -802,9 +844,9 @@ pub async fn assign(
         .await?;
     }
 
-    let assignees = load_assignees(&txn, challenge.id).await?;
+    let relations = load_relations(&txn, challenge.id).await?;
     txn.commit().await?;
-    respond(challenge, &writer.workspace, assignees)
+    respond(challenge, &writer.workspace, relations)
 }
 
 /// Removes `assignee_id` from a challenge. Their access is not checked:
@@ -840,9 +882,9 @@ pub async fn unassign(
         .await?;
     }
 
-    let assignees = load_assignees(&txn, challenge.id).await?;
+    let relations = load_relations(&txn, challenge.id).await?;
     txn.commit().await?;
-    respond(challenge, &writer.workspace, assignees)
+    respond(challenge, &writer.workspace, relations)
 }
 
 #[cfg(test)]

@@ -6,7 +6,8 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 use validator::Validate;
 
-use crate::entities::{challenges, workspaces};
+use crate::dto::tag::TagResponse;
+use crate::entities::{challenges, tags, workspaces};
 use crate::serde_helpers::{deserialize_some, deserialize_some_trimmed};
 
 /// Where a challenge stands. `solved` is reached only by solving it, which
@@ -201,19 +202,27 @@ pub struct ChallengeResponse {
     /// statistics. Derived, never stored: a corrected `ends_at` reclassifies.
     pub is_upsolve: bool,
     pub assignees: Vec<ChallengeAssignee>,
+    /// By slug.
+    pub tags: Vec<TagResponse>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
 impl ChallengeResponse {
-    /// `None` when a stored status or difficulty is unrecognised, or when the
-    /// challenge is not one of `workspace`'s; the caller turns either into a
-    /// data integrity error. The workspace is taken whole rather than its
-    /// `ends_at`, so the upsolve cannot be judged against some other instant.
+    /// `None` when a stored status or difficulty is unrecognised, when the
+    /// challenge is not one of `workspace`'s, or when a tag is neither one of
+    /// `workspace`'s nor a system one; the caller turns each into a data
+    /// integrity error. No constraint keeps a tag and a challenge in one
+    /// workspace, so a link written by anything but the service would
+    /// otherwise show a tag of another workspace.
+    ///
+    /// The workspace is taken whole rather than its `ends_at`, so the upsolve
+    /// cannot be judged against some other instant.
     pub fn try_from_model(
         model: challenges::Model,
         workspace: &workspaces::Model,
         assignees: Vec<ChallengeAssignee>,
+        tags: Vec<tags::Model>,
     ) -> Option<Self> {
         // Exhaustive on purpose: a column added to the table stops this from
         // compiling until someone decides whether it may be shown. The flag
@@ -238,7 +247,8 @@ impl ChallengeResponse {
             updated_at,
         } = model;
 
-        if workspace_id != workspace.id {
+        let usable = |tag: &tags::Model| tag.workspace_id.is_none_or(|id| id == workspace.id);
+        if workspace_id != workspace.id || !tags.iter().all(usable) {
             return None;
         }
         let ends_at: Option<DateTime<Utc>> = workspace.ends_at.map(Into::into);
@@ -267,6 +277,7 @@ impl ChallengeResponse {
             time_to_solve_secs: solved_at.and_then(|solved| time_to_solve_secs(created_at, solved)),
             is_upsolve: is_upsolve(solved_at, ends_at),
             assignees,
+            tags: tags.into_iter().map(Into::into).collect(),
             created_at,
             updated_at: updated_at.into(),
         })
@@ -367,8 +378,9 @@ mod tests {
     /// The response holds no flag, whatever the row holds.
     #[test]
     fn the_response_never_carries_the_flag() {
-        let response = ChallengeResponse::try_from_model(model(), &workspace(None), Vec::new())
-            .expect("a valid row converts");
+        let response =
+            ChallengeResponse::try_from_model(model(), &workspace(None), Vec::new(), Vec::new())
+                .expect("a valid row converts");
         let json = serde_json::to_value(&response).expect("the response serializes");
         let keys: Vec<&String> = json.as_object().expect("an object").keys().collect();
         assert!(
@@ -402,7 +414,7 @@ mod tests {
         let mut corrupt = model();
         corrupt.status = "stuck".to_owned();
         assert_eq!(
-            ChallengeResponse::try_from_model(corrupt, &workspace(None), Vec::new()),
+            ChallengeResponse::try_from_model(corrupt, &workspace(None), Vec::new(), Vec::new()),
             None
         );
     }
@@ -414,17 +426,50 @@ mod tests {
         let mut elsewhere = workspace(None);
         elsewhere.id = Uuid::now_v7();
         assert_eq!(
-            ChallengeResponse::try_from_model(model(), &elsewhere, Vec::new()),
+            ChallengeResponse::try_from_model(model(), &elsewhere, Vec::new(), Vec::new()),
             None,
             "a challenge of another workspace does not convert"
         );
         let ended = t0() + Duration::minutes(30);
-        let response =
-            ChallengeResponse::try_from_model(model(), &workspace(Some(ended)), Vec::new())
-                .expect("converts");
+        let response = ChallengeResponse::try_from_model(
+            model(),
+            &workspace(Some(ended)),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("converts");
         assert!(
             response.is_upsolve,
             "solved an hour in, after an end at 30 minutes"
+        );
+    }
+
+    /// A tag of the workspace and a system one are shown, in the order given;
+    /// one of another workspace stops the conversion.
+    #[test]
+    fn the_response_shows_no_tag_of_another_workspace() {
+        let tag = |workspace_id: Option<Uuid>, slug: &str| tags::Model {
+            id: Uuid::now_v7(),
+            workspace_id,
+            slug: slug.to_owned(),
+            is_system: workspace_id.is_none(),
+        };
+        let here = workspace(None);
+        let (own, system) = (tag(Some(here.id), "rop"), tag(None, "osint"));
+
+        let shown = ChallengeResponse::try_from_model(
+            model(),
+            &here,
+            Vec::new(),
+            vec![own.clone(), system.clone()],
+        )
+        .expect("both may be shown");
+        assert_eq!(shown.tags, [own.clone().into(), system.into()]);
+
+        let foreign = tag(Some(Uuid::now_v7()), "theirs");
+        assert_eq!(
+            ChallengeResponse::try_from_model(model(), &here, Vec::new(), vec![own, foreign]),
+            None
         );
     }
 
