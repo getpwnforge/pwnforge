@@ -196,8 +196,9 @@ async fn open_write(
 /// returns, whether a caller keeps it from here or from the row.
 ///
 /// Taken once the operation holds its last lock, never before: by
-/// `locked_challenge`, and by `create_challenge` once the workspace is locked.
-fn operation_now() -> DateTime<Utc> {
+/// `locked_challenge`, by `create_challenge` once the workspace is locked, and
+/// by `tag_service` once it holds the workspace's catalogue.
+pub(crate) fn operation_now() -> DateTime<Utc> {
     Utc::now().trunc_subsecs(6)
 }
 

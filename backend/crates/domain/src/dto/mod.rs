@@ -8,6 +8,7 @@ pub mod instance;
 pub mod invitation;
 pub mod legal;
 pub mod setup;
+pub mod tag;
 pub mod team;
 pub mod workspace;
 

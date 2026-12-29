@@ -12,7 +12,7 @@
 //! payload is a struct with fixed keys. `ck_activity_log_no_flag` is the
 //! database's tripwire behind this, not the guarantee.
 //!
-//! Only the challenge events of Phase 4.2 exist here; `note.added`,
+//! The events of challenges and tags exist here; `note.added`,
 //! `attachment.added` and `member.joined` come with the lots that write them.
 
 use std::collections::BTreeSet;
@@ -37,8 +37,8 @@ pub enum ChallengeField {
     Points,
 }
 
-/// One line of a workspace's feed. The challenge id becomes the row's
-/// `target_id`, not part of the payload.
+/// One line of a workspace's feed. The id of the challenge or of the tag
+/// becomes the row's `target_id`, not part of the payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActivityEvent {
     /// The name and category the challenge had then, so the line stays
@@ -83,6 +83,22 @@ pub enum ActivityEvent {
         name: String,
         category: String,
     },
+    TagCreated {
+        tag_id: Uuid,
+        slug: String,
+    },
+    TagRenamed {
+        tag_id: Uuid,
+        from: String,
+        to: String,
+    },
+    /// What the tag was called, since the row is gone, and how many
+    /// challenges carried it: they get no line of their own.
+    TagDeleted {
+        tag_id: Uuid,
+        slug: String,
+        challenges: u64,
+    },
 }
 
 #[derive(Serialize)]
@@ -117,6 +133,23 @@ struct Person {
     user_id: Uuid,
 }
 
+#[derive(Serialize)]
+struct Tag<'a> {
+    slug: &'a str,
+}
+
+#[derive(Serialize)]
+struct Rename<'a> {
+    from: &'a str,
+    to: &'a str,
+}
+
+#[derive(Serialize)]
+struct DeletedTag<'a> {
+    slug: &'a str,
+    challenges: u64,
+}
+
 impl ActivityEvent {
     /// The `type` column, one of those `ck_activity_log_type` admits.
     pub fn kind(&self) -> &'static str {
@@ -129,14 +162,16 @@ impl ActivityEvent {
             ActivityEvent::ChallengeAssigned { .. } => "challenge.assigned",
             ActivityEvent::ChallengeUnassigned { .. } => "challenge.unassigned",
             ActivityEvent::ChallengeDeleted { .. } => "challenge.deleted",
+            ActivityEvent::TagCreated { .. } => "tag.created",
+            ActivityEvent::TagRenamed { .. } => "tag.renamed",
+            ActivityEvent::TagDeleted { .. } => "tag.deleted",
         }
     }
 
-    /// The `target_type` and `target_id` columns. Every event here targets a
-    /// challenge, which `ck_activity_log_type_matches_target` requires of a
-    /// `challenge.` type.
+    /// The `target_type` and `target_id` columns. The target is what the type
+    /// starts with, as `ck_activity_log_type_matches_target` requires.
     fn target(&self) -> (&'static str, Uuid) {
-        let challenge_id = match self {
+        match self {
             ActivityEvent::ChallengeCreated { challenge_id, .. }
             | ActivityEvent::ChallengeUpdated { challenge_id, .. }
             | ActivityEvent::ChallengeStatusChanged { challenge_id, .. }
@@ -144,9 +179,11 @@ impl ActivityEvent {
             | ActivityEvent::ChallengeUnsolved { challenge_id, .. }
             | ActivityEvent::ChallengeAssigned { challenge_id, .. }
             | ActivityEvent::ChallengeUnassigned { challenge_id, .. }
-            | ActivityEvent::ChallengeDeleted { challenge_id, .. } => *challenge_id,
-        };
-        ("challenge", challenge_id)
+            | ActivityEvent::ChallengeDeleted { challenge_id, .. } => ("challenge", *challenge_id),
+            ActivityEvent::TagCreated { tag_id, .. }
+            | ActivityEvent::TagRenamed { tag_id, .. }
+            | ActivityEvent::TagDeleted { tag_id, .. } => ("tag", *tag_id),
+        }
     }
 
     /// The `payload` column.
@@ -177,6 +214,14 @@ impl ActivityEvent {
             | ActivityEvent::ChallengeUnassigned { user_id, .. } => {
                 serde_json::to_value(Person { user_id: *user_id })
             }
+            ActivityEvent::TagCreated { slug, .. } => serde_json::to_value(Tag { slug }),
+            ActivityEvent::TagRenamed { from, to, .. } => serde_json::to_value(Rename { from, to }),
+            ActivityEvent::TagDeleted {
+                slug, challenges, ..
+            } => serde_json::to_value(DeletedTag {
+                slug,
+                challenges: *challenges,
+            }),
         };
         value.expect("a payload of strings, numbers and ids always serializes")
     }
@@ -193,8 +238,8 @@ impl ActivityEvent {
 ///
 /// `txn` is the transaction of the change being recorded, so that the line
 /// and the change commit together; a transaction is what the type asks for,
-/// since on a pooled connection the line would commit on its own. The
-/// challenge service is the only writer: a route never records an event of
+/// since on a pooled connection the line would commit on its own. Only the
+/// service that makes a change records it: a route never records an event of
 /// its own.
 pub async fn record(
     txn: &DatabaseTransaction,
@@ -301,16 +346,43 @@ mod tests {
                 "challenge.deleted",
                 json!({"name": "Baby ROP", "category": "pwn"}),
             ),
+            (
+                ActivityEvent::TagCreated {
+                    tag_id: id,
+                    slug: "c++".to_owned(),
+                },
+                "tag.created",
+                json!({"slug": "c++"}),
+            ),
+            (
+                ActivityEvent::TagRenamed {
+                    tag_id: id,
+                    from: "rop".to_owned(),
+                    to: "ret2libc".to_owned(),
+                },
+                "tag.renamed",
+                json!({"from": "rop", "to": "ret2libc"}),
+            ),
+            (
+                ActivityEvent::TagDeleted {
+                    tag_id: id,
+                    slug: "rop".to_owned(),
+                    challenges: 3,
+                },
+                "tag.deleted",
+                json!({"slug": "rop", "challenges": 3}),
+            ),
         ]
     }
 
-    /// Each variant has its type, a challenge target and exactly its payload:
-    /// field names in a fixed order, no value of a changed field.
+    /// Each variant has its type, the target that type starts with and exactly
+    /// its payload: field names in a fixed order, no value of a changed field.
     #[test]
     fn every_event_has_its_type_target_and_payload() {
         for (event, kind, payload) in every_event() {
             assert_eq!(event.kind(), kind);
-            assert_eq!(event.target(), ("challenge", Uuid::nil()), "{kind}");
+            let target = kind.split('.').next().expect("a type has a prefix");
+            assert_eq!(event.target(), (target, Uuid::nil()), "{kind}");
             assert_eq!(event.payload(), payload, "{kind}");
         }
     }

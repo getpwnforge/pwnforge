@@ -57,14 +57,16 @@ async fn workspace(db: &DatabaseConnection) -> (Uuid, Uuid) {
 /// Every variant is admitted by `ck_activity_log_type`, its target by
 /// `ck_activity_log_type_matches_target`, its payload by the object and
 /// no-flag checks, and each row reads back with its actor, type, target,
-/// payload and instant. A challenge named "Flag checker", or plainly "flag", is a value,
-/// not a key, and goes through `ck_activity_log_no_flag`.
+/// payload and instant. A challenge named "Flag checker", or a challenge or a
+/// tag plainly named "flag", is a value, not a key, and goes through
+/// `ck_activity_log_no_flag`.
 #[tokio::test]
 async fn every_event_is_admitted_and_reads_back_as_written() {
     let db = connect().await;
     let (workspace_id, actor) = workspace(&db).await;
     let challenge = Uuid::now_v7();
     let user = Uuid::now_v7();
+    let tag = Uuid::now_v7();
 
     let events = [
         (
@@ -126,6 +128,29 @@ async fn every_event_is_admitted_and_reads_back_as_written() {
             },
             json!({"name": "flag", "category": "rev"}),
         ),
+        (
+            ActivityEvent::TagCreated {
+                tag_id: tag,
+                slug: "flag".to_owned(),
+            },
+            json!({"slug": "flag"}),
+        ),
+        (
+            ActivityEvent::TagRenamed {
+                tag_id: tag,
+                from: "flag".to_owned(),
+                to: "c#".to_owned(),
+            },
+            json!({"from": "flag", "to": "c#"}),
+        ),
+        (
+            ActivityEvent::TagDeleted {
+                tag_id: tag,
+                slug: "c#".to_owned(),
+                challenges: 2,
+            },
+            json!({"slug": "c#", "challenges": 2}),
+        ),
     ];
 
     // Long before the transaction: the line is dated by its caller, not by the
@@ -151,8 +176,15 @@ async fn every_event_is_admitted_and_reads_back_as_written() {
             .find(|row| row.r#type == event.kind())
             .unwrap_or_else(|| panic!("no row for {}", event.kind()));
         assert_eq!(row.actor_id, Some(actor));
-        assert_eq!(row.target_type, "challenge");
-        assert_eq!(row.target_id, Some(challenge));
+        let target = if event.kind().starts_with("tag.") {
+            ("tag", tag)
+        } else {
+            ("challenge", challenge)
+        };
+        assert_eq!(
+            (row.target_type.as_str(), row.target_id),
+            (target.0, Some(target.1))
+        );
         assert_eq!(&row.payload, payload, "{}", event.kind());
         assert_eq!(row.created_at, at, "{}", event.kind());
     }
