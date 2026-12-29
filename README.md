@@ -58,6 +58,15 @@ docker compose up -d
 
 If you bring your own S3 instead, clear `COMPOSE_PROFILES` in `.env` and fill in the `PWNFORGE_S3_*` variables: neither the two directories nor `garage.toml` are needed then.
 
+If you bring your own PostgreSQL (18 or later) instead of the bundled one, point `DATABASE_URL` at it in `docker-compose.override.yml`, and set `log_error_verbosity` to `terse` on it before the first start:
+
+```sql
+-- As a superuser, with the name of your database. Applies to new connections.
+ALTER DATABASE pwnforge SET log_error_verbosity = 'terse';
+```
+
+By default, when PostgreSQL refuses a row, it quotes the row's values in the `DETAIL` line of its own log: `Key (email)=(someone@example.com) already exists.` Your users' addresses would then sit in a log that is often shipped elsewhere, kept longer and read by more people than the database. `terse` drops that line and keeps the message and the constraint's name. The bundled database is already set this way. PwnForge cannot do it for you: PostgreSQL refuses the setting from an ordinary role, the owner of the database included. On a managed service, look for `log_error_verbosity` in the parameters of the instance.
+
 The account you create on the `/setup` page is the instance's administration account. Create a separate account for everyday use.
 
 ### Serve it over HTTPS

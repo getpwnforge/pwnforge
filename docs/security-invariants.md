@@ -470,7 +470,7 @@ shipped, kept and read by more people than the database.
 
 PostgreSQL keeps a log of its own, where the `DETAIL` line of an error quotes the
 row. Both compose files set `log_error_verbosity=terse`, which leaves that line
-out. An external database needs the same setting.
+out. An external database needs the same setting: see the README.
 
 `the_logs_hold_nothing_a_client_typed` drives the failures and reads the log at
 `debug`. The `console` mail backend prints whole messages to the output, which
