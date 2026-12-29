@@ -9,8 +9,9 @@ use axum::{
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use domain::dto::auth::{
-    EmailResendRequest, EmailVerifyRequest, LoginRequest, PasswordChangeRequest,
-    PasswordForgotRequest, PasswordResetRequest, RegisterRequest, UserResponse,
+    EmailPreviewRequest, EmailPreviewResponse, EmailResendRequest, EmailVerifyRequest,
+    LoginRequest, PasswordChangeRequest, PasswordForgotRequest, PasswordResetRequest,
+    RegisterRequest, UserResponse,
 };
 use domain::dto::error_responses::{
     EmailNotVerifiedErrorResponse, RateLimitedErrorResponse, SimpleErrorResponse,
@@ -22,7 +23,7 @@ use services::{
     rate_limit_service::{self, RateLimitDecision},
 };
 use services::{config::Config, legal_service};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use time::Duration;
 use validator::Validate;
 
@@ -36,6 +37,7 @@ pub fn router() -> Router<AppState> {
         .route("/password/forgot", post(password_forgot))
         .route("/password/reset", post(password_reset))
         .route("/password/change", post(password_change))
+        .route("/email/preview", post(email_preview))
         .route("/email/verify", post(email_verify))
         .route("/email/resend", post(email_resend))
 }
@@ -457,11 +459,64 @@ async fn password_change(
     ))
 }
 
-/// Marks an email address as verified.
+/// Says which accounts a verification link can confirm, and confirms nothing.
+///
+/// Anyone can register with anyone's address: whoever opens the link has to
+/// see for which account it was sent before confirming it. Answers for an
+/// expired or used link too, which can still ask for another one, but never
+/// for the handle a sign-in gives.
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/email/preview",
+    tag = "Auth",
+    request_body = EmailPreviewRequest,
+    responses(
+        (status = 200, description = "The account the link was sent for, and the others waiting on the same address", body = EmailPreviewResponse),
+        (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
+        (status = 409, description = "email_already_confirmed: another account confirmed the address first", body = SimpleErrorResponse),
+        (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
+        (status = 422, description = "validation_failed, invalid_body or token_invalid", body = UnprocessableErrorResponse),
+        (status = 429, description = "Rate limited", body = RateLimitedErrorResponse),
+    )
+)]
+async fn email_preview(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    ConnectInfo(remote): ConnectInfo<SocketAddr>,
+    JsonBody(payload): JsonBody<EmailPreviewRequest>,
+) -> Result<Json<EmailPreviewResponse>, AppError> {
+    payload.validate()?;
+    limit_email_link(&state, ip.unwrap_or_else(|| remote.ip())).await?;
+
+    Ok(Json(
+        auth_service::preview_email(&state.db, &payload.token).await?,
+    ))
+}
+
+/// The window `email/preview` and `email/verify` share. Fails open, like
+/// password/reset: the 256-bit token underneath is what stops a guess, this
+/// only bounds the lookups.
+async fn limit_email_link(state: &AppState, ip: IpAddr) -> Result<(), AppError> {
+    match rate_limit_service::check_email_verify_ip(&mut state.redis.clone(), ip).await {
+        Ok(RateLimitDecision::Limited { retry_after_secs }) => {
+            return Err(AppError::RateLimited { retry_after_secs });
+        }
+        Ok(RateLimitDecision::Allowed) => {}
+        Err(err) => {
+            tracing::error!(error = ?err, "email verify rate limit unavailable, allowing request");
+        }
+    }
+
+    Ok(())
+}
+
+/// Marks an email address as verified, for the account named: the one the
+/// link was sent for, or another one waiting on the same address.
 ///
 /// POST rather than GET: mail clients and spam scanners prefetch links, and a
 /// GET would let them burn the token before the user clicks. The frontend
-/// page reads the token from the URL and posts it.
+/// page reads the token from the URL, shows what `email/preview` answers, and
+/// posts it with the username once someone chose to.
 #[utoipa::path(
     post,
     path = "/api/v1/auth/email/verify",
@@ -472,7 +527,7 @@ async fn password_change(
         (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
         (status = 409, description = "email_already_confirmed: another account confirmed the address first", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
-        (status = 422, description = "validation_failed, invalid_body, token_invalid, token_expired or token_consumed", body = UnprocessableErrorResponse),
+        (status = 422, description = "validation_failed, invalid_body, token_invalid (also for a username that does not hold the address), token_expired or token_consumed", body = UnprocessableErrorResponse),
         (status = 429, description = "Rate limited", body = RateLimitedErrorResponse),
     )
 )]
@@ -484,44 +539,30 @@ async fn email_verify(
 ) -> Result<StatusCode, AppError> {
     payload.validate()?;
 
-    // Fails open, like password/reset: the 256-bit token underneath is what
-    // stops a guess, this only bounds the lookups.
-    match rate_limit_service::check_email_verify_ip(
-        &mut state.redis.clone(),
-        ip.unwrap_or_else(|| remote.ip()),
-    )
-    .await
-    {
-        Ok(RateLimitDecision::Limited { retry_after_secs }) => {
-            return Err(AppError::RateLimited { retry_after_secs });
-        }
-        Ok(RateLimitDecision::Allowed) => {}
-        Err(err) => {
-            tracing::error!(error = ?err, "email verify rate limit unavailable, allowing request");
-        }
-    }
+    limit_email_link(&state, ip.unwrap_or_else(|| remote.ip())).await?;
 
-    auth_service::verify_email(&state.db, &payload.token).await?;
+    auth_service::verify_email(&state.db, &payload.token, &payload.username).await?;
 
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Sends a new verification link.
+/// Sends a new verification link, in the background.
 ///
-/// Takes the handle returned alongside an `email_not_verified` failure, or
-/// the token of an earlier verification link, not an email address: the
-/// caller has already proven it holds the password or the mailbox. The new
-/// link goes to the address on file.
+/// Takes the handle returned alongside an `email_not_verified` failure, good
+/// for one mail, or the token of an earlier verification link, expired or used
+/// included. The latter was received at the address, so it can also name
+/// another account waiting on it. The link goes to the address on file, and
+/// the answer never says whether a mail went out.
 #[utoipa::path(
     post,
     path = "/api/v1/auth/email/resend",
     tag = "Auth",
     request_body = EmailResendRequest,
     responses(
-        (status = 202, description = "Verification email resent"),
+        (status = 202, description = "Accepted: a mail goes out unless the address had too many today"),
         (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
-        (status = 422, description = "validation_failed, invalid_body or token_invalid", body = UnprocessableErrorResponse),
+        (status = 422, description = "validation_failed, invalid_body, token_invalid, or, for a handle, token_expired or token_consumed", body = UnprocessableErrorResponse),
         (status = 429, description = "Rate limited", body = RateLimitedErrorResponse),
     )
 )]
@@ -533,8 +574,8 @@ async fn email_resend(
 ) -> Result<StatusCode, AppError> {
     payload.validate()?;
     let mut redis = state.redis.clone();
-    // 1. Per IP first: the token windows below key on whatever the caller
-    //    sends, so on their own every made-up token got fresh ones.
+    // Per IP first: the windows of the account come once the token is known,
+    // in the service.
     match rate_limit_service::check_email_resend_ip(&mut redis, ip.unwrap_or_else(|| remote.ip()))
         .await
     {
@@ -546,19 +587,17 @@ async fn email_resend(
             tracing::error!(error = ?err, "email resend rate limit unavailable, allowing request");
         }
     }
-    // 2. Then keyed on the opaque token: 1 per 60s, 5 per hour.
-    match rate_limit_service::check_email_resend(&mut redis, &payload.token).await {
-        Ok(RateLimitDecision::Limited { retry_after_secs }) => {
-            return Err(AppError::RateLimited { retry_after_secs });
-        }
-        Ok(RateLimitDecision::Allowed) => {}
-        Err(err) => {
-            tracing::error!(error = ?err, "email resend rate limit unavailable, allowing request");
-        }
-    }
-    // 3. auth_service::resend_verification.
-    auth_service::resend_verification(&state.db, &state.config, &payload.token).await?;
-    // 4. 202.
+
+    auth_service::resend_verification(
+        &state.db,
+        &mut redis,
+        &state.config,
+        &state.background,
+        &payload.token,
+        payload.username.as_deref(),
+    )
+    .await?;
+
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -626,11 +665,13 @@ mod tests {
     use axum::extract::ConnectInfo;
     use axum::http::{HeaderMap, Request, StatusCode, header};
     use domain::entities::{auth_tokens, refresh_tokens, user_emails, users};
+    use domain::types::TokenKind;
     use redis::AsyncCommands;
     use sea_orm::{
         ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set,
     };
     use serde_json::{Value, json};
+    use services::auth_token_service;
     use services::token_service::hash_opaque_token;
     use std::net::{IpAddr, SocketAddr};
     use tower::ServiceExt;
@@ -863,7 +904,7 @@ mod tests {
         let (status, _, body) = post(
             &app,
             "/api/v1/auth/email/verify",
-            json!({ "token": handle }),
+            json!({ "token": handle, "username": username }),
             ip,
             None,
         )
@@ -891,9 +932,17 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::ACCEPTED);
+        // Issued by the task that sends the mail, after the answer.
+        let mut issued = 0;
+        for _ in 0..200 {
+            issued = verification_tokens(&db, user).await.len();
+            if issued > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
         assert_eq!(
-            verification_tokens(&db, user).await.len(),
-            1,
+            issued, 1,
             "the resend issued a verification link, for the mail alone"
         );
     }
@@ -1477,7 +1526,7 @@ mod tests {
             let (status, _, _) = post(
                 &app,
                 "/api/v1/auth/email/verify",
-                json!({ "token": "any-token" }),
+                json!({ "token": "any-token", "username": "anyone" }),
                 ip,
                 None,
             )
@@ -1494,36 +1543,31 @@ mod tests {
         );
     }
 
-    /// The resend IP window comes before the token windows: a refused
-    /// request spends nothing of the token's.
+    /// The resend IP window comes first: a request it refuses spends neither
+    /// the handle nor the windows of the account.
     #[tokio::test]
-    async fn the_resend_ip_window_comes_before_the_token_windows() {
+    async fn the_resend_ip_window_comes_before_everything_else() {
         let db = db().await;
         let app = app(&db).await;
         let mut redis = redis().await;
+        let (user, _, email) =
+            account_at(&db, &format!("{}@example.test", unique("resend")), false).await;
+        let handle =
+            auth_token_service::issue(&db, user, email, TokenKind::EmailVerificationResend)
+                .await
+                .expect("a handle");
         let ip = fresh_ip();
         let key = format!("ratelimit:resend:ip:{}", ip_bucket(ip));
-        let token = format!("made-up-{}", Uuid::now_v7().simple());
         let _: () = redis.set_ex(&key, 20, 3600).await.expect("SET");
 
-        let (status, _, _) = post(
-            &app,
-            "/api/v1/auth/email/resend",
-            json!({ "token": token }),
-            ip,
-            None,
-        )
-        .await;
+        let body = json!({ "token": handle });
+        let uri = "/api/v1/auth/email/resend";
+        let (status, _, _) = post(&app, uri, body.clone(), ip, None).await;
         let _: () = redis.del(&key).await.expect("DEL");
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        let by_token: Option<i64> = redis
-            .get(format!(
-                "ratelimit:resend:token:{}",
-                hash_opaque_token(&token)
-            ))
-            .await
-            .expect("GET");
-        assert_eq!(by_token, None);
+
+        let (status, _, _) = post(&app, uri, body, fresh_ip(), None).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
     }
 
     /// Password changes are limited per account, and the limit fails closed.
@@ -1613,9 +1657,7 @@ mod tests {
         use super::*;
         use crate::test_support::{MailSink, SentMail, app_with_background, in_scratch_database};
         use domain::legal::{CURRENT_PRIVACY_VERSION, CURRENT_TERMS_VERSION};
-        use domain::types::TokenKind;
         use sea_orm::{ConnectionTrait, PaginatorTrait, TransactionTrait};
-        use services::auth_token_service;
         use services::background::BackgroundTasks;
         use std::time::{Duration, Instant};
 
@@ -1675,10 +1717,19 @@ mod tests {
                 let app = app_with_background(&db, config(), background.clone()).await;
                 let body = async |path: &str| match path {
                     "register" => registration(&unique_name(), &free_address()),
+                    "email/resend" => {
+                        let address = free_address();
+                        let (user, _, row) = account_at(&db, &address, false).await;
+                        let kind = TokenKind::EmailVerificationResend;
+                        let handle = auth_token_service::issue(&db, user, row, kind)
+                            .await
+                            .expect("a handle");
+                        json!({ "token": handle })
+                    }
                     _ => json!({ "email": free_address(), "turnstile_token": "" }),
                 };
 
-                for path in ["register", "password/forgot"] {
+                for path in ["register", "password/forgot", "email/resend"] {
                     let mut longest = Duration::ZERO;
                     for _ in 0..6 {
                         let uri = format!("/api/v1/auth/{path}");
@@ -1765,11 +1816,11 @@ mod tests {
                 .collect()
         }
 
-        /// The key the shared cap on unsolicited mail counts an address
-        /// under, written out here so that a drift in its name shows.
+        /// The key the cap on sign-up mail counts an address under, written out
+        /// here so that a drift in its name shows.
         fn cap_key(address: &str) -> String {
             format!(
-                "ratelimit:mail:address:{}",
+                "ratelimit:mail:signup:{}",
                 hash_opaque_token(&address.trim().to_lowercase())
             )
         }
@@ -1784,11 +1835,11 @@ mod tests {
                 let sink = MailSink::start().await;
                 let app = app_with_config(&db, sink.config()).await;
                 let (_, _, verified) = account(&db, true).await;
-                let (_, _, pending) = account(&db, false).await;
+                let (_, _, waiting) = account(&db, false).await;
 
                 let mut answers = Vec::new();
                 let mut usernames = Vec::new();
-                let addresses = [free_address(), verified, pending];
+                let addresses = [free_address(), verified, waiting];
                 for address in &addresses {
                     let username = unique_name();
                     let mut request = registration(&username, address);
@@ -1889,9 +1940,8 @@ mod tests {
             .await;
         }
 
-        /// Every mail goes under the daily cap on unsolicited mail to one
-        /// address, the one invitations count against: past it, or with the
-        /// limiter failing, the answer is the same, no mail goes out, and no
+        /// Every mail goes under a daily cap of its own on the address: past
+        /// it, or with the limiter failing, the answer is the same, no mail goes out, and no
         /// link is issued that nobody would get.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn the_daily_cap_holds_the_notice_back_and_fails_closed() {
@@ -1905,7 +1955,7 @@ mod tests {
                 let mut redis = super::redis().await;
                 for address in [&capped, &capped_free] {
                     let _: () = redis
-                        .set_ex(cap_key(address), 3, 3600)
+                        .set_ex(cap_key(address), 5, 3600)
                         .await
                         .expect("the cap must be filled");
                 }
@@ -1998,16 +2048,58 @@ mod tests {
             .await;
         }
 
-        async fn confirm(app: &axum::Router, link: &str) -> (StatusCode, Value) {
-            let (status, _, body) = post(
-                app,
-                "/api/v1/auth/email/verify",
-                json!({ "token": link }),
-                fresh_ip(),
-                None,
-            )
-            .await;
+        async fn email_route(app: &axum::Router, route: &str, body: Value) -> (StatusCode, Value) {
+            let uri = format!("/api/v1/auth/email/{route}");
+            let (status, _, body) = post(app, &uri, body, fresh_ip(), None).await;
             (status, body)
+        }
+
+        async fn confirm(app: &axum::Router, link: &str, username: &str) -> (StatusCode, Value) {
+            let body = json!({ "token": link, "username": username });
+            email_route(app, "verify", body).await
+        }
+
+        async fn preview(app: &axum::Router, link: &str) -> (StatusCode, Value) {
+            email_route(app, "preview", json!({ "token": link })).await
+        }
+
+        /// An unconfirmed account at `address` and a token of `kind` for it.
+        async fn pending(
+            db: &DatabaseConnection,
+            address: &str,
+            kind: TokenKind,
+        ) -> (Uuid, String, String) {
+            let (user, username, email) = account_at(db, address, false).await;
+            let token = auth_token_service::issue(db, user, email, kind)
+                .await
+                .expect("a token");
+            (user, username, token)
+        }
+
+        async fn age(db: &DatabaseConnection, token: &str, column: auth_tokens::Column) {
+            auth_tokens::Entity::update_many()
+                .col_expr(
+                    column,
+                    sea_orm::sea_query::Expr::cust("now() - interval '1 minute'"),
+                )
+                .filter(auth_tokens::Column::TokenHash.eq(hash_opaque_token(token)))
+                .exec(db)
+                .await
+                .expect("the token must update");
+        }
+
+        fn refused(code: &str) -> (StatusCode, Value) {
+            (StatusCode::UNPROCESSABLE_ENTITY, json!({ "error": code }))
+        }
+
+        /// The token of the last verification link `address` received.
+        fn mailed_link(mails: &[SentMail], address: &str) -> String {
+            to(mails, address)
+                .last()
+                .and_then(|mail| mail.text.split("/auth/email/verify#token=").nth(1))
+                .and_then(|rest| rest.split_whitespace().next())
+                .expect("a verification link")
+                .to_owned()
         }
 
         /// The first of two accounts to confirm an address keeps it, even when
@@ -2022,20 +2114,15 @@ mod tests {
                     let address = free_address();
                     let mut accounts = Vec::new();
                     for _ in 0..2 {
-                        let (user, username, email) = account_at(&db, &address, false).await;
-                        let link = auth_token_service::issue(
-                            &db,
-                            user,
-                            email,
-                            TokenKind::EmailVerification,
-                        )
-                        .await
-                        .expect("a link");
+                        let (_, username, link) =
+                            pending(&db, &address, TokenKind::EmailVerification).await;
                         accounts.push((username, link));
                     }
 
-                    let (a, b) =
-                        tokio::join!(confirm(&app, &accounts[0].1), confirm(&app, &accounts[1].1));
+                    let (a, b) = tokio::join!(
+                        confirm(&app, &accounts[0].1, &accounts[0].0),
+                        confirm(&app, &accounts[1].1, &accounts[1].0)
+                    );
 
                     let taken = (
                         StatusCode::CONFLICT,
@@ -2048,8 +2135,15 @@ mod tests {
                         assert_eq!((b.0, a), (StatusCode::NO_CONTENT, taken.clone()));
                         (&accounts[1], &accounts[0])
                     };
-                    assert_eq!(confirm(&app, &winner.1).await.0, StatusCode::NO_CONTENT);
-                    assert_eq!(confirm(&app, &loser.1).await, taken, "however often");
+                    assert_eq!(
+                        confirm(&app, &winner.1, &winner.0).await.0,
+                        StatusCode::NO_CONTENT
+                    );
+                    assert_eq!(
+                        confirm(&app, &loser.1, &loser.0).await,
+                        taken,
+                        "however often"
+                    );
                     assert_eq!(login(&app, &winner.0).await.0, StatusCode::OK);
                     assert_eq!(login(&app, &loser.0).await.0, StatusCode::FORBIDDEN);
                     assert_eq!(
@@ -2066,6 +2160,307 @@ mod tests {
             .await;
         }
 
+        /// Opening a link confirms nothing: it names the account it was sent
+        /// for and the others waiting on the address, and nobody else's. The
+        /// handle a sign-in gives opens nothing.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_link_says_what_it_would_confirm_and_confirms_nothing() {
+            in_scratch_database(|db| async move {
+                let app = app(&db).await;
+                let address = free_address();
+                let link = TokenKind::EmailVerification;
+                let (_, mine, _) = pending(&db, &address, link).await;
+                let (_, theirs, token) = pending(&db, &address, link).await;
+                let (_, _, handle) =
+                    pending(&db, &address, TokenKind::EmailVerificationResend).await;
+                account(&db, false).await;
+
+                for usable in [true, true, false] {
+                    if !usable {
+                        age(&db, &token, auth_tokens::Column::ExpiresAt).await;
+                    }
+                    let (status, body) = preview(&app, &token).await;
+                    assert_eq!(status, StatusCode::OK);
+                    assert_eq!(body["account"]["username"], theirs.as_str());
+                    assert_eq!(body["confirmed"], false);
+                    assert_eq!(body["usable"], usable, "opening it does not use it up");
+                    assert_eq!(body["others"].as_array().map(Vec::len), Some(2));
+                    assert_eq!(body["others"][1]["username"], mine.as_str(), "latest first");
+                    assert_eq!(body["more"], false);
+                }
+                let confirmed = user_emails::Entity::find()
+                    .filter(user_emails::Column::VerifiedAt.is_not_null())
+                    .count(&db)
+                    .await
+                    .expect("the count must succeed");
+                assert_eq!(confirmed, 0);
+
+                for unknown in [handle.as_str(), "made-up"] {
+                    assert_eq!(preview(&app, unknown).await, refused("token_invalid"));
+                }
+                db.close().await.ok();
+            })
+            .await;
+        }
+
+        /// The list is cut at twenty, and says so.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_crowded_address_lists_twenty_accounts() {
+            in_scratch_database(|db| async move {
+                let app = app(&db).await;
+                let address = free_address();
+                let (_, _, token) = pending(&db, &address, TokenKind::EmailVerification).await;
+                for expected in [(20, false), (20, true)] {
+                    let missing = if expected.1 { 1 } else { 20 };
+                    for _ in 0..missing {
+                        account_at(&db, &address, false).await;
+                    }
+                    let (_, body) = preview(&app, &token).await;
+                    let listed = body["others"].as_array().expect("a list").len();
+                    assert_eq!((listed, body["more"] == true), expected);
+                }
+                db.close().await.ok();
+            })
+            .await;
+        }
+
+        /// Of two accounts waiting on an address, a link confirms the one that
+        /// is named, whichever it was sent for, and no account of another
+        /// address. The other one is then refused, by its own link too.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_link_confirms_the_account_that_was_chosen() {
+            in_scratch_database(|db| async move {
+                let app = app(&db).await;
+                let address = free_address();
+                let link = TokenKind::EmailVerification;
+                let (_, theirs, token) = pending(&db, &address, link).await;
+                let (_, mine, _) = pending(&db, &address, link).await;
+                let (_, elsewhere, _) = account(&db, false).await;
+
+                let (status, _) = email_route(&app, "verify", json!({ "token": token })).await;
+                assert_eq!(
+                    status,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "an account is named"
+                );
+                for other in [elsewhere.as_str(), "nobody-at-all"] {
+                    assert_eq!(confirm(&app, &token, other).await, refused("token_invalid"));
+                }
+
+                assert_eq!(confirm(&app, &token, &mine).await.0, StatusCode::NO_CONTENT);
+                assert_eq!(login(&app, &mine).await.0, StatusCode::OK);
+                assert_eq!(login(&app, &elsewhere).await.0, StatusCode::FORBIDDEN);
+                assert_eq!(login(&app, &theirs).await.0, StatusCode::FORBIDDEN);
+                let taken = (
+                    StatusCode::CONFLICT,
+                    json!({ "error": "email_already_confirmed" }),
+                );
+                assert_eq!(preview(&app, &token).await, taken);
+                db.close().await.ok();
+            })
+            .await;
+        }
+
+        /// The owner of a mailbox who confirmed someone else's account by
+        /// mistake takes it over with a reset: the sessions opened meanwhile
+        /// end, and the password that opened them no longer works.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_reset_takes_back_an_account_confirmed_by_mistake() {
+            in_scratch_database(|db| async move {
+                let sink = MailSink::start().await;
+                let app = app_with_config(&db, sink.config()).await;
+                let address = free_address();
+                let intruder = unique_name();
+                register(&app, registration(&intruder, &address)).await;
+                let link = mailed_link(&sink.wait_for(1).await, &address);
+                assert_eq!(
+                    confirm(&app, &link, &intruder).await.0,
+                    StatusCode::NO_CONTENT
+                );
+
+                let mut sessions = Vec::new();
+                let mut device = String::new();
+                for identifier in [&intruder, &address] {
+                    let (status, headers) =
+                        sign_in(&app, identifier, PASSWORD, fresh_ip(), None).await;
+                    assert_eq!(status, StatusCode::OK);
+                    sessions.push(set_cookie(&headers, "refresh_token"));
+                    device = set_cookie(&headers, "known_device");
+                }
+
+                let forgot = json!({ "email": address, "turnstile_token": "" });
+                let uri = "/api/v1/auth/password/forgot";
+                post(&app, uri, forgot, fresh_ip(), None).await;
+                let mails = sink.wait_for(2).await;
+                let reset = mails[1].text.split("#token=").nth(1).expect("a reset link");
+                let reset = reset.split_whitespace().next().expect("a token");
+                let mine = "Mine-from-now-on-42!";
+                let body = json!({ "token": reset, "new_password": mine });
+                let uri = "/api/v1/auth/password/reset";
+                let (status, _, _) = post(&app, uri, body, fresh_ip(), None).await;
+                assert_eq!(status, StatusCode::NO_CONTENT);
+
+                for session in &sessions {
+                    let uri = "/api/v1/auth/refresh";
+                    let (status, _, _) =
+                        post(&app, uri, json!({}), fresh_ip(), Some(session)).await;
+                    assert_eq!(status, StatusCode::UNAUTHORIZED, "every session ended");
+                }
+                let (theirs, _) =
+                    sign_in(&app, &intruder, PASSWORD, fresh_ip(), Some(&device)).await;
+                assert_eq!(theirs, StatusCode::UNAUTHORIZED);
+                for identifier in [&intruder, &address] {
+                    let (ours, _) = sign_in(&app, identifier, mine, fresh_ip(), None).await;
+                    assert_eq!(ours, StatusCode::OK);
+                }
+                db.close().await.ok();
+            })
+            .await;
+        }
+
+        async fn resend(app: &axum::Router, body: Value) -> (StatusCode, Value) {
+            email_route(app, "resend", body).await
+        }
+
+        /// A handle proves a password: it is worth one mail within its hour,
+        /// for its own account.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_handle_is_worth_one_mail() {
+            in_scratch_database(|db| async move {
+                let sink = MailSink::start().await;
+                let app = app_with_config(&db, sink.config()).await;
+                let address = free_address();
+                let kind = TokenKind::EmailVerificationResend;
+                let (_, _, handle) = pending(&db, &address, kind).await;
+                let (_, other, expired) = pending(&db, &address, kind).await;
+                age(&db, &expired, auth_tokens::Column::ExpiresAt).await;
+
+                let naming = json!({ "token": handle, "username": other });
+                assert_eq!(resend(&app, naming).await, refused("token_invalid"));
+                let (status, _) = resend(&app, json!({ "token": handle })).await;
+                assert_eq!(status, StatusCode::ACCEPTED);
+                for (token, code) in [(&handle, "token_consumed"), (&expired, "token_expired")] {
+                    assert_eq!(resend(&app, json!({ "token": token })).await, refused(code));
+                }
+
+                sink.wait_for(1).await;
+                assert_eq!(sink.settle().await.len(), 1);
+                db.close().await.ok();
+            })
+            .await;
+        }
+
+        /// Signing in again gives a new handle, not a new allowance: one mail
+        /// a minute and five an hour for the account. A refused request leaves
+        /// the handle good for later.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_account_gets_one_link_a_minute_and_five_an_hour() {
+            in_scratch_database(|db| async move {
+                let sink = MailSink::start().await;
+                let app = app_with_config(&db, sink.config()).await;
+                let (user, username, _) = account(&db, false).await;
+                let mut redis = super::redis().await;
+                let burst = format!("ratelimit:resend:burst:user:{user}");
+
+                for sent in 0..6 {
+                    let (_, mut body) = login(&app, &username).await;
+                    let handle = json!({ "token": body["resend_token"].take() });
+                    let (status, _) = resend(&app, handle.clone()).await;
+                    if sent == 5 {
+                        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "the sixth");
+                        break;
+                    }
+                    assert_eq!(status, StatusCode::ACCEPTED);
+
+                    let (_, mut body) = login(&app, &username).await;
+                    let again = json!({ "token": body["resend_token"].take() });
+                    let (status, _) = resend(&app, again).await;
+                    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "within the minute");
+                    let _: () = redis.del(&burst).await.expect("DEL");
+                }
+
+                sink.wait_for(5).await;
+                assert_eq!(sink.settle().await.len(), 5);
+                db.close().await.ok();
+            })
+            .await;
+        }
+
+        /// Once others used up the day's mail to an address, a handle still
+        /// answers `202`, and the link the mailbox already has still works:
+        /// no new one was issued that nobody would get. That link also asks for
+        /// more, for any account waiting on the address: it was received there.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_owner_of_a_flooded_mailbox_still_gets_in() {
+            in_scratch_database(|db| async move {
+                let sink = MailSink::start().await;
+                let app = app_with_config(&db, sink.config()).await;
+                let address = free_address();
+                let (user, _, received) =
+                    pending(&db, &address, TokenKind::EmailVerification).await;
+                let (_, mine, handle) =
+                    pending(&db, &address, TokenKind::EmailVerificationResend).await;
+                let _: () = super::redis()
+                    .await
+                    .set_ex(cap_key(&address), 5, 3600)
+                    .await
+                    .expect("the cap must be filled");
+
+                let (status, _) = resend(&app, json!({ "token": handle })).await;
+                assert_eq!(status, StatusCode::ACCEPTED);
+                assert!(sink.settle().await.is_empty(), "past the cap");
+                let links = verification_tokens(&db, user).await;
+                assert!(links.iter().all(|link| link.used_at.is_none()));
+
+                age(&db, &received, auth_tokens::Column::ExpiresAt).await;
+                age(&db, &received, auth_tokens::Column::UsedAt).await;
+                let mut redis = super::redis().await;
+                let owner = users::Entity::find()
+                    .filter(users::Column::Username.eq(mine.clone()))
+                    .one(&db)
+                    .await
+                    .expect("the lookup must succeed")
+                    .expect("the account");
+                let burst = format!("ratelimit:resend:burst:user:{}", owner.id);
+                let _: () = redis.del(burst).await.expect("DEL");
+                let asked = json!({ "token": received, "username": mine });
+                assert_eq!(resend(&app, asked).await.0, StatusCode::ACCEPTED);
+                let mails = sink.wait_for(1).await;
+                assert!(mails[0].text.contains(&mine), "names the account");
+                let link = mailed_link(&mails, &address);
+                assert_eq!(confirm(&app, &link, &mine).await.0, StatusCode::NO_CONTENT);
+                db.close().await.ok();
+            })
+            .await;
+        }
+
+        /// Asked again for an address another account verified meanwhile, the
+        /// answer is the same, and the holder gets the notice.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_resend_does_not_say_the_address_is_verified_elsewhere() {
+            in_scratch_database(|db| async move {
+                let sink = MailSink::start().await;
+                let app = app_with_config(&db, sink.config()).await;
+                let (_, _, taken) = account(&db, true).await;
+                let kind = TokenKind::EmailVerificationResend;
+
+                let mut answers = Vec::new();
+                for address in [&taken, &free_address()] {
+                    let (_, _, handle) = pending(&db, address, kind).await;
+                    answers.push(resend(&app, json!({ "token": handle })).await);
+                }
+                assert_eq!(answers[0].0, StatusCode::ACCEPTED);
+                assert_eq!(answers[0], answers[1]);
+
+                let mails = sink.wait_for(2).await;
+                let notice = to(&mails, &taken);
+                assert_eq!(notice.len(), 1);
+                assert!(!notice[0].text.contains("token"), "{}", notice[0].text);
+                db.close().await.ok();
+            })
+            .await;
+        }
+
         /// The reset request never waits for the address to be looked up: the
         /// table is locked, and the answer comes back all the same.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2074,13 +2469,13 @@ mod tests {
                 let sink = MailSink::start().await;
                 let app = app_with_config(&db, sink.config()).await;
                 let (_, _, verified) = account(&db, true).await;
-                let (_, _, pending) = account(&db, false).await;
+                let (_, _, waiting) = account(&db, false).await;
                 let lock = db.begin().await.expect("a transaction");
                 lock.execute_unprepared("LOCK TABLE user_emails IN ACCESS EXCLUSIVE MODE")
                     .await
                     .expect("the table must lock");
 
-                for address in [&verified, &pending, &free_address()] {
+                for address in [&verified, &waiting, &free_address()] {
                     let (status, _, _) = tokio::time::timeout(
                         Duration::from_secs(3),
                         post(
@@ -2118,9 +2513,9 @@ mod tests {
                 config.smtp_port = silent.local_addr().expect("an address").port();
                 let app = app_with_config(&db, config).await;
                 let (_, _, verified) = account(&db, true).await;
-                let (_, _, pending) = account(&db, false).await;
+                let (_, _, waiting) = account(&db, false).await;
 
-                for address in [free_address(), verified, pending] {
+                for address in [free_address(), verified, waiting] {
                     let (status, _, _) = tokio::time::timeout(
                         Duration::from_secs(3),
                         register(&app, registration(&unique_name(), &address)),
@@ -2129,6 +2524,15 @@ mod tests {
                     .expect("the answer must not wait for the mail");
                     assert_eq!(status, StatusCode::ACCEPTED);
                 }
+                let kind = TokenKind::EmailVerificationResend;
+                let (_, _, handle) = pending(&db, &free_address(), kind).await;
+                let (status, _) = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    resend(&app, json!({ "token": handle })),
+                )
+                .await
+                .expect("the answer must not wait for the mail");
+                assert_eq!(status, StatusCode::ACCEPTED);
 
                 drop(silent);
                 db.close().await.ok();

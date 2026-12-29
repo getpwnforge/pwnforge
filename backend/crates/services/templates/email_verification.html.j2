@@ -1,11 +1,11 @@
-{# Same body as password_reset.html.j2 on purpose: the two are one shape —
-   a link to click, an expiry, a way out. Kept as two files rather than a
-   shared macro so a change to one flow cannot silently alter the other. #}
+{# The same shape as password_reset.html.j2, but for the warning: this mail can
+   reach someone who never asked for it, about an account that is not theirs. #}
 {% extends "layout.html.j2" %}
 
 {% block content %}
 <p style="margin:0 0 12px;">{{ greeting }}</p>
-<p style="margin:0 0 24px;">{{ body }}</p>
+<p style="margin:0 0 12px;">{{ body }}</p>
+<p style="margin:0 0 24px;">{{ warning }}</p>
 
 {# Button on a table cell rather than a styled <a>: Outlook ignores padding on
    inline elements, which would collapse it to a bare line of text. #}
@@ -31,8 +31,7 @@
        style="border-top:1px solid #26262c;">
   <tr>
     <td style="padding-top:20px;font-size:13px;line-height:1.6;color:#9a9aa3;">
-      <p style="margin:0 0 6px;">{{ expiry }}</p>
-      <p style="margin:0;">{{ ignore_notice }}</p>
+      <p style="margin:0;">{{ expiry }}</p>
     </td>
   </tr>
 </table>

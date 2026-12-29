@@ -255,11 +255,11 @@ struct EmailVerificationHtml {
     preheader: String,
     greeting: String,
     body: String,
+    warning: String,
     cta: String,
     link: String,
     fallback_notice: String,
     expiry: String,
-    ignore_notice: String,
     footer: String,
     footer_instance: String,
     footer_note: String,
@@ -272,10 +272,10 @@ struct EmailVerificationText {
     title: String,
     greeting: String,
     body: String,
+    warning: String,
     cta: String,
     link: String,
     expiry: String,
-    ignore_notice: String,
     footer: String,
     footer_instance: String,
     footer_note: String,
@@ -535,41 +535,48 @@ pub async fn send_password_reset(
     send(config, to, &subject, &html, &text, None).await
 }
 
-pub async fn send_email_verification(
-    config: &Config,
-    to: &str,
+/// Renders a verification mail: subject, HTML and text. It names the account:
+/// anyone can register with this address, and its owner has to be able to tell
+/// an account of theirs from someone else's before confirming anything.
+fn render_email_verification(
+    public_url: &str,
     locale: &str,
+    username: &str,
     token: &str,
-) -> Result<(), EmailError> {
-    // Same shape, link points at the verification page.
-    let link = verification_link(&config.public_url, token);
+) -> Result<(String, String, String), EmailError> {
+    let link = verification_link(public_url, token);
 
-    let title = t!("email.email_verification.title", locale = locale).to_string();
-    let preheader = t!("email.email_verification.preheader", locale = locale).to_string();
+    let text_of = |name: &str| {
+        t!(
+            format!("email.email_verification.{name}"),
+            locale = locale,
+            username = username
+        )
+        .to_string()
+    };
+    let title = text_of("title");
     let greeting = t!("email.common.greeting", locale = locale).to_string();
-    let body = t!("email.email_verification.body", locale = locale).to_string();
-    let cta = t!("email.email_verification.cta", locale = locale).to_string();
-    let fallback_notice = t!("email.common.fallback_notice", locale = locale).to_string();
-    let expiry = t!("email.email_verification.expiry", locale = locale).to_string();
-    let ignore_notice = t!("email.common.ignore_notice", locale = locale).to_string();
-    let subject = t!("email.email_verification.subject", locale = locale).to_string();
+    let body = text_of("body");
+    let warning = text_of("warning");
+    let cta = text_of("cta");
+    let expiry = text_of("expiry");
     let footer = Footer::new(locale);
 
     let html = EmailVerificationHtml {
         locale: locale.to_string(),
         title: title.clone(),
-        preheader,
+        preheader: text_of("preheader"),
         greeting: greeting.clone(),
         body: body.clone(),
+        warning: warning.clone(),
         cta: cta.clone(),
         link: link.clone(),
-        fallback_notice,
+        fallback_notice: t!("email.common.fallback_notice", locale = locale).to_string(),
         expiry: expiry.clone(),
-        ignore_notice: ignore_notice.clone(),
         footer: footer.text.clone(),
         footer_instance: footer.instance.clone(),
         footer_note: footer.note.clone(),
-        public_url: config.public_url.clone(),
+        public_url: public_url.to_owned(),
     }
     .render()?;
 
@@ -577,17 +584,29 @@ pub async fn send_email_verification(
         title,
         greeting,
         body,
+        warning,
         cta,
         link,
         expiry,
-        ignore_notice,
         footer: footer.text,
         footer_instance: footer.instance,
         footer_note: footer.note,
-        public_url: config.public_url.clone(),
+        public_url: public_url.to_owned(),
     }
     .render()?;
 
+    Ok((text_of("subject"), html, text))
+}
+
+pub async fn send_email_verification(
+    config: &Config,
+    to: &str,
+    locale: &str,
+    username: &str,
+    token: &str,
+) -> Result<(), EmailError> {
+    let (subject, html, text) =
+        render_email_verification(&config.public_url, locale, username, token)?;
     send(config, to, &subject, &html, &text, None).await
 }
 
@@ -1485,6 +1504,31 @@ mod tests {
                     "reset link in {locale}"
                 );
                 assert!(!part.contains("token"), "no token in {locale}");
+            }
+        }
+    }
+
+    /// The mail can reach someone who never registered: it names the account
+    /// and says to confirm nothing if that name is not theirs, before the link.
+    #[test]
+    fn a_verification_mail_names_the_account_and_warns_first() {
+        for (locale, warning) in [
+            ("en", "do not confirm anything"),
+            ("fr", "ne confirmez rien"),
+        ] {
+            let (subject, html, text) =
+                render_email_verification(PUBLIC_URL, locale, "m0nster", "tok123")
+                    .expect("the mail must render");
+
+            for part in [&subject, &html, &text] {
+                assert!(!part.contains("email.email_verification"), "{part}");
+            }
+            for part in [&html, &text] {
+                let body = &part[part.find("PwnForge").expect("the body")..];
+                let named = body.find("m0nster").expect("the account is named");
+                let warned = body.find(warning).expect("the warning");
+                let link = body.find("#token=tok123").expect("the link");
+                assert!(named < warned && warned < link, "in {locale}: {part}");
             }
         }
     }

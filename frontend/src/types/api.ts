@@ -1,7 +1,9 @@
 // src/types/api.ts
 import type {
   EmailConfigResponse,
+  EmailPreviewResponse,
   EmailResendRequest,
+  EmailVerifyRequest,
   LoginRequest,
   PasswordForgotRequest,
   PasswordResetRequest,
@@ -33,6 +35,10 @@ export type EmailConfig = EmailConfigResponse;
 export type SetupPayload = SetupRequest;
 
 export type ForgotPasswordPayload = PasswordForgotRequest;
+
+export type EmailPreview = EmailPreviewResponse;
+
+export type EmailVerifyPayload = EmailVerifyRequest;
 
 export type EmailResendPayload = EmailResendRequest;
 

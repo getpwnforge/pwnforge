@@ -7,11 +7,12 @@
 
 {{ body }}
 
+{{ warning }}
+
 {{ cta }}:
 {{ link }}
 
 {{ expiry }}
-{{ ignore_notice }}
 
 --
 {{ footer }}

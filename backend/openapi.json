@@ -55,30 +55,47 @@
         }
       }
     },
-    "/api/v1/auth/email/resend": {
+    "/api/v1/auth/email/preview": {
       "post": {
         "tags": [
           "Auth"
         ],
-        "summary": "Sends a new verification link.",
-        "description": "Takes the handle returned alongside an `email_not_verified` failure, or\nthe token of an earlier verification link, not an email address: the\ncaller has already proven it holds the password or the mailbox. The new\nlink goes to the address on file.",
-        "operationId": "email_resend",
+        "summary": "Says which accounts a verification link can confirm, and confirms nothing.",
+        "description": "Anyone can register with anyone's address: whoever opens the link has to\nsee for which account it was sent before confirming it. Answers for an\nexpired or used link too, which can still ask for another one, but never\nfor the handle a sign-in gives.",
+        "operationId": "email_preview",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EmailResendRequest"
+                "$ref": "#/components/schemas/EmailPreviewRequest"
               }
             }
           },
           "required": true
         },
         "responses": {
-          "202": {
-            "description": "Verification email resent"
+          "200": {
+            "description": "The account the link was sent for, and the others waiting on the same address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailPreviewResponse"
+                }
+              }
+            }
           },
           "400": {
             "description": "malformed_json or invalid_body: the body is not JSON, or could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "email_already_confirmed: another account confirmed the address first",
             "content": {
               "application/json": {
                 "schema": {
@@ -120,13 +137,78 @@
         }
       }
     },
+    "/api/v1/auth/email/resend": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Sends a new verification link, in the background.",
+        "description": "Takes the handle returned alongside an `email_not_verified` failure, good\nfor one mail, or the token of an earlier verification link, expired or used\nincluded. The latter was received at the address, so it can also name\nanother account waiting on it. The link goes to the address on file, and\nthe answer never says whether a mail went out.",
+        "operationId": "email_resend",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailResendRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted: a mail goes out unless the address had too many today"
+          },
+          "400": {
+            "description": "malformed_json or invalid_body: the body is not JSON, or could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "unsupported_media_type: Content-Type is not application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "validation_failed, invalid_body, token_invalid, or, for a handle, token_expired or token_consumed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RateLimitedErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/email/verify": {
       "post": {
         "tags": [
           "Auth"
         ],
-        "summary": "Marks an email address as verified.",
-        "description": "POST rather than GET: mail clients and spam scanners prefetch links, and a\nGET would let them burn the token before the user clicks. The frontend\npage reads the token from the URL and posts it.",
+        "summary": "Marks an email address as verified, for the account named: the one the\nlink was sent for, or another one waiting on the same address.",
+        "description": "POST rather than GET: mail clients and spam scanners prefetch links, and a\nGET would let them burn the token before the user clicks. The frontend\npage reads the token from the URL, shows what `email/preview` answers, and\nposts it with the username once someone chose to.",
         "operationId": "email_verify",
         "requestBody": {
           "content": {
@@ -173,7 +255,7 @@
             }
           },
           "422": {
-            "description": "validation_failed, invalid_body, token_invalid, token_expired or token_consumed",
+            "description": "validation_failed, invalid_body, token_invalid (also for a username that does not hold the address), token_expired or token_consumed",
             "content": {
               "application/json": {
                 "schema": {
@@ -5241,6 +5323,55 @@
           }
         }
       },
+      "EmailPreviewRequest": {
+        "type": "object",
+        "description": "Asks what a verification link would confirm.",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "The token of the link, usable or not."
+          }
+        },
+        "additionalProperties": false
+      },
+      "EmailPreviewResponse": {
+        "type": "object",
+        "required": [
+          "account",
+          "confirmed",
+          "usable",
+          "others",
+          "more"
+        ],
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/PendingAccount",
+            "description": "The account the link was sent for."
+          },
+          "confirmed": {
+            "type": "boolean",
+            "description": "Whether that account has already confirmed the address."
+          },
+          "more": {
+            "type": "boolean",
+            "description": "Whether there are more than `others` lists."
+          },
+          "others": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingAccount"
+            },
+            "description": "The other accounts waiting on the same address, the latest first, up\nto twenty."
+          },
+          "usable": {
+            "type": "boolean",
+            "description": "Whether the link can still confirm. Expired or used, it can only ask\nfor another one."
+          }
+        }
+      },
       "EmailResendRequest": {
         "type": "object",
         "required": [
@@ -5249,6 +5380,13 @@
         "properties": {
           "token": {
             "type": "string"
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The account to send a link for, when it is not the one the token was\nissued for. Only with the token of a verification link."
           }
         },
         "additionalProperties": false
@@ -5256,11 +5394,16 @@
       "EmailVerifyRequest": {
         "type": "object",
         "required": [
-          "token"
+          "token",
+          "username"
         ],
         "properties": {
           "token": {
             "type": "string"
+          },
+          "username": {
+            "type": "string",
+            "description": "The account to confirm: the one the link was sent for, or another one\nwaiting on the same address."
           }
         },
         "additionalProperties": false
@@ -5551,6 +5694,23 @@
           }
         },
         "additionalProperties": false
+      },
+      "PendingAccount": {
+        "type": "object",
+        "description": "An account waiting for its address to be confirmed.",
+        "required": [
+          "username",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
       },
       "Platform": {
         "type": "string",

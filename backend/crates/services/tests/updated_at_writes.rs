@@ -115,7 +115,7 @@ async fn verifying_an_address_moves_the_user_emails_updated_at() {
         .await
         .expect("a verification token must be issued");
 
-    auth_service::verify_email(&db, &secret)
+    auth_service::verify_email(&db, &secret, &user.username)
         .await
         .expect("the address must verify");
 

@@ -19,6 +19,7 @@ import {
 import type {
   ForgotPasswordPayload,
   EmailResendPayload,
+  EmailVerifyPayload,
   LoginPayload,
   RegisterPayload,
   ResetPasswordPayload,
@@ -233,7 +234,7 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
   }, [logoutAsync, untilRendered]);
 
   const confirmEmail = useCallback(
-    (token: string): Promise<void> => confirmEmailAsync(token),
+    (payload: EmailVerifyPayload): Promise<void> => confirmEmailAsync(payload),
     [confirmEmailAsync],
   );
 

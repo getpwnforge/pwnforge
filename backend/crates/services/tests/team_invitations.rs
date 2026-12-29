@@ -88,7 +88,13 @@ async fn verify(db: &DatabaseConnection, user_id: Uuid, email_id: Uuid) {
     let secret = auth_token_service::issue(db, user_id, email_id, TokenKind::EmailVerification)
         .await
         .expect("a verification token must be issued");
-    auth_service::verify_email(db, &secret)
+    let username = users::Entity::find_by_id(user_id)
+        .one(db)
+        .await
+        .expect("the lookup must succeed")
+        .expect("the account")
+        .username;
+    auth_service::verify_email(db, &secret, &username)
         .await
         .expect("the address must verify");
 }

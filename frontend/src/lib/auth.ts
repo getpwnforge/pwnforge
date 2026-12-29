@@ -2,6 +2,7 @@
 import { createContext } from "react";
 import type {
   EmailResendPayload,
+  EmailVerifyPayload,
   ForgotPasswordPayload,
   LoginPayload,
   RegisterPayload,
@@ -28,8 +29,8 @@ export type AuthContextValue = {
    */
   register: (payload: RegisterPayload) => Promise<void>;
   logout: () => Promise<void>;
-  /** Consumes an email verification token. Does not open a session. */
-  confirmEmail: (token: string) => Promise<void>;
+  /** Confirms the named account with the token of a verification link. Does not open a session. */
+  confirmEmail: (payload: EmailVerifyPayload) => Promise<void>;
   resendVerification: (payload: EmailResendPayload) => Promise<void>;
   /** Sends a password reset email. Does not open a session. */
   forgotPassword: (payload: ForgotPasswordPayload) => Promise<void>;

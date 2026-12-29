@@ -57,7 +57,7 @@ async fn verifying_an_address_creates_no_team_and_the_account_can_work_solo() {
     let secret = auth_token_service::issue(&db, user.id, address.id, TokenKind::EmailVerification)
         .await
         .expect("a verification token must be issued");
-    auth_service::verify_email(&db, &secret)
+    auth_service::verify_email(&db, &secret, &user.username)
         .await
         .expect("the address must verify");
 

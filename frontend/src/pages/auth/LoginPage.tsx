@@ -46,6 +46,8 @@ export function LoginPage() {
   // to `?from=`, and one who has just signed in is no exception.
   const submit = useMutation({
     mutationFn: (values: LoginValues) => login({ ...values, turnstile_token: turnstile.token ?? "" }),
+    // Another refusal comes with another handle: the button works again.
+    onMutate: () => resend.reset(),
     onError: () => turnstile.reset(),
   });
   const unverifiedUserId =
@@ -81,7 +83,7 @@ export function LoginPage() {
               <button
                 type="button"
                 className="font-medium text-ember-text underline-offset-4 hover:underline disabled:opacity-60"
-                disabled={resend.isPending}
+                disabled={resend.isPending || resend.isSuccess}
                 onClick={() => resend.mutate({ token: unverifiedUserId })}
               >
                 {resendLabel}

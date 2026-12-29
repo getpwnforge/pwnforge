@@ -25,6 +25,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/email/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Says which accounts a verification link can confirm, and confirms nothing.
+         * @description Anyone can register with anyone's address: whoever opens the link has to
+         *     see for which account it was sent before confirming it. Answers for an
+         *     expired or used link too, which can still ask for another one, but never
+         *     for the handle a sign-in gives.
+         */
+        post: operations["email_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/email/resend": {
         parameters: {
             query?: never;
@@ -35,11 +58,12 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Sends a new verification link.
-         * @description Takes the handle returned alongside an `email_not_verified` failure, or
-         *     the token of an earlier verification link, not an email address: the
-         *     caller has already proven it holds the password or the mailbox. The new
-         *     link goes to the address on file.
+         * Sends a new verification link, in the background.
+         * @description Takes the handle returned alongside an `email_not_verified` failure, good
+         *     for one mail, or the token of an earlier verification link, expired or used
+         *     included. The latter was received at the address, so it can also name
+         *     another account waiting on it. The link goes to the address on file, and
+         *     the answer never says whether a mail went out.
          */
         post: operations["email_resend"];
         delete?: never;
@@ -58,10 +82,12 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Marks an email address as verified.
+         * Marks an email address as verified, for the account named: the one the
+         *     link was sent for, or another one waiting on the same address.
          * @description POST rather than GET: mail clients and spam scanners prefetch links, and a
          *     GET would let them burn the token before the user clicks. The frontend
-         *     page reads the token from the URL and posts it.
+         *     page reads the token from the URL, shows what `email/preview` answers, and
+         *     posts it with the username once someone chose to.
          */
         post: operations["email_verify"];
         delete?: never;
@@ -1158,11 +1184,44 @@ export interface components {
             error: string;
             resend_token: string;
         };
+        /** @description Asks what a verification link would confirm. */
+        EmailPreviewRequest: {
+            /** @description The token of the link, usable or not. */
+            token: string;
+        };
+        EmailPreviewResponse: {
+            /** @description The account the link was sent for. */
+            account: components["schemas"]["PendingAccount"];
+            /** @description Whether that account has already confirmed the address. */
+            confirmed: boolean;
+            /** @description Whether there are more than `others` lists. */
+            more: boolean;
+            /**
+             * @description The other accounts waiting on the same address, the latest first, up
+             *     to twenty.
+             */
+            others: components["schemas"]["PendingAccount"][];
+            /**
+             * @description Whether the link can still confirm. Expired or used, it can only ask
+             *     for another one.
+             */
+            usable: boolean;
+        };
         EmailResendRequest: {
             token: string;
+            /**
+             * @description The account to send a link for, when it is not the one the token was
+             *     issued for. Only with the token of a verification link.
+             */
+            username?: string | null;
         };
         EmailVerifyRequest: {
             token: string;
+            /**
+             * @description The account to confirm: the one the link was sent for, or another one
+             *     waiting on the same address.
+             */
+            username: string;
         };
         /**
          * @description A member of the team excluded from one workspace, as the list of
@@ -1282,6 +1341,12 @@ export interface components {
         PasswordResetRequest: {
             new_password: string;
             token: string;
+        };
+        /** @description An account waiting for its address to be confirmed. */
+        PendingAccount: {
+            /** Format: date-time */
+            created_at: string;
+            username: string;
         };
         /** @enum {string} */
         Platform: "htb" | "thm" | "root_me" | "ctftime" | "other";
@@ -1789,6 +1854,75 @@ export interface operations {
             };
         };
     };
+    email_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EmailPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description The account the link was sent for, and the others waiting on the same address */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailPreviewResponse"];
+                };
+            };
+            /** @description malformed_json or invalid_body: the body is not JSON, or could not be read */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description email_already_confirmed: another account confirmed the address first */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description unsupported_media_type: Content-Type is not application/json */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description validation_failed, invalid_body or token_invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnprocessableErrorResponse"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RateLimitedErrorResponse"];
+                };
+            };
+        };
+    };
     email_resend: {
         parameters: {
             query?: never;
@@ -1802,7 +1936,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Verification email resent */
+            /** @description Accepted: a mail goes out unless the address had too many today */
             202: {
                 headers: {
                     [name: string]: unknown;
@@ -1827,7 +1961,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description validation_failed, invalid_body or token_invalid */
+            /** @description validation_failed, invalid_body, token_invalid, or, for a handle, token_expired or token_consumed */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -1894,7 +2028,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description validation_failed, invalid_body, token_invalid, token_expired or token_consumed */
+            /** @description validation_failed, invalid_body, token_invalid (also for a username that does not hold the address), token_expired or token_consumed */
             422: {
                 headers: {
                     [name: string]: unknown;

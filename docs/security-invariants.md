@@ -233,8 +233,9 @@ has all of its addresses, and counted one by one they would be as many budgets.
 
 The invitation limits are per flow (team or workspace, by username or by
 address), each with one window per author and one per team or workspace.
-Under them sits one more, on the mailbox reached: three unsolicited mails a
-day, whoever causes them, invitations and sign-up notices counted together.
+Under them sits one more, on the mailbox reached: three invitations a day,
+whoever sends them. Sign-up mail has a count of its own, five a day, so that
+neither uses up the other's.
 That one never refuses the request, since a refusal would tell the author
 the address was being flooded: past it, or when it cannot be read, the
 request is answered as usual and only its mail is not sent. Its key holds
@@ -259,7 +260,7 @@ could fill it otherwise, and lock the victim out of signing in or of
 resetting their password. So the IP window comes first, then Turnstile, then
 that window: a sign-in counts against its identifier only once Turnstile has
 passed; a reset request spends its address window after Turnstile; a resend
-checks its IP window before the ones kept per token.
+spends the windows of the account only with a live token for it.
 
 ## Failing a sign-in on a name does not keep its owner out
 
@@ -305,14 +306,39 @@ spelling was a new count on the same account.
 
 ## An address is verified only from the mail sent to it
 
-`email/verify` accepts one thing: the link mailed to the address. A sign-in
+`email/verify` accepts one thing: a link mailed to the address. A sign-in
 on an unverified address answers with a token of another kind,
-`email_verification_resend`, valid for an hour, which `email/resend` accepts
-and `email/verify` never does. Knowing the password proves nothing about the
-mailbox: an account registered with someone else's address would otherwise
-verify it, and receive what is addressed to it, invitations included. The
-page the link opens verifies on a click, not on load, so a mail scanner that
-follows links does not spend it.
+`email_verification_resend`, which `email/resend` accepts and `email/verify`
+never does. Knowing the password proves nothing about the mailbox: an account
+registered with someone else's address would otherwise verify it, and receive
+what is addressed to it, invitations included.
+
+Anyone can register with anyone's address, so its owner can receive a link for
+an account they never created. Confirming it would lend their address to a
+stranger, so nothing is confirmed that was not named first:
+
+- the mail and the page give the name of the account, and say to confirm
+  nothing if it is not theirs;
+- opening the link only reads (`email/preview`), so a mail scanner that follows
+  links, or runs the page, confirms nothing. The confirmation is a click, and
+  `email/verify` requires the username that was on screen;
+- if other accounts wait on the address, the page lists them and preselects
+  none. The link proves the mailbox, which is all any of them needs, so it can
+  confirm any one of them, and none of another address.
+
+A mistake can be undone. The address is then the account's, so its owner asks
+for a reset, which replaces the password and ends every session (see
+[above](#a-password-is-written-in-one-place-and-sessions-follow-it)).
+
+Who asks for another mail decides what it is worth (`email/resend`). The handle
+proves a password: one mail, within its hour, under the daily cap on sign-up
+mail to the mailbox. Past the cap the answer is the same `202`, and no link is
+issued, because a new one ends the one before, which the mailbox may still
+have. A link that was received proves the mailbox, expired or used included: it
+can ask again, for any account waiting there, outside the cap. Otherwise others
+could keep the owner of an address out by using the cap up. Either way an
+account gets one link a minute and five an hour, counted on the account: a new
+token brings no new allowance.
 
 Every link that carries a token carries it in the fragment (`#token=`),
 which the browser never sends, so it stays out of every access log; a page
@@ -351,7 +377,7 @@ the answer's duration would not hold under load.
 Only the mailbox learns which case it was: an address nobody verified gets the
 verification link of the new account, a verified one gets a notice with plain
 links to sign in and to reset the password. Both count against the daily cap on
-unsolicited mail, checked before a link is issued.
+sign-up mail to one mailbox, checked before a link is issued.
 
 The first account to confirm an address keeps it, and the index decides between
 two at once. The others are told (`email_already_confirmed`) by a link that only

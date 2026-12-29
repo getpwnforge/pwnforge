@@ -3,7 +3,9 @@ import { api, endSession } from "@/lib/api";
 import { isUnauthorized, toApiError } from "@/lib/api-error";
 import type {
   ForgotPasswordPayload,
+  EmailPreview,
   EmailResendPayload,
+  EmailVerifyPayload,
   LoginPayload,
   RegisterPayload,
   ResetPasswordPayload,
@@ -51,12 +53,19 @@ export async function logout(): Promise<void> {
   await endSession(() => api.post("/auth/logout", null, { skipAuthRefresh: true }));
 }
 
+/** What the link of a verification mail would confirm. Confirms nothing. */
+export async function previewEmail(token: string): Promise<EmailPreview> {
+  const { data } = await api.post<EmailPreview>("/auth/email/preview", { token });
+  return data;
+}
+
 /**
- * Consumes an email verification token. Idempotent server-side, but does not
- * open a session — the account is verified, sign-in still happens separately.
+ * Confirms the named account with the token of a verification link. Idempotent
+ * server-side, but does not open a session — the account is verified, sign-in
+ * still happens separately.
  */
-export async function confirmEmail(token: string): Promise<void> {
-  await api.post("/auth/email/verify", { token });
+export async function confirmEmail(payload: EmailVerifyPayload): Promise<void> {
+  await api.post("/auth/email/verify", payload);
 }
 
 /** Requests a reset email without revealing whether the address exists. */

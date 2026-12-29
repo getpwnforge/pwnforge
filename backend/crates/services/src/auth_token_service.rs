@@ -125,6 +125,18 @@ pub async fn find_any<C: ConnectionTrait>(
         .ok_or(AuthTokenError::NotFound)
 }
 
+/// Whether a token just looked up could still be spent. Decides nothing:
+/// `consume` does.
+pub(crate) fn ensure_live(token: &auth_tokens::Model) -> Result<(), AuthTokenError> {
+    if token.used_at.is_some() {
+        return Err(AuthTokenError::Consumed);
+    }
+    if token.expires_at <= Utc::now() {
+        return Err(AuthTokenError::Expired);
+    }
+    Ok(())
+}
+
 /// Spends every unused token of `kind` for the user. Called by `issue`, so
 /// only one link per kind is live, and by `account_password::write`, inside
 /// its transaction, so no reset link survives a new password.

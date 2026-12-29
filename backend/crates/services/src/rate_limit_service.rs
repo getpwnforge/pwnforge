@@ -38,14 +38,14 @@ const RESET_IP_LIMIT: isize = 20;
 const RESET_WINDOW_SECS: i64 = 60 * 60;
 
 // --- Verification email resend ---
-// Two windows on the same key: a short one so the button cannot be hammered,
-// a long one so the daily volume stays bounded.
+// Two windows on the account: a short one so the button cannot be hammered, a
+// long one so the volume stays bounded. On the account and not on the token
+// asking, or each new token would come with fresh ones.
 const RESEND_BURST_LIMIT: isize = 1;
 const RESEND_BURST_WINDOW_SECS: i64 = 60;
 const RESEND_HOURLY_LIMIT: isize = 5;
 const RESEND_HOURLY_WINDOW_SECS: i64 = 60 * 60;
-// And one per IP, checked first: the token windows key on whatever string
-// the caller sends, so on their own every made-up token gets fresh ones.
+// And one per IP, checked first: it bounds the lookups of made-up tokens.
 const RESEND_IP_LIMIT: isize = 20;
 const RESEND_IP_WINDOW_SECS: i64 = 60 * 60;
 
@@ -130,6 +130,14 @@ const REFRESH_WINDOW_SECS: i64 = 15 * 60;
 // sent.
 const UNSOLICITED_MAIL_ADDRESS_LIMIT: isize = 3;
 const UNSOLICITED_MAIL_ADDRESS_WINDOW_SECS: i64 = 24 * 60 * 60;
+
+// --- Sign-up mail to one address ---
+// The verification link of a new account, a notice that the address already
+// has one, a link asked for again after a sign-in: anyone can cause them for any
+// address. Counted apart from the invitations, so that neither uses up the
+// other's.
+const SIGNUP_MAIL_ADDRESS_LIMIT: isize = 5;
+const SIGNUP_MAIL_ADDRESS_WINDOW_SECS: i64 = 24 * 60 * 60;
 
 // --- Contact confirmation to one address ---
 // Unsolicited too, since nothing says the visitor typed their own address, but
@@ -362,7 +370,7 @@ pub async fn check_password_reset(
     check_window(redis, &reset_ip_key(ip), RESET_IP_LIMIT, RESET_WINDOW_SECS).await
 }
 
-/// Verification resend, per IP, checked before the token windows.
+/// Verification resend, per IP, checked before the token is looked up.
 pub async fn check_email_resend_ip(
     redis: &mut ConnectionManager,
     ip: IpAddr,
@@ -406,28 +414,30 @@ pub async fn check_password_change(
     .await
 }
 
+/// Another verification link for one account, whatever token asked for it. The
+/// short window first: a request it refuses does not count in the long one.
 pub async fn check_email_resend(
     redis: &mut ConnectionManager,
-    token: &str,
+    user_id: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
-    let token_hash = hash_opaque_token(token);
-    let by_user = check_window(
+    let burst = check_window(
         redis,
-        &email_resend_key(&token_hash),
-        RESEND_HOURLY_LIMIT,
-        RESEND_HOURLY_WINDOW_SECS,
-    )
-    .await?;
-
-    let by_user_min = check_window(
-        redis,
-        &email_resend_burst_key(&token_hash),
+        &email_resend_burst_key(user_id),
         RESEND_BURST_LIMIT,
         RESEND_BURST_WINDOW_SECS,
     )
     .await?;
+    if matches!(burst, RateLimitDecision::Limited { .. }) {
+        return Ok(burst);
+    }
 
-    Ok(most_restrictive(by_user, by_user_min))
+    check_window(
+        redis,
+        &email_resend_key(user_id),
+        RESEND_HOURLY_LIMIT,
+        RESEND_HOURLY_WINDOW_SECS,
+    )
+    .await
 }
 
 pub async fn check_setup_attempt(
@@ -574,8 +584,7 @@ pub async fn check_workspace_invitation_by_email(
 }
 
 /// Whether one more unsolicited mail may go to `email` today: an invitation,
-/// from any team or workspace, or a sign-up notice (see
-/// `auth_service::register`), all counted together. Unlike the others this
+/// from any team or workspace, all counted together. Unlike the others this
 /// never refuses a request: the caller answers the same way either way and
 /// only skips the mail, so the answer never says whether the address was
 /// flooded. A Redis failure is the caller's to treat as a refusal, which
@@ -589,6 +598,23 @@ pub async fn check_unsolicited_mail_to_address(
         &unsolicited_mail_address_key(email),
         UNSOLICITED_MAIL_ADDRESS_LIMIT,
         UNSOLICITED_MAIL_ADDRESS_WINDOW_SECS,
+    )
+    .await
+}
+
+/// Whether one more sign-up mail may go to `email` today (see
+/// `auth_service::register`). Its own count, by mailbox as in
+/// `check_unsolicited_mail_to_address`, and never a refusal either. A Redis
+/// failure means no mail.
+pub async fn check_signup_mail_to_address(
+    redis: &mut ConnectionManager,
+    email: &str,
+) -> Result<RateLimitDecision, redis::RedisError> {
+    check_window(
+        redis,
+        &signup_mail_address_key(email),
+        SIGNUP_MAIL_ADDRESS_LIMIT,
+        SIGNUP_MAIL_ADDRESS_WINDOW_SECS,
     )
     .await
 }
@@ -731,12 +757,12 @@ fn password_change_key(user_id: Uuid) -> String {
     format!("ratelimit:password_change:user:{user_id}")
 }
 
-fn email_resend_key(token_hash: &str) -> String {
-    format!("ratelimit:resend:token:{token_hash}")
+fn email_resend_key(user_id: Uuid) -> String {
+    format!("ratelimit:resend:user:{user_id}")
 }
 
-fn email_resend_burst_key(token_hash: &str) -> String {
-    format!("ratelimit:resend:burst:token:{token_hash}")
+fn email_resend_burst_key(user_id: Uuid) -> String {
+    format!("ratelimit:resend:burst:user:{user_id}")
 }
 
 fn setup_ip_key(ip: IpAddr) -> String {
@@ -781,6 +807,14 @@ fn invite_scope_key(scope: &str, path: &str, scope_id: Uuid) -> String {
 fn unsolicited_mail_address_key(email: &str) -> String {
     format!(
         "ratelimit:mail:address:{}",
+        hash_opaque_token(&mailbox(email))
+    )
+}
+
+/// By mailbox and hashed, as above, under a name of its own.
+fn signup_mail_address_key(email: &str) -> String {
+    format!(
+        "ratelimit:mail:signup:{}",
         hash_opaque_token(&mailbox(email))
     )
 }

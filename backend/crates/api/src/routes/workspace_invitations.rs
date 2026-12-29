@@ -1096,7 +1096,13 @@ mod tests {
         )
         .await
         .expect("a verification token must be issued");
-        auth_service::verify_email(&db, &secret)
+        let username = users::Entity::find_by_id(newcomer)
+            .one(&db)
+            .await
+            .expect("the lookup must succeed")
+            .expect("the account")
+            .username;
+        auth_service::verify_email(&db, &secret, &username)
             .await
             .expect("the address verifies");
 

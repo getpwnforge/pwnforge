@@ -88,16 +88,20 @@ email.email_verification.title:
   fr: "Confirmez votre adresse email"
 
 email.email_verification.preheader:
-  en: "One click to activate your account. The link is valid for 24 hours."
-  fr: "Un clic pour activer votre compte. Le lien est valable 24 heures."
+  en: "An account named %{username} was created with this address."
+  fr: "Un compte nommé %{username} a été créé avec cette adresse."
 
 email.email_verification.body:
-  en: "Confirm this address to finish setting up your account."
-  fr: "Confirmez cette adresse pour terminer la création de votre compte."
+  en: "A PwnForge account named %{username} was created with this address. If you created it, open the link and confirm it."
+  fr: "Un compte PwnForge nommé %{username} a été créé avec cette adresse. Si c'est vous qui l'avez créé, ouvrez le lien et confirmez-le."
+
+email.email_verification.warning:
+  en: "If you do not recognize this account, do not confirm anything: without confirmation it is deleted within a few days."
+  fr: "Si vous ne reconnaissez pas ce compte, ne confirmez rien : sans confirmation, il est supprimé d'ici quelques jours."
 
 email.email_verification.cta:
-  en: "Confirm my address"
-  fr: "Confirmer mon adresse"
+  en: "See the account and confirm"
+  fr: "Voir le compte et confirmer"
 
 email.email_verification.expiry:
   en: "This link expires in 24 hours."

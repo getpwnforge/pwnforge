@@ -4,7 +4,10 @@ use crate::{
     entities::{user_emails, users},
 };
 use regex::Regex;
-use sea_orm::{entity::prelude::IpNetwork, prelude::DateTimeUtc};
+use sea_orm::{
+    entity::prelude::IpNetwork,
+    prelude::{DateTimeUtc, DateTimeWithTimeZone},
+};
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 use uuid::Uuid;
@@ -184,11 +187,48 @@ pub struct PasswordChangeRequest {
     pub new_password: String,
 }
 
+/// Asks what a verification link would confirm.
+#[derive(Deserialize, Validate, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmailPreviewRequest {
+    /// The token of the link, usable or not.
+    #[validate(length(min = 1, max = 128))]
+    pub token: String,
+}
+
+/// An account waiting for its address to be confirmed.
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct PendingAccount {
+    pub username: String,
+    #[schema(value_type = String, format = DateTime)]
+    pub created_at: DateTimeWithTimeZone,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct EmailPreviewResponse {
+    /// The account the link was sent for.
+    pub account: PendingAccount,
+    /// Whether that account has already confirmed the address.
+    pub confirmed: bool,
+    /// Whether the link can still confirm. Expired or used, it can only ask
+    /// for another one.
+    pub usable: bool,
+    /// The other accounts waiting on the same address, the latest first, up
+    /// to twenty.
+    pub others: Vec<PendingAccount>,
+    /// Whether there are more than `others` lists.
+    pub more: bool,
+}
+
 #[derive(Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EmailVerifyRequest {
     #[validate(length(min = 1, max = 128))]
     pub token: String,
+    /// The account to confirm: the one the link was sent for, or another one
+    /// waiting on the same address.
+    #[validate(length(min = 1, max = 32))]
+    pub username: String,
 }
 
 #[derive(Deserialize, Validate, utoipa::ToSchema)]
@@ -196,4 +236,8 @@ pub struct EmailVerifyRequest {
 pub struct EmailResendRequest {
     #[validate(length(min = 1, max = 128))]
     pub token: String,
+    /// The account to send a link for, when it is not the one the token was
+    /// issued for. Only with the token of a verification link.
+    #[validate(length(min = 1, max = 32))]
+    pub username: Option<String>,
 }
