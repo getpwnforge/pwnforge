@@ -1,34 +1,20 @@
 //! Verifying an address creates no team: an account starts with none, and a
 //! solo workspace, which belongs to its owner through `owner_id`, needs none.
 //!
-//! Real Postgres: verification is a transaction over several tables. CI
-//! provisions the instance and sets `DATABASE_URL`; locally the dev compose
-//! exposes one.
+//! Real Postgres: verification is a transaction over several tables. The
+//! services come from `test_env`.
 
 use domain::dto::workspace::{CreateWorkspaceInput, Membership, WorkspaceMode, WorkspaceType};
 use domain::entities::{teams, user_emails, users};
 use domain::types::{AccentColor, TokenKind};
-use migration::MigratorTrait;
-use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Database, DatabaseConnection, EntityTrait, QueryFilter, Set,
-};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use services::{auth_service, auth_token_service, team_service, workspace_service};
 use uuid::Uuid;
 
-async fn connect() -> DatabaseConnection {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge".to_owned());
+#[path = "common/shared.rs"]
+mod shared;
 
-    let db = Database::connect(url)
-        .await
-        .expect("a Postgres instance must be reachable (see the module docs)");
-
-    migration::Migrator::up(&db, None)
-        .await
-        .expect("migrations must apply");
-
-    db
-}
+use shared::connect;
 
 #[tokio::test]
 async fn verifying_an_address_creates_no_team_and_the_account_can_work_solo() {

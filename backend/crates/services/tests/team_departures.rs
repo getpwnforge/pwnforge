@@ -14,8 +14,7 @@
 //! The races at the end hold a row another connection needs, and wait until
 //! Postgres reports the other side waiting on it: no fixed delay.
 //!
-//! Every test works in a throwaway database. CI provisions the instance and
-//! sets `DATABASE_URL`; locally the dev compose exposes one.
+//! Every test works in a throwaway database. The services come from `test_env`.
 
 use std::sync::Arc;
 
@@ -159,7 +158,7 @@ async fn fixture(db: &DatabaseConnection, role: TeamRole) -> Fixture {
 }
 
 async fn redis() -> ConnectionManager {
-    let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
+    let url = test_env::redis_url();
     ConnectionManager::new(redis::Client::open(url).expect("a valid Redis URL"))
         .await
         .expect("a Redis instance must be reachable")

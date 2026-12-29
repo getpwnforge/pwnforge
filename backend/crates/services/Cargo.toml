@@ -60,5 +60,6 @@ infer = { version = "0.22.0", default-features = false }
 [dev-dependencies]
 # The rotation race test needs a real Postgres: concurrent UPDATE visibility is
 # exactly the behaviour under test, so a mock would only assert our assumptions
-# about it. CI already provisions the database; this runs the schema into it.
+# about it. This runs the schema into the one the tests are given.
 migration = { path = "../migration" }
+test-env = { path = "../test-env" }

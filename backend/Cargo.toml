@@ -8,6 +8,7 @@ members = [
     "crates/seed",
     "crates/ws-pubsub",
     "crates/services",
+    "crates/test-env",
 ]
 
 [workspace.package]

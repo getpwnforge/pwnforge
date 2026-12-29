@@ -7,13 +7,9 @@
 //! paged `ListObjectsV2` terminates - and a double would only assert our
 //! assumptions about S3 instead of S3 itself.
 //!
-//! Locally the dev compose provides one:
+//! The store comes from `test_env`. To run these alone:
 //!
-//!   docker compose -f docker-compose.dev.yml up -d garage garage-init
-//!   PWNFORGE_S3_ENDPOINT=http://127.0.0.1:3900 cargo test -p services --test object_storage
-//!
-//! The variables come from `.env`; only the endpoint has to be overridden,
-//! since the value there is the in-network `http://garage:3900`.
+//!   make test-backend ARGS='-p services --test object_storage'
 
 use services::storage_service::{
     AvatarKind, AvatarSize, Bucket, ObjectStore, S3Store, StorageError, avatar_key, avatar_prefix,

@@ -4,8 +4,7 @@
 //!
 //! Each test works in a throwaway database of its own, migrated up to the
 //! migration before this one, because a row breaking the new rule can only be
-//! written under the previous check. CI provisions the instance and sets
-//! `DATABASE_URL`; locally the dev compose exposes one.
+//! written under the previous check. The services come from `test_env`.
 
 use domain::entities::{users, workspaces};
 use migration::MigratorTrait;

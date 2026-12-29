@@ -1,8 +1,8 @@
 //! The windows of a sign-in, counted by Redis itself: attempts sent together
 //! must not all read the count of the first.
 //!
-//! Needs a real Redis, for the scripts it runs. CI sets REDIS_URL; locally the
-//! dev compose exposes one.
+//! Needs a real Redis, for the scripts it runs. The services come from
+//! `test_env`.
 
 use std::net::{IpAddr, Ipv6Addr};
 
@@ -20,8 +20,8 @@ use uuid::Uuid;
 mod config;
 
 async fn connect() -> ConnectionManager {
-    let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
-    let client = redis::Client::open(url).expect("REDIS_URL must be a valid Redis URL");
+    let url = test_env::redis_url();
+    let client = redis::Client::open(url).expect("the test Redis URL must be valid");
     ConnectionManager::new(client)
         .await
         .expect("a Redis instance must be reachable")

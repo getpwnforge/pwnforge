@@ -3,15 +3,14 @@
 //! entry, and the request's late fill, which only takes an empty entry, can
 //! no longer put the active state back.
 //!
-//! A real Postgres and a real Redis: what is under test is `SET NX` against
-//! a write that came first. Every test works on an account of its own. CI
-//! provides both; locally `make test-backend` points at the dev compose.
+//! A real Postgres and a real Redis: what is under test is `SET NX` against a
+//! write that came first. Every test works on an account of its own. The
+//! services come from `test_env`.
 
 use domain::entities::users;
-use migration::MigratorTrait;
 use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
-use sea_orm::{ActiveModelTrait, Database, DatabaseConnection, Set};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use services::admin_service::{self, DeletionKind, DeletionRequest};
 use services::audit_service::AuditContext;
 use services::auth_service::AuthError;
@@ -21,26 +20,17 @@ use uuid::Uuid;
 
 #[path = "common/config.rs"]
 mod config;
+#[path = "common/shared.rs"]
+mod shared;
 #[path = "common/storage.rs"]
 mod storage;
 
 use config::config;
-
-async fn connect() -> DatabaseConnection {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge".to_owned());
-    let db = Database::connect(url)
-        .await
-        .expect("a Postgres instance must be reachable (see the module docs)");
-    migration::Migrator::up(&db, None)
-        .await
-        .expect("migrations must apply");
-    db
-}
+use shared::connect;
 
 async fn connect_redis() -> ConnectionManager {
-    let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
-    let client = redis::Client::open(url).expect("REDIS_URL must be a valid Redis URL");
+    let url = test_env::redis_url();
+    let client = redis::Client::open(url).expect("the test Redis URL must be valid");
     ConnectionManager::new(client)
         .await
         .expect("a Redis instance must be reachable")

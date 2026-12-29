@@ -1,9 +1,8 @@
 //! Integration test for the `avatar_version` migration, both directions.
 //!
 //! Needs a real Postgres: what is under test is DDL, and the point of `down()`
-//! is that it actually runs against a database that already has the column.
-//! CI provisions the instance and sets `DATABASE_URL`; locally the dev compose
-//! exposes one.
+//! is that it actually runs against a database that already has the column. The
+//! services come from `test_env`.
 //!
 //! `down()` is exercised rather than merely present. A migration whose `down()`
 //! has never run is a migration that does not roll back: the usual failures -
@@ -13,7 +12,7 @@
 //! ## Why this creates its own database
 //!
 //! Rolling a migration back is destructive, and `cargo test` runs this crate's
-//! test binaries **in parallel** against one `DATABASE_URL`. Doing it in place
+//! test binaries **in parallel** against one database. Doing it in place
 //! would drop a column out from under `team_invitations` and
 //! `session_rotation` while they are mid-run, and the failure would land on
 //! them rather than here. So this creates a throwaway database, migrates it

@@ -6,8 +6,7 @@
 //! would "pass" purely because the author remembered to shadow it by hand.
 //! The same reasoning as `team_invitations.rs`, which has the longer note.
 //!
-//! CI provisions the instance and sets `DATABASE_URL`; locally the dev compose
-//! exposes one.
+//! The services come from `test_env`.
 //!
 //! These run in autocommit and leave their rows behind, same as the other
 //! integration tests here.
@@ -17,25 +16,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use domain::dto::team::TeamRole;
 use domain::dto::workspace::{EffectiveMember, Membership};
 use domain::entities::{team_members, teams, users, workspace_members, workspaces};
-use migration::MigratorTrait;
-use sea_orm::{ActiveModelTrait, Database, DatabaseConnection, Set};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use services::workspace_service::{self, WorkspaceError};
 use uuid::Uuid;
 
-async fn connect() -> DatabaseConnection {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge".to_owned());
+#[path = "common/shared.rs"]
+mod shared;
 
-    let db = Database::connect(url)
-        .await
-        .expect("a Postgres instance must be reachable (see the module docs)");
-
-    migration::Migrator::up(&db, None)
-        .await
-        .expect("migrations must apply");
-
-    db
-}
+use shared::connect;
 
 /// A distinct suffix per call, so rows from one test never collide with
 /// another's on the UNIQUE columns (`users.username`, `workspaces.slug`).

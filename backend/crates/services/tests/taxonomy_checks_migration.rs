@@ -2,9 +2,8 @@
 //! `categories` and `tags`: what an existing row reads once it applies, what
 //! each check admits and refuses, `down()`, and the ablation of each check.
 //!
-//! Works in a throwaway database migrated up to the migration before this
-//! one. CI provisions the instance and sets `DATABASE_URL`; locally the dev
-//! compose exposes one.
+//! Works in a throwaway database migrated up to the migration before this one.
+//! The services come from `test_env`.
 
 use migration::{MigratorTrait, SchemaManager};
 use sea_orm::sea_query::{Alias, Expr, Query};

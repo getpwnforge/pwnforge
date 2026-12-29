@@ -93,8 +93,11 @@ never sees the change. Both are destructive and prompt for three seconds first.
 ## Running tests
 
 ```bash
-# Backend, against the dev stack
+# Backend, on services started for the run
 make test-backend
+
+# Part of it: ARGS goes to `cargo test`
+make test-backend ARGS='-p services --test team_invitations'
 
 # Frontend
 pnpm test
@@ -112,12 +115,19 @@ shared query cache, both storages and the address bar. Test files are type
 checked on their own (`tsconfig.test.json`), so their types never reach the
 application code.
 
-Use `make test-backend` rather than `cargo test` directly. Parts of the suite
-talk to a real Postgres, Redis and object store, and the target starts them,
-loads the root `.env` and points the endpoints at the host. A bare `cargo test`
-reads none of that and fails on a missing variable, which reads like a bad
-value rather than a file nothing opened. `make test` runs this plus the
-frontend half.
+### Backend tests
+
+Parts of the suite talk to a real Postgres, Redis and object store. `make
+test-backend` starts them for the run (`docker-compose.test.yml`), on free
+ports and with nothing written to disk, and removes them at the end, failure
+and Ctrl-C included. The development stack need not be running, and its
+database, Redis and buckets are never touched.
+
+The tests find these services in `PWNFORGE_TEST_*` variables of their own
+(`crates/test-env`). They never read `DATABASE_URL` or the other variables of
+the application, nor `.env`, and have no default: under a bare `cargo test`,
+those that need a service fail and say which command to run. A new test asks
+`test_env` for its services too. `make test` runs this plus the frontend half.
 
 ## API types
 

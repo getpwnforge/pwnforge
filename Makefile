@@ -51,47 +51,26 @@ reset-db:
 reset-storage:
 	COMPOSE_FILE=$(COMPOSE_FILE) ./ops/scripts/reset-storage.sh
 
-## test-backend: Run the backend suite against the dev stack
+## test-backend: Run the backend suite on throwaway services (ARGS=... for part of it)
 #
-# Four things have to be true before `cargo test` passes from a clone, and
-# none of them is legible from the failure you get when they are not:
+# Starts a Postgres, a Redis and a Garage of its own (docker-compose.test.yml),
+# runs `cargo test` against them and removes them, failure and Ctrl-C included.
+# The development stack is not used and need not be running, and `.env` is not
+# read: see ops/test-backend.sh.
 #
-#   1. The root `.env` has to be loaded. cargo does not read it and the test
-#      harnesses only call `std::env::var`, so a run from `backend/` sees none
-#      of it. The failure names the missing variable, which reads like a bad
-#      value rather than a file nothing ever opened.
-#   2. `PWNFORGE_S3_ENDPOINT` in `.env` is the in-network address, and has to
-#      be. It is a deployment setting there, with provider presets spelling out
-#      real AWS and R2 endpoints, so it cannot also be the host address. From
-#      the host it is 127.0.0.1, which is this target's job to say.
-#   3. `garage-init` is a one-shot behind the `garage` profile that provisions
-#      the buckets and the access key. A plain `up -d` skips it and leaves a
-#      Garage node with neither.
-#   4. cargo has to run from `backend/`. rustup picks the toolchain from the
-#      current directory, not from `--manifest-path`, so a run from the root
-#      ignores backend/rust-toolchain.toml and uses the default toolchain,
-#      which then trips over `rust-version` or, worse, quietly tests with a
-#      different compiler than CI and the image. Every cargo call in this file
-#      changes directory for that reason.
+# ARGS replaces the default arguments of `cargo test --all-features`:
+#   make test-backend ARGS='-p services --test team_invitations'
 #
-# Only the endpoints are rewritten here; passwords, buckets and the region all
-# come from `.env`, so changing one needs no edit in this file.
+# Every cargo call in this file changes directory first: rustup picks the
+# toolchain from the current directory, not from `--manifest-path`, so a run
+# from the root would ignore backend/rust-toolchain.toml.
 test-backend:
-	@echo "Starting the services the suite talks to..."
-	@docker compose -f $(COMPOSE_FILE) up -d --wait db redis garage
-	@docker compose -f $(COMPOSE_FILE) up garage-init
-	@echo "Running backend tests..."
-	@set -a; . ./.env; set +a; \
-	 DATABASE_URL=$$(printf '%s' "$$DATABASE_URL" | sed 's|@db:|@127.0.0.1:|'); \
-	 REDIS_URL=$$(printf '%s' "$$REDIS_URL" | sed 's|@redis:|@127.0.0.1:|'); \
-	 PWNFORGE_S3_ENDPOINT=http://127.0.0.1:3900; \
-	 export DATABASE_URL REDIS_URL PWNFORGE_S3_ENDPOINT; \
-	 cd backend && cargo test --all-features --no-fail-fast
+	@./ops/test-backend.sh $(ARGS)
 
 ## test: Launch the test suite for backend and frontend
 #
-# Delegates the backend half rather than calling cargo directly: run bare, it
-# hits all three traps described above.
+# Delegates the backend half rather than calling cargo directly: run bare, the
+# tests that need a service have none and fail.
 test: test-backend
 	@echo "Running frontend tests..."
 	cd frontend && pnpm test

@@ -1,10 +1,9 @@
 //! Integration tests for refresh-token rotation under concurrency.
 //!
-//! These need a real Postgres. The property under test *is* the visibility of
-//! a conditional `UPDATE` between two overlapping transactions, so a mock would
+//! These need a real Postgres. The property under test *is* the visibility of a
+//! conditional `UPDATE` between two overlapping transactions, so a mock would
 //! assert our assumptions about the database rather than the database itself.
-//! CI provisions the instance and sets `DATABASE_URL`; locally the dev compose
-//! exposes one.
+//! The services come from `test_env`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -14,30 +13,19 @@ use tokio::sync::Barrier;
 use domain::dto::auth::{IssuedSession, SessionContext};
 use domain::entities::{instance_audit_logs, refresh_tokens};
 use domain::types::AuditAction;
-use migration::MigratorTrait;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Database, DatabaseConnection, EntityTrait, PaginatorTrait,
-    QueryFilter, Set,
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
+    Set,
 };
 use services::session_service::{self, SessionError};
 use services::token_service;
 use uuid::Uuid;
 
-async fn connect() -> DatabaseConnection {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge".to_owned());
+#[path = "common/shared.rs"]
+mod shared;
 
-    let db = Database::connect(url)
-        .await
-        .expect("a Postgres instance must be reachable (see the module docs)");
-
-    migration::Migrator::up(&db, None)
-        .await
-        .expect("migrations must apply");
-
-    db
-}
+use shared::connect;
 
 /// Inserts a throwaway account to hang sessions off. `refresh_tokens.user_id`
 /// is a foreign key, so the rows under test need a real owner.

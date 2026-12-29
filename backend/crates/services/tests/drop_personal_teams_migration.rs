@@ -3,10 +3,9 @@
 //! `down()`, which restores the schema and not the data.
 //!
 //! Each test works in a throwaway database of its own, migrated up to the
-//! migration before this one, the last point where `teams.personal` exists.
-//! The entity no longer has that column, so teams are written with a
-//! statement of their own. CI provisions the instance and sets
-//! `DATABASE_URL`; locally the dev compose exposes one.
+//! migration before this one, the last point where `teams.personal` exists. The
+//! entity no longer has that column, so teams are written with a statement of
+//! their own. The services come from `test_env`.
 
 use chrono::{Duration, Utc};
 use domain::entities::{users, workspace_favorites, workspaces};

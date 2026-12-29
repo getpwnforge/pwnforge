@@ -1,7 +1,6 @@
-//! Throwaway databases, for the tests that need a state the shared database
-//! is past (an instance not set up yet, a schema behind its last migration)
-//! or that must see no rows but their own. CI provisions the instance and
-//! sets `DATABASE_URL`; locally the dev compose exposes one.
+//! Throwaway databases, for the tests that need a state the shared database is
+//! past (an instance not set up yet, a schema behind its last migration) or
+//! that must see no rows but their own. The services come from `test_env`.
 //!
 //! Included with `#[path]` by the tests that use it, rather than through one
 //! `common` module: each test binary compiles what it includes, and an unused
@@ -11,8 +10,7 @@ use sea_orm::{ConnectionTrait, Database, DatabaseConnection};
 use uuid::Uuid;
 
 pub fn base_url() -> String {
-    std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge".to_owned())
+    test_env::database_url()
 }
 
 /// Swaps the database name in a connection URL, keeping everything else.
@@ -23,7 +21,7 @@ pub fn base_url() -> String {
 fn with_database(url: &str, database: &str) -> String {
     let (prefix, _old) = url
         .rsplit_once('/')
-        .expect("DATABASE_URL must contain a database name");
+        .expect("the database URL must contain a database name");
 
     format!("{prefix}/{database}")
 }
@@ -33,7 +31,7 @@ async fn admin_connection() -> DatabaseConnection {
     // safe to issue CREATE/DROP DATABASE from.
     Database::connect(with_database(&base_url(), "postgres"))
         .await
-        .expect("a Postgres instance must be reachable (see the module docs)")
+        .expect("the test Postgres must be reachable")
 }
 
 /// Runs `body` against a fresh, empty database and drops it afterwards, even

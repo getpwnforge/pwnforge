@@ -5,9 +5,8 @@
 //! this migration is history and still runs on every fresh database, so it
 //! stays tested at its own point: a throwaway database migrated up to just
 //! before it, where `teams.personal` still exists. The entity no longer has
-//! that column, so the teams are written with a statement of their own. CI
-//! provisions the instance and sets `DATABASE_URL`; locally the dev compose
-//! exposes one.
+//! that column, so the teams are written with a statement of their own. The
+//! services come from `test_env`.
 
 use domain::dto::team::TeamRole;
 use domain::entities::users;

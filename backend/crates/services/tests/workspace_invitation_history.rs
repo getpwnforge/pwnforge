@@ -4,20 +4,18 @@
 //! pending one is never purged. Also the lock that makes an acceptance the
 //! only answer an invitation gets.
 //!
-//! Real Postgres: the rules are `WHERE` clauses, constraints and row locks.
-//! CI provisions the instance and sets `DATABASE_URL`; locally the dev
-//! compose exposes one. Rows are left behind, as in the other tests on the
-//! shared database.
+//! Real Postgres: the rules are `WHERE` clauses, constraints and row locks. The
+//! services come from `test_env`. Rows are left behind, as in the other tests
+//! on the shared database.
 
 use chrono::{DateTime, Duration, Utc};
 use domain::dto::workspace::{InvitationStatus, Membership};
 use domain::entities::{
     team_members, teams, user_emails, users, workspace_invitations, workspace_members, workspaces,
 };
-use migration::MigratorTrait;
 use sea_orm::{
-    ActiveModelTrait, ConnectionTrait, Database, DatabaseConnection, DbBackend, EntityTrait, Set,
-    Statement, TransactionTrait,
+    ActiveModelTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, Set, Statement,
+    TransactionTrait,
 };
 use services::background::Shutdown;
 use services::workspace_invitation_service::{
@@ -27,17 +25,10 @@ use services::workspace_service::MemberWrite;
 use services::{token_service, workspace_service};
 use uuid::Uuid;
 
-async fn connect() -> DatabaseConnection {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge".to_owned());
-    let db = Database::connect(url)
-        .await
-        .expect("a Postgres instance must be reachable (see the module docs)");
-    migration::Migrator::up(&db, None)
-        .await
-        .expect("migrations must apply");
-    db
-}
+#[path = "common/shared.rs"]
+mod shared;
+
+use shared::connect;
 
 fn unique(prefix: &str) -> String {
     format!("{prefix}-{}", Uuid::now_v7().simple())

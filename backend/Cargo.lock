@@ -24,6 +24,7 @@ dependencies = [
  "serde_json",
  "services",
  "tabled",
+ "test-env",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -159,6 +160,7 @@ dependencies = [
  "serde",
  "serde_json",
  "services",
+ "test-env",
  "thiserror",
  "time",
  "tokio",
@@ -3989,6 +3991,7 @@ dependencies = [
  "sha1",
  "sha2 0.11.0",
  "subtle",
+ "test-env",
  "thiserror",
  "time",
  "tokio",
@@ -4450,6 +4453,10 @@ dependencies = [
  "rustix",
  "windows-sys 0.52.0",
 ]
+
+[[package]]
+name = "test-env"
+version = "0.1.0"
 
 [[package]]
 name = "testing_table"

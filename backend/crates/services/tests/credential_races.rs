@@ -12,7 +12,6 @@ use chrono::Utc;
 use domain::dto::auth::{LoggedInUser, LoginRequest, SessionContext};
 use domain::entities::{auth_tokens, refresh_tokens, user_emails, users};
 use domain::types::{RevokedReason, TokenKind};
-use migration::MigratorTrait;
 use redis::aio::ConnectionManager;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
@@ -29,28 +28,21 @@ use uuid::Uuid;
 mod config;
 #[path = "common/lock_waits.rs"]
 mod lock_waits;
+#[path = "common/shared.rs"]
+mod shared;
+
+use shared::connect;
 
 const PASSWORD: &str = "Correct-horse-battery-9!";
 const NEXT_PASSWORD: &str = "Another-password-42!";
 
 fn database_url() -> String {
-    std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge".to_owned())
-}
-
-async fn connect() -> DatabaseConnection {
-    let db = sea_orm::Database::connect(database_url())
-        .await
-        .expect("a Postgres instance must be reachable (see the module docs)");
-    migration::Migrator::up(&db, None)
-        .await
-        .expect("migrations must apply");
-    db
+    test_env::database_url()
 }
 
 async fn connect_redis() -> ConnectionManager {
-    let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
-    let client = redis::Client::open(url).expect("REDIS_URL must be a valid Redis URL");
+    let url = test_env::redis_url();
+    let client = redis::Client::open(url).expect("the test Redis URL must be valid");
     ConnectionManager::new(client)
         .await
         .expect("a Redis instance must be reachable")

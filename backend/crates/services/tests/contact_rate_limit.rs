@@ -6,9 +6,7 @@
 //! A real Redis, made to fail on one key: the limiter starts with INCR, and
 //! INCR refuses a key that holds something other than an integer. No closed
 //! port: a `ConnectionManager` connects when it is built, so it cannot be
-//! handed over already broken. CI provides the instance (`REDIS_URL` is set
-//! for `cargo test` in ci.yml); locally `make test-backend` points at the dev
-//! compose.
+//! handed over already broken. The services come from `test_env`.
 
 use domain::dto::contact::ContactRequest;
 use domain::types::ContactCategory;
@@ -28,8 +26,8 @@ mod config;
 use address::{fresh_ip, ip_bucket};
 
 async fn connect_redis() -> ConnectionManager {
-    let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
-    let client = redis::Client::open(url).expect("REDIS_URL must be a valid Redis URL");
+    let url = test_env::redis_url();
+    let client = redis::Client::open(url).expect("the test Redis URL must be valid");
 
     ConnectionManager::new(client)
         .await
@@ -69,10 +67,7 @@ async fn a_limiter_that_cannot_answer_refuses_the_message() {
         .await
         .expect("SET must answer");
 
-    let db =
-        Database::connect(std::env::var("DATABASE_URL").unwrap_or_else(|_| {
-            "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge".to_owned()
-        }))
+    let db = Database::connect(test_env::database_url())
         .await
         .expect("a Postgres instance must be reachable");
     let request = ContactRequest {

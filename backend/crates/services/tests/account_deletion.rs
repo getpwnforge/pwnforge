@@ -224,10 +224,8 @@ fn ctx() -> AuditContext {
 
 /// `admin_service::delete_user`, the way the admin CLI calls it.
 async fn delete(db: &DatabaseConnection, user: Uuid, kind: DeletionKind) -> Result<(), AdminError> {
-    let client = redis::Client::open(
-        std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned()),
-    )
-    .expect("REDIS_URL must be a valid Redis URL");
+    let client =
+        redis::Client::open(test_env::redis_url()).expect("the test Redis URL must be valid");
     let mut redis = ConnectionManager::new(client)
         .await
         .expect("a Redis instance must be reachable");

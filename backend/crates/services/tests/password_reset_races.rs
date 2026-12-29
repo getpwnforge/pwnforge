@@ -1,11 +1,11 @@
 //! The reset link against what can happen around it: its expiry, a forced
 //! reset by an administrator, and the time the request for it takes.
 //!
-//! A real Postgres, and for the request a real Redis: what is under test is
-//! the order of locks and statements between overlapping transactions. The
-//! tests that need one transaction to wait on another find the wait in
-//! `pg_stat_activity` rather than sleeping a guessed amount. CI provides
-//! both; locally `make test-backend` points at the dev compose.
+//! A real Postgres, and for the request a real Redis: what is under test is the
+//! order of locks and statements between overlapping transactions. The tests
+//! that need one transaction to wait on another find the wait in
+//! `pg_stat_activity` rather than sleeping a guessed amount. The services come
+//! from `test_env`.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
@@ -14,11 +14,10 @@ use chrono::Utc;
 use domain::dto::auth::SessionContext;
 use domain::entities::{auth_tokens, user_emails, users};
 use domain::types::TokenKind;
-use migration::MigratorTrait;
 use redis::aio::ConnectionManager;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, Database, DatabaseConnection, DbBackend,
-    EntityTrait, QueryFilter, Set, Statement, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait,
+    QueryFilter, Set, Statement, TransactionTrait,
 };
 use services::audit_service::AuditContext;
 use services::auth_service::{self, AuthError};
@@ -30,22 +29,14 @@ use uuid::Uuid;
 
 #[path = "common/config.rs"]
 mod config;
+#[path = "common/shared.rs"]
+mod shared;
 
-async fn connect() -> DatabaseConnection {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge".to_owned());
-    let db = Database::connect(url)
-        .await
-        .expect("a Postgres instance must be reachable (see the module docs)");
-    migration::Migrator::up(&db, None)
-        .await
-        .expect("migrations must apply");
-    db
-}
+use shared::connect;
 
 async fn connect_redis() -> ConnectionManager {
-    let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
-    let client = redis::Client::open(url).expect("REDIS_URL must be a valid Redis URL");
+    let url = test_env::redis_url();
+    let client = redis::Client::open(url).expect("the test Redis URL must be valid");
     ConnectionManager::new(client)
         .await
         .expect("a Redis instance must be reachable")

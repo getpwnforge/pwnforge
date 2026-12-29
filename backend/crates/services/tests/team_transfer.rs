@@ -8,8 +8,8 @@
 //! environment. It resolves the slug and the account, then calls this
 //! function, so the refusals it shares with the route are the ones below.
 //!
-//! Each test works in a throwaway database of its own. CI provisions the
-//! instance and sets `DATABASE_URL`; locally the dev compose exposes one.
+//! Each test works in a throwaway database of its own. The services come from
+//! `test_env`.
 
 use chrono::Utc;
 use domain::dto::team::TeamRole;

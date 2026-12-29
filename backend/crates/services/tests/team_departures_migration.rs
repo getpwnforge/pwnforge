@@ -2,8 +2,7 @@
 //! `departed_workspace_restrictions`: what the two tables refuse, the indexes
 //! the cascades read, and `down()`.
 //!
-//! Works in a throwaway database. CI provisions the instance and sets
-//! `DATABASE_URL`; locally the dev compose exposes one.
+//! Works in a throwaway database. The services come from `test_env`.
 
 use domain::entities::{departed_workspace_restrictions, team_departures, teams, workspaces};
 use migration::MigratorTrait;

@@ -84,7 +84,7 @@ mod tests {
     use uuid::Uuid;
 
     use crate::test_support::{
-        MailSink, SentMail, app_with_config, create_team, create_user, db, env_or, fresh_ip,
+        MailSink, SentMail, app_with_config, create_team, create_user, db, fresh_ip,
     };
 
     async fn contact(config: Config, email: &str) -> (StatusCode, Value) {
@@ -176,8 +176,8 @@ mod tests {
     }
 
     async fn redis() -> redis::aio::ConnectionManager {
-        let client = redis::Client::open(env_or("REDIS_URL", "redis://127.0.0.1:6379"))
-            .expect("REDIS_URL must be valid");
+        let client =
+            redis::Client::open(test_env::redis_url()).expect("the test Redis URL must be valid");
         redis::aio::ConnectionManager::new(client)
             .await
             .expect("a Redis instance must be reachable")

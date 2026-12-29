@@ -5,7 +5,7 @@
 //! process environment: `set_var` is only sound while no other thread reads
 //! it, and the test harness runs every test of a binary on its own thread.
 //! Every variable `from_env` validates is set here, so the outcome does not
-//! depend on the `.env` that `make test-backend` exports.
+//! depend on what the shell exports.
 
 use services::config::Config;
 

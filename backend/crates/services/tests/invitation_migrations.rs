@@ -5,8 +5,8 @@
 //!
 //! Each test works in a throwaway database of its own, migrated up to just
 //! before the migration under test. Rows are written with statements: the
-//! entities describe the schema after all three. CI provisions the instance
-//! and sets `DATABASE_URL`; locally the dev compose exposes one.
+//! entities describe the schema after all three. The services come from
+//! `test_env`.
 
 use chrono::{DateTime, Duration, Utc};
 use migration::MigratorTrait;

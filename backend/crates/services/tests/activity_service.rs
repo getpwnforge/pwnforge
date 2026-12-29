@@ -2,35 +2,26 @@
 //! the service can write is admitted by the table's checks and reads back as
 //! written, a name that merely contains the word "flag" included.
 //!
-//! Runs against the shared dev database; every row is the test's own. CI
-//! provisions the instance and sets `DATABASE_URL`; locally the dev compose
-//! exposes one.
+//! Runs against the shared test database; every row is the test's own. The
+//! services come from `test_env`.
 
 use std::collections::BTreeSet;
 
 use chrono::{TimeZone, Utc};
 use domain::dto::challenge::ChallengeStatus;
 use domain::entities::{activity_log, users, workspaces};
-use migration::MigratorTrait;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Database, DatabaseConnection, EntityTrait, QueryFilter, Set,
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set,
     TransactionTrait,
 };
 use serde_json::json;
 use services::activity_service::{self, ActivityEvent, ChallengeField};
 use uuid::Uuid;
 
-async fn connect() -> DatabaseConnection {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge".to_owned());
-    let db = Database::connect(url)
-        .await
-        .expect("a Postgres instance must be reachable (see the module docs)");
-    migration::Migrator::up(&db, None)
-        .await
-        .expect("migrations must apply");
-    db
-}
+#[path = "common/shared.rs"]
+mod shared;
+
+use shared::connect;
 
 /// A solo workspace and its owner, the actor of every line.
 async fn workspace(db: &DatabaseConnection) -> (Uuid, Uuid) {

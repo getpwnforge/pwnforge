@@ -7,33 +7,21 @@
 //! The inputs are built from JSON on purpose, so the three states of a PATCH
 //! field (absent, null, value) go through the real `deserialize_some`.
 //!
-//! CI provisions the instance and sets `DATABASE_URL`; locally the dev compose
-//! exposes one.
+//! The services come from `test_env`.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use domain::dto::workspace::UpdateWorkspaceInput;
 use domain::entities::{users, workspaces};
-use migration::MigratorTrait;
-use sea_orm::{ActiveModelTrait, Database, DatabaseConnection, EntityTrait, Set};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use serde_json::{Value, json};
 use services::workspace_service::{self, WorkspaceError};
 use uuid::Uuid;
 
-async fn connect() -> DatabaseConnection {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge".to_owned());
+#[path = "common/shared.rs"]
+mod shared;
 
-    let db = Database::connect(url)
-        .await
-        .expect("a Postgres instance must be reachable (see the module docs)");
-
-    migration::Migrator::up(&db, None)
-        .await
-        .expect("migrations must apply");
-
-    db
-}
+use shared::connect;
 
 fn unique_suffix() -> String {
     static COUNTER: AtomicU32 = AtomicU32::new(0);

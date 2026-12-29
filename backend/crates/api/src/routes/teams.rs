@@ -1783,11 +1783,8 @@ mod tests {
         let app = app(&db).await;
         let captain = create_user(&db).await;
         let (team_id, _) = team_with(&db, captain, &[]).await;
-        let client = redis::Client::open(crate::test_support::env_or(
-            "REDIS_URL",
-            "redis://127.0.0.1:6379",
-        ))
-        .expect("REDIS_URL must be valid");
+        let client =
+            redis::Client::open(test_env::redis_url()).expect("the test Redis URL must be valid");
         let mut redis = redis::aio::ConnectionManager::new(client)
             .await
             .expect("a Redis instance must be reachable");

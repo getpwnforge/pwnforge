@@ -5,17 +5,15 @@
 //! created.
 //!
 //! A real Postgres and a real Redis, made to fail on one key as in
-//! `contact_rate_limit.rs`: INCR refuses a key that holds something other
-//! than an integer. CI provides both; locally `make test-backend` points at
-//! the dev compose.
+//! `contact_rate_limit.rs`: INCR refuses a key that holds something other than
+//! an integer. The services come from `test_env`.
 
 use domain::dto::team::{CreateInvitationRequest, TeamRole};
 use domain::dto::workspace::{CreateWorkspaceInvitationRequest, GuestRole};
 use domain::entities::{team_members, teams, users, workspace_invitations, workspaces};
-use migration::MigratorTrait;
 use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
-use sea_orm::{ActiveModelTrait, Database, DatabaseConnection, EntityTrait, Set};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use services::invitation_service::MailOutcome;
 use services::rate_limit_service::{self, RateLimitDecision};
 use services::{team_service, token_service, workspace_invitation_service};
@@ -23,22 +21,14 @@ use uuid::Uuid;
 
 #[path = "common/config.rs"]
 mod config;
+#[path = "common/shared.rs"]
+mod shared;
 
-async fn connect() -> DatabaseConnection {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge".to_owned());
-    let db = Database::connect(url)
-        .await
-        .expect("a Postgres instance must be reachable (see the module docs)");
-    migration::Migrator::up(&db, None)
-        .await
-        .expect("migrations must apply");
-    db
-}
+use shared::connect;
 
 async fn connect_redis() -> ConnectionManager {
-    let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
-    let client = redis::Client::open(url).expect("REDIS_URL must be a valid Redis URL");
+    let url = test_env::redis_url();
+    let client = redis::Client::open(url).expect("the test Redis URL must be valid");
     ConnectionManager::new(client)
         .await
         .expect("a Redis instance must be reachable")

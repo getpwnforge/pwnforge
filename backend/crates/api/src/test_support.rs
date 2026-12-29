@@ -1,8 +1,8 @@
 // crates/api/src/test_support.rs
 //
 // Shared fixtures for the tests that drive the real router. Every helper
-// creates rows of its own: the dev database is shared and grows with each
-// run, so a test must only ever assert on what it created.
+// creates rows of its own: the tests share one database and run in parallel,
+// so a test must only ever assert on what it created.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -92,20 +92,16 @@ pub(crate) async fn avatar_status(
         .status()
 }
 
-pub(crate) fn env_or(key: &str, fallback: &str) -> String {
-    std::env::var(key).unwrap_or_else(|_| fallback.to_owned())
-}
-
 pub(crate) fn storage_config() -> StorageConfig {
+    let test = test_env::object_storage();
     StorageConfig {
-        endpoint: Some(env_or("PWNFORGE_S3_ENDPOINT", "http://127.0.0.1:9000")),
-        region: env_or("PWNFORGE_S3_REGION", "us-east-1"),
-        access_key_id: env_or("PWNFORGE_S3_ACCESS_KEY_ID", "pwnforge-app"),
-        secret_access_key: std::env::var("PWNFORGE_S3_SECRET_ACCESS_KEY")
-            .expect("PWNFORGE_S3_SECRET_ACCESS_KEY must be set; see crates/services/tests/object_storage.rs"),
+        endpoint: Some(test.endpoint),
+        region: test.region,
+        access_key_id: test.access_key_id,
+        secret_access_key: test.secret_access_key,
         force_path_style: true,
-        bucket_attachments: env_or("PWNFORGE_S3_BUCKET_ATTACHMENTS", "pwnforge-attachments"),
-        bucket_avatars: env_or("PWNFORGE_S3_BUCKET_AVATARS", "pwnforge-avatars"),
+        bucket_attachments: test.bucket_attachments,
+        bucket_avatars: test.bucket_avatars,
         key_prefix: None,
         public_base_url: None,
     }
@@ -162,10 +158,7 @@ pub(crate) const MIGRATION_LOCK_KEY: i64 = 0x7077_6e66_6f72_6761;
 /// advisory lock serialises it - across runtimes and across processes,
 /// which a Rust-side mutex could not do.
 pub(crate) async fn db() -> sea_orm::DatabaseConnection {
-    let url = env_or(
-        "DATABASE_URL",
-        "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge",
-    );
+    let url = test_env::database_url();
     let db = Database::connect(&url)
         .await
         .expect("a Postgres instance must be reachable");
@@ -268,16 +261,16 @@ async fn build_app(
 ) -> axum::Router {
     let db = db.clone();
 
-    let redis_url = env_or("REDIS_URL", "redis://127.0.0.1:6379");
+    let redis_url = test_env::redis_url();
     let mut redis = redis::aio::ConnectionManager::new(
-        redis::Client::open(redis_url).expect("REDIS_URL must be valid"),
+        redis::Client::open(redis_url).expect("the test Redis URL must be valid"),
     )
     .await
     .expect("a Redis instance must be reachable");
 
     // Reachability is not usability, and the constructor above only
-    // proves the former: a Redis started with `requirepass`, which the dev
-    // compose does, accepts the connection and then refuses every command
+    // proves the former: a Redis started with `requirepass`, as the test one
+    // is, accepts the connection and then refuses every command
     // with NOAUTH. Without this PING the first sign of trouble is the rate
     // limiter answering 503, asserted against an expected 200 hundreds of
     // lines below, naming neither Redis nor the variable that is wrong.
@@ -286,9 +279,8 @@ async fn build_app(
         .query_async::<String>(&mut redis)
         .await
         .expect(
-            "Redis must answer PING; if this is NOAUTH the URL needs the \
-             password, as REDIS_URL=redis://:$REDIS_PASSWORD@127.0.0.1:6379 \
-             (see .env.example)",
+            "Redis must answer PING; if this is NOAUTH, PWNFORGE_TEST_REDIS_URL \
+             needs the password",
         );
 
     let storage = ObjectStore::S3(S3Store::new(&config.storage));
@@ -528,7 +520,7 @@ pub(crate) async fn request_as(
 fn with_database(url: &str, database: &str) -> String {
     let (prefix, _old) = url
         .rsplit_once('/')
-        .expect("DATABASE_URL must contain a database name");
+        .expect("the database URL must contain a database name");
     format!("{prefix}/{database}")
 }
 
@@ -560,10 +552,7 @@ where
     F: FnOnce(sea_orm::DatabaseConnection) -> Fut,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    let base = env_or(
-        "DATABASE_URL",
-        "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge",
-    );
+    let base = test_env::database_url();
     let admin = Database::connect(with_database(&base, "postgres"))
         .await
         .expect("a Postgres instance must be reachable");

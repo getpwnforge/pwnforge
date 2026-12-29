@@ -5,10 +5,9 @@
 //!
 //! Every test works in a throwaway database: the setup needs an instance that
 //! has not run it, which the shared database is past. The race is ordered
-//! through the unique index: the competing account is inserted in a
-//! transaction left open, the setup's insert waits on it, and the commit
-//! decides. CI provisions the instance and sets `DATABASE_URL`; locally the
-//! dev compose exposes one.
+//! through the unique index: the competing account is inserted in a transaction
+//! left open, the setup's insert waits on it, and the commit decides. The
+//! services come from `test_env`.
 
 use domain::dto::setup::{SetupRequest, ValidateAdminRequest};
 use domain::entities::{instance_settings, user_emails, users};

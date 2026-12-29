@@ -2,9 +2,9 @@
 //! `teams.members_can_create_workspaces`: what an existing team reads once it
 //! applies, the length check, and `down()`.
 //!
-//! Works in a throwaway database migrated up to the migration before this
-//! one, so a team can exist before the columns do. CI provisions the instance
-//! and sets `DATABASE_URL`; locally the dev compose exposes one.
+//! Works in a throwaway database migrated up to the migration before this one,
+//! so a team can exist before the columns do. The services come from
+//! `test_env`.
 
 use migration::MigratorTrait;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};

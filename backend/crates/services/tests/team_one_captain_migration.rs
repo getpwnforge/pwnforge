@@ -4,9 +4,8 @@
 //!
 //! Each test works in a throwaway database of its own, migrated up to the
 //! migration before this one, because a team with two Captains, or an
-//! invitation granting the role, can only be written before it. CI
-//! provisions the instance and sets `DATABASE_URL`; locally the dev compose
-//! exposes one.
+//! invitation granting the role, can only be written before it. The services
+//! come from `test_env`.
 
 use domain::entities::{team_members, users};
 use migration::MigratorTrait;

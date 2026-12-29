@@ -1,10 +1,9 @@
 //! The slots the services share, all held by the test: what each flow that
 //! needs one then answers.
 //!
-//! A binary of its own, since the slots are the process's: a test holding
-//! them would refuse the work of every other one beside it. For the same
-//! reason only one test here holds the Argon2 ones. CI provisions Postgres
-//! and Redis and sets their URLs; locally the dev compose exposes them.
+//! A binary of its own, since the slots are the process's: a test holding them
+//! would refuse the work of every other one beside it. For the same reason only
+//! one test here holds the Argon2 ones. The services come from `test_env`.
 
 use std::time::{Duration, Instant};
 
@@ -53,7 +52,7 @@ async fn take_all(slots: &'static WorkSlots) -> Vec<Permit> {
 }
 
 async fn redis() -> ConnectionManager {
-    let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
+    let url = test_env::redis_url();
     ConnectionManager::new(redis::Client::open(url).expect("a valid Redis URL"))
         .await
         .expect("a Redis instance must be reachable")

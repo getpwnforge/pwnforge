@@ -31,6 +31,7 @@ tower-http = { version = "0.7.1", features = ["cors", "timeout"] }
 tower = { version = "0.5.3", features = ["limit"] }
 
 [dev-dependencies]
+test-env = { path = "../test-env" }
 # `util` only, for `ServiceExt::oneshot`: the avatar permission tests drive the
 # real router rather than calling the handlers, because the thing under test is
 # the status code a client actually receives.

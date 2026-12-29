@@ -1,9 +1,8 @@
 //! The migration that creates `object_purge_queue`: its defaults, its
 //! checks, and a `down()` that refuses while the queue holds rows.
 //!
-//! Works in a throwaway database migrated up to the migration before this
-//! one. CI provisions the instance and sets `DATABASE_URL`; locally the dev
-//! compose exposes one.
+//! Works in a throwaway database migrated up to the migration before this one.
+//! The services come from `test_env`.
 
 use domain::entities::object_purge_queue;
 use migration::{MigratorTrait, SchemaManager};

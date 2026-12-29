@@ -2,10 +2,9 @@
 //! end-of-event rules, the solve state machine, input checks, assignments,
 //! the feed, atomicity, and the races the row locks settle.
 //!
-//! Runs against the shared dev database, except the atomicity test, which
-//! needs a trigger no other test may see and gets a throwaway database. Every
-//! row is the test's own. CI provisions the instance and sets
-//! `DATABASE_URL`; locally the dev compose exposes one.
+//! Runs against the shared test database, except the atomicity test, which needs
+//! a trigger no other test may see and gets a throwaway database. Every row is
+//! the test's own. The services come from `test_env`.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -22,9 +21,8 @@ use domain::entities::{
 use migration::MigratorTrait;
 use sea_orm::sea_query::{LockType, OnConflict};
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::Unchanged, ColumnTrait, ConnectionTrait, Database,
-    DatabaseConnection, DbBackend, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
-    Statement, TransactionTrait,
+    ActiveModelTrait, ActiveValue::Unchanged, ColumnTrait, ConnectionTrait, DatabaseConnection,
+    DbBackend, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set, Statement, TransactionTrait,
 };
 use serde_json::{Value, json};
 use services::activity_service::{self, ActivityEvent};
@@ -36,22 +34,18 @@ use uuid::Uuid;
 mod lock_waits;
 #[path = "common/scratch.rs"]
 mod scratch;
+#[path = "common/shared.rs"]
+mod shared;
 
 use lock_waits::{backend_pid, reaches_lock, single_connection};
 use scratch::in_scratch_database;
 
 fn url() -> String {
-    std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge".to_owned())
+    test_env::database_url()
 }
 
 async fn connect() -> DatabaseConnection {
-    let db = Database::connect(url())
-        .await
-        .expect("a Postgres instance must be reachable (see the module docs)");
-    migration::Migrator::up(&db, None)
-        .await
-        .expect("migrations must apply");
+    let db = shared::connect().await;
     ensure_categories(&db).await;
     db
 }

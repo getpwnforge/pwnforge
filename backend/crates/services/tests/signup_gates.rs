@@ -4,8 +4,8 @@
 //!
 //! Each test works in a throwaway database: the first needs an instance that
 //! has not run its setup, which the shared database may be past, and neither
-//! may write to the settings or the lists of the shared one. CI provisions
-//! the instance and sets `DATABASE_URL`; locally the dev compose exposes one.
+//! may write to the settings or the lists of the shared one. The services come
+//! from `test_env`.
 
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -50,10 +50,8 @@ fn registration(tag: &str) -> RegisterRequest {
 }
 
 async fn register(db: &DatabaseConnection, request: RegisterRequest) -> Result<(), AuthError> {
-    let redis = redis::Client::open(
-        std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned()),
-    )
-    .expect("REDIS_URL must be a valid Redis URL");
+    let redis =
+        redis::Client::open(test_env::redis_url()).expect("the test Redis URL must be valid");
     let redis = ConnectionManager::new(redis)
         .await
         .expect("a Redis instance must be reachable");

@@ -3,9 +3,8 @@
 //! the composite key keeps a challenge in its workspace, the cascades,
 //! `down()`, and the ablation of each check.
 //!
-//! Works in a throwaway database migrated up to the migration before this
-//! one. CI provisions the instance and sets `DATABASE_URL`; locally the dev
-//! compose exposes one.
+//! Works in a throwaway database migrated up to the migration before this one.
+//! The services come from `test_env`.
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use migration::{MigratorTrait, SchemaManager};

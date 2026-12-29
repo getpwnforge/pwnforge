@@ -1,0 +1,127 @@
+# What the backend suite runs against: a Postgres, a Redis and an object store
+# of its own, apart from the development stack and its data.
+#
+# Started and removed by ops/test-backend.sh (`make test-backend`), which
+# generates the passwords and names one project per run. Nothing here is
+# written to disk: every data directory is a tmpfs, gone with its container.
+# That also covers the volumes the images declare, which Docker would
+# otherwise create as anonymous ones.
+#
+# Ports: Docker picks free ones, on the loopback interface, so a run disturbs
+# neither the development stack nor another run.
+services:
+  db:
+    labels: [dev.pwnforge.test]
+    image: postgres:18-alpine
+    # The data does not outlive the run, so nothing waits for a disk.
+    # 300 connections: every test opens a pool of its own, and they run in
+    # parallel.
+    command:
+      - postgres
+      - -c
+      - log_error_verbosity=terse
+      - -c
+      - max_connections=300
+      - -c
+      - fsync=off
+      - -c
+      - synchronous_commit=off
+      - -c
+      - full_page_writes=off
+    restart: "no"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER, SETGID, SETUID, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      POSTGRES_USER: pwnforge
+      POSTGRES_PASSWORD: ${TEST_POSTGRES_PASSWORD:?run make test-backend}
+      POSTGRES_DB: pwnforge_test
+    ports:
+      - "127.0.0.1::5432"
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      # Over TCP: the server the image starts for its own setup listens on the
+      # socket only, and would pass for the real one.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U pwnforge -d pwnforge_test"]
+      interval: 1s
+      timeout: 5s
+      retries: 60
+    deploy:
+      resources:
+        limits:
+          # The tmpfs counts: the databases are in it.
+          memory: 2g
+
+  redis:
+    labels: [dev.pwnforge.test]
+    image: redis:7-alpine
+    restart: "no"
+    # The image's own redis user, as in docker-compose.yml: started as root,
+    # the entrypoint takes /data over, which needs a capability dropped here.
+    user: "999:1000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command:
+      - redis-server
+      - --requirepass
+      - ${TEST_REDIS_PASSWORD:?run make test-backend}
+      - --save
+      - ""
+    environment:
+      REDISCLI_AUTH: ${TEST_REDIS_PASSWORD}
+    ports:
+      - "127.0.0.1::6379"
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 1s
+      timeout: 5s
+      retries: 60
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+
+  garage:
+    labels: [dev.pwnforge.test]
+    image: dxflrs/garage:v2.4.1
+    restart: "no"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "127.0.0.1::3900"
+    volumes:
+      - ${TEST_GARAGE_CONFIG:?run make test-backend}:/etc/garage.toml:ro
+    tmpfs:
+      - /var/lib/garage/meta
+      - /var/lib/garage/data
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: 1s
+      timeout: 5s
+      retries: 60
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+
+  # Creates the buckets and the key, then exits.
+  garage-init:
+    image: python:3.13-alpine
+    profiles: ["init"]
+    restart: "no"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      GARAGE_ADMIN_URL: http://garage:3903
+      PWNFORGE_GARAGE_CAPACITY: 1G
+      PWNFORGE_S3_ACCESS_KEY_ID: ${TEST_S3_ACCESS_KEY_ID:?run make test-backend}
+      PWNFORGE_S3_SECRET_ACCESS_KEY: ${TEST_S3_SECRET_ACCESS_KEY:?run make test-backend}
+      PWNFORGE_S3_BUCKET_ATTACHMENTS: pwnforge-test-attachments
+      PWNFORGE_S3_BUCKET_AVATARS: pwnforge-test-avatars
+    command: ["python3", "/init/bootstrap.py"]
+    volumes:
+      - ./ops/garage/bootstrap.py:/init/bootstrap.py:ro
+      - ${TEST_GARAGE_CONFIG:?run make test-backend}:/etc/garage.toml:ro

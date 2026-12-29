@@ -2,9 +2,8 @@
 //!
 //! These talk to a real Redis rather than a mock: `check_window` leans on
 //! INCR/EXPIRE/TTL semantics, and a hand-rolled mock would assert our
-//! assumptions about Redis instead of Redis itself. CI provides the instance
-//! (`REDIS_URL` is set for `cargo test` in ci.yml); locally the dev compose
-//! exposes one on the default port.
+//! assumptions about Redis instead of Redis itself. The services come from
+//! `test_env`.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -27,14 +26,14 @@ const REGISTER_IP_LIMIT: u32 = 30;
 const REGISTER_WINDOW_SECS: u64 = 60 * 60;
 
 async fn connect_redis() -> ConnectionManager {
-    let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
-    let client = redis::Client::open(url).expect("REDIS_URL must be a valid Redis URL");
+    let url = test_env::redis_url();
+    let client = redis::Client::open(url).expect("the test Redis URL must be valid");
 
     let mut conn = ConnectionManager::new(client)
         .await
         .expect("a Redis instance must be reachable");
 
-    // The dev compose sets `requirepass`, so a bare `redis://host:port` is
+    // The test Redis sets `requirepass`, so a bare `redis://host:port` is
     // refused with NOAUTH. CI's service has no password and works as-is.
     //
     // This has to be a command, not just the constructor above: that one
@@ -45,9 +44,8 @@ async fn connect_redis() -> ConnectionManager {
         .query_async::<String>(&mut conn)
         .await
         .expect(
-            "Redis must answer PING; if this is NOAUTH the URL needs the \
-             password, as REDIS_URL=redis://:$REDIS_PASSWORD@127.0.0.1:6379 \
-             (see .env.example)",
+            "Redis must answer PING; if this is NOAUTH, PWNFORGE_TEST_REDIS_URL \
+             needs the password",
         );
 
     conn

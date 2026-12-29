@@ -1,8 +1,7 @@
 //! The migration that makes an address unique once verified, and its
 //! `down()`, which has to choose between the accounts that share one.
 //!
-//! Works in a throwaway database. CI provisions the instance and sets
-//! `DATABASE_URL`; locally the dev compose exposes one.
+//! Works in a throwaway database. The services come from `test_env`.
 
 use domain::entities::{user_emails, users};
 use migration::MigratorTrait;

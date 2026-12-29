@@ -3,12 +3,11 @@
 //! the second of two removals in flight sees the first and refuses to leave
 //! the instance with no administrator.
 //!
-//! Each test works in a throwaway database: the count spans every account,
-//! and the shared database holds the administrators of other tests. Each
-//! one stops a removal right after its count, on a row the test holds, then
-//! starts a second: without the lock, both would count two administrators.
-//! CI provisions the instance and sets `DATABASE_URL`; locally the dev
-//! compose exposes one.
+//! Each test works in a throwaway database: the count spans every account, and
+//! the shared database holds the administrators of other tests. Each one stops
+//! a removal right after its count, on a row the test holds, then starts a
+//! second: without the lock, both would count two administrators. The services
+//! come from `test_env`.
 
 use domain::entities::users;
 use migration::MigratorTrait;
@@ -73,10 +72,8 @@ async fn demote(db: DatabaseConnection, user: Uuid) -> Result<(), AdminError> {
 
 /// `admin_service::delete_user`, the way the admin CLI calls it.
 async fn delete(db: DatabaseConnection, user: Uuid, kind: DeletionKind) -> Result<(), AdminError> {
-    let client = redis::Client::open(
-        std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned()),
-    )
-    .expect("REDIS_URL must be a valid Redis URL");
+    let client =
+        redis::Client::open(test_env::redis_url()).expect("the test Redis URL must be valid");
     let mut redis = ConnectionManager::new(client)
         .await
         .expect("a Redis instance must be reachable");

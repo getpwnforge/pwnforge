@@ -7,31 +7,19 @@
 //! field of the row is valid, so the error can only come from that one
 //! constraint, and the test checks it is named.
 //!
-//! These need a real Postgres: `MockDatabase` evaluates no constraint. CI
-//! provisions the instance and sets `DATABASE_URL`; locally the dev compose
-//! exposes one.
+//! These need a real Postgres: `MockDatabase` evaluates no constraint. The
+//! services come from `test_env`.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use domain::entities::{users, workspaces};
-use migration::MigratorTrait;
-use sea_orm::{ActiveModelTrait, Database, DatabaseConnection, Set, TransactionTrait};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, Set, TransactionTrait};
 use uuid::Uuid;
 
-async fn connect() -> DatabaseConnection {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge".to_owned());
+#[path = "common/shared.rs"]
+mod shared;
 
-    let db = Database::connect(url)
-        .await
-        .expect("a Postgres instance must be reachable (see the module docs)");
-
-    migration::Migrator::up(&db, None)
-        .await
-        .expect("migrations must apply");
-
-    db
-}
+use shared::connect;
 
 fn unique_suffix() -> String {
     static COUNTER: AtomicU32 = AtomicU32::new(0);

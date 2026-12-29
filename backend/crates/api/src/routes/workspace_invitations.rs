@@ -346,7 +346,7 @@ async fn reject_invitation_by_id(
 mod tests {
     use crate::test_support::{
         add_team_member, app, avatar_status, create_solo_workspace, create_team,
-        create_team_workspace, create_user, db, env_or, request_as, suspend, unique, upload_avatar,
+        create_team_workspace, create_user, db, request_as, suspend, unique, upload_avatar,
     };
     use axum::http::StatusCode;
     use chrono::{Duration, Utc};
@@ -543,8 +543,8 @@ mod tests {
     }
 
     async fn redis() -> redis::aio::ConnectionManager {
-        let client = redis::Client::open(env_or("REDIS_URL", "redis://127.0.0.1:6379"))
-            .expect("REDIS_URL must be valid");
+        let client =
+            redis::Client::open(test_env::redis_url()).expect("the test Redis URL must be valid");
         redis::aio::ConnectionManager::new(client)
             .await
             .expect("a Redis instance must be reachable")

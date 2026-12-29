@@ -2,9 +2,8 @@
 //! workspace route, made inside a write's own transaction, on the workspace
 //! row read `FOR SHARE`.
 //!
-//! Runs against the shared dev database; every row is the test's own. CI
-//! provisions the instance and sets `DATABASE_URL`; locally the dev compose
-//! exposes one.
+//! Runs against the shared test database; every row is the test's own. The
+//! services come from `test_env`.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -12,29 +11,20 @@ use std::time::Duration;
 use domain::dto::team::TeamRole;
 use domain::dto::workspace::Membership;
 use domain::entities::{team_members, teams, users, workspace_members, workspaces};
-use migration::MigratorTrait;
-use sea_orm::{ActiveModelTrait, Database, DatabaseConnection, Set, TransactionTrait};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, Set, TransactionTrait};
 use services::workspace_service::{self, WorkspaceError};
 use uuid::Uuid;
 
 #[path = "common/lock_waits.rs"]
 mod lock_waits;
+#[path = "common/shared.rs"]
+mod shared;
 
 use lock_waits::{backend_pid, reaches_lock, single_connection};
+use shared::connect;
 
 fn url() -> String {
-    std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge".to_owned())
-}
-
-async fn connect() -> DatabaseConnection {
-    let db = Database::connect(url())
-        .await
-        .expect("a Postgres instance must be reachable (see the module docs)");
-    migration::Migrator::up(&db, None)
-        .await
-        .expect("migrations must apply");
-    db
+    test_env::database_url()
 }
 
 fn unique_suffix() -> String {

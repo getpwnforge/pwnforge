@@ -9,8 +9,7 @@
 //! nothing would still "pass". Same reasoning as `team_invitations.rs`, which
 //! has the longer note.
 //!
-//! CI provisions the instance and sets `DATABASE_URL`; locally the dev compose
-//! exposes one.
+//! The services come from `test_env`.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -20,28 +19,15 @@ use domain::entities::{
     departed_workspace_restrictions, team_members, teams, users, workspace_favorites,
     workspace_members, workspaces,
 };
-use migration::MigratorTrait;
-use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Database, DatabaseConnection, EntityTrait, QueryFilter, Set,
-};
+use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use services::workspace_service::WorkspaceError;
 use services::{permissions_service, team_service, workspace_service};
 use uuid::Uuid;
 
-async fn connect() -> DatabaseConnection {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge".to_owned());
+#[path = "common/shared.rs"]
+mod shared;
 
-    let db = Database::connect(url)
-        .await
-        .expect("a Postgres instance must be reachable (see the module docs)");
-
-    migration::Migrator::up(&db, None)
-        .await
-        .expect("migrations must apply");
-
-    db
-}
+use shared::connect;
 
 fn unique_suffix() -> String {
     static COUNTER: AtomicU32 = AtomicU32::new(0);

@@ -10,35 +10,23 @@
 //! address verified when it is read or answered, and nothing ever accepts it
 //! on their behalf, verifying the address included.
 //!
-//! CI provisions the instance and sets `DATABASE_URL`; locally the dev compose
-//! exposes one. These run in autocommit and leave their rows behind, which is
-//! fine against a test database.
+//! The services come from `test_env`. These run in autocommit and leave their
+//! rows behind, which is fine against a test database.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use chrono::{Duration, Utc};
 use domain::entities::{team_invitations, team_members, teams, user_emails, users};
 use domain::types::TokenKind;
-use migration::MigratorTrait;
-use sea_orm::{ActiveModelTrait, Database, DatabaseConnection, EntityTrait, Set};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use services::team_service::{self, TeamError};
 use services::{auth_service, auth_token_service, token_service};
 use uuid::Uuid;
 
-async fn connect() -> DatabaseConnection {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge".to_owned());
+#[path = "common/shared.rs"]
+mod shared;
 
-    let db = Database::connect(url)
-        .await
-        .expect("a Postgres instance must be reachable (see the module docs)");
-
-    migration::Migrator::up(&db, None)
-        .await
-        .expect("migrations must apply");
-
-    db
-}
+use shared::connect;
 
 /// A distinct suffix per call, so rows from one test never collide with
 /// another's on the UNIQUE columns (`users.username`, `teams.slug`).

@@ -2,9 +2,9 @@
 //! every existing workspace and every new one, the length check, a `down()`
 //! that refuses while a flag is encrypted, and the ablation of the check.
 //!
-//! Works in a throwaway database migrated up to the migration before this
-//! one, so workspaces can exist before the column does. CI provisions the
-//! instance and sets `DATABASE_URL`; locally the dev compose exposes one.
+//! Works in a throwaway database migrated up to the migration before this one,
+//! so workspaces can exist before the column does. The services come from
+//! `test_env`.
 
 use migration::{MigratorTrait, SchemaManager};
 use sea_orm::sea_query::{Alias, Expr, ExprTrait, Query};

@@ -681,15 +681,14 @@ mod tests {
     use uuid::Uuid;
 
     use crate::test_support::{
-        app, app_with_config, config, cookie_for, db, env_or, fresh_ip, ip_bucket, request_as,
-        unique,
+        app, app_with_config, config, cookie_for, db, fresh_ip, ip_bucket, request_as, unique,
     };
 
     const PASSWORD: &str = "a-long-test-password-1!";
 
     async fn redis() -> redis::aio::ConnectionManager {
-        let client = redis::Client::open(env_or("REDIS_URL", "redis://127.0.0.1:6379"))
-            .expect("REDIS_URL must be valid");
+        let client =
+            redis::Client::open(test_env::redis_url()).expect("the test Redis URL must be valid");
         redis::aio::ConnectionManager::new(client)
             .await
             .expect("a Redis instance must be reachable")

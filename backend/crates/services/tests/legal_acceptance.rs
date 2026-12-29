@@ -2,10 +2,9 @@
 //! acceptance is already the submitted version gets no new row, whether the
 //! request comes again later or twice at once.
 //!
-//! A real Postgres: two requests at once are ordered by a row lock, and a
-//! mock would only assert what we believe about it. Every test works on an
-//! account of its own. CI provisions the instance and sets `DATABASE_URL`;
-//! locally the dev compose exposes one.
+//! A real Postgres: two requests at once are ordered by a row lock, and a mock
+//! would only assert what we believe about it. Every test works on an account
+//! of its own. The services come from `test_env`.
 
 use domain::dto::auth::SessionContext;
 use domain::dto::legal::LegalAcceptanceInput;
@@ -13,28 +12,19 @@ use domain::entities::{legal_acceptances, users};
 use domain::legal::{
     AcceptanceMethod, CURRENT_PRIVACY_VERSION, CURRENT_TERMS_VERSION, LegalDocument,
 };
-use migration::MigratorTrait;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, Database, DatabaseConnection, DbBackend,
-    EntityTrait, QueryFilter, Set, Statement, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait,
+    QueryFilter, Set, Statement, TransactionTrait,
 };
 use services::legal_service;
 use uuid::Uuid;
 
 #[path = "common/locks.rs"]
 mod locks;
+#[path = "common/shared.rs"]
+mod shared;
 
-async fn connect() -> DatabaseConnection {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgresql://pwnforge:changeme@127.0.0.1:5432/pwnforge".to_owned());
-    let db = Database::connect(url)
-        .await
-        .expect("a Postgres instance must be reachable (see the module docs)");
-    migration::Migrator::up(&db, None)
-        .await
-        .expect("migrations must apply");
-    db
-}
+use shared::connect;
 
 async fn create_user(db: &DatabaseConnection) -> Uuid {
     let id = Uuid::now_v7();

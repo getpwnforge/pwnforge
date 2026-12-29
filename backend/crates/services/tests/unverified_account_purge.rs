@@ -6,9 +6,8 @@
 //! account, and the audit entry names the account by id only.
 //!
 //! Every test works in a throwaway database: the purge deletes every account
-//! that matches, and the shared database holds the accounts of other tests,
-//! and of whoever develops on it. CI provisions the instance and sets
-//! `DATABASE_URL`; locally the dev compose exposes one.
+//! that matches, and the shared database holds the accounts of other tests, and
+//! of whoever develops on it. The services come from `test_env`.
 
 use chrono::{Duration, Utc};
 use domain::dto::auth::SessionContext;

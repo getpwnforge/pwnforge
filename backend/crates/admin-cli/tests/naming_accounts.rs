@@ -2,8 +2,7 @@
 //! has seen it. Runs the built binary, with no terminal, as a script would.
 //!
 //! In this crate because cargo only gives a test the path of the binaries of
-//! its own package. CI provisions Postgres and Redis and sets their URLs;
-//! locally the dev compose exposes them.
+//! its own package. The services come from `test_env`.
 
 use std::process::{Command, Stdio};
 
@@ -50,10 +49,16 @@ impl Cli {
     }
 
     /// Runs the command, its mails going to the log.
+    ///
+    /// With this environment and no other, and from a directory `.env` is not
+    /// found from: the binary looks for one from where it runs upwards, and
+    /// would complete its configuration with the development services.
     fn run(&self, args: &[&str]) -> Outcome {
-        let redis = std::env::var("REDIS_URL").unwrap_or("redis://127.0.0.1:6379".to_owned());
+        let redis = test_env::redis_url();
         let output = Command::new(env!("CARGO_BIN_EXE_pwnforge-admin"))
             .args(args)
+            .env_clear()
+            .current_dir(std::env::temp_dir())
             .env("DATABASE_URL", &self.database_url)
             .env("REDIS_URL", redis)
             .env("PUBLIC_URL", "http://localhost")
