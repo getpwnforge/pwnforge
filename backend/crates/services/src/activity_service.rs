@@ -12,12 +12,12 @@
 //! payload is a struct with fixed keys. `ck_activity_log_no_flag` is the
 //! database's tripwire behind this, not the guarantee.
 //!
-//! A line outlives what it is about. So those about a note hold ids alone, and
-//! not its title: a flag typed there would stay in the feed once the note is
-//! deleted, with no way to take it out.
+//! A line outlives what it is about. So those about a note or a file hold ids
+//! alone, and neither its title nor its name: a flag typed there would stay in
+//! the feed once the note or the file is deleted, with no way to take it out.
 //!
-//! The events of challenges, tags and notes exist here; `attachment.added` and
-//! `member.joined` come with the lots that write them.
+//! The events of challenges, tags, notes and attachments exist here;
+//! `member.joined` comes with the lot that writes it.
 
 use std::collections::BTreeSet;
 
@@ -45,8 +45,9 @@ pub enum ChallengeField {
     Flag,
 }
 
-/// One line of a workspace's feed. The id of the challenge, of the tag or of
-/// the note becomes the row's `target_id`, not part of the payload.
+/// One line of a workspace's feed. The id of the challenge, of the tag, of the
+/// note or of the attachment becomes the row's `target_id`, not part of the
+/// payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActivityEvent {
     /// The name and category the challenge had then, so the line stays
@@ -122,6 +123,16 @@ pub enum ActivityEvent {
         challenge_id: Uuid,
         author_id: Option<Uuid>,
     },
+    AttachmentAdded {
+        attachment_id: Uuid,
+        challenge_id: Uuid,
+    },
+    /// Whose file it was, as for a note.
+    AttachmentDeleted {
+        attachment_id: Uuid,
+        challenge_id: Uuid,
+        uploader_id: Option<Uuid>,
+    },
 }
 
 #[derive(Serialize)]
@@ -191,6 +202,12 @@ struct DeletedNote {
     author_id: Option<Uuid>,
 }
 
+#[derive(Serialize)]
+struct DeletedAttachment {
+    challenge_id: Uuid,
+    uploader_id: Option<Uuid>,
+}
+
 impl ActivityEvent {
     /// The `type` column, one of those `ck_activity_log_type` admits.
     pub fn kind(&self) -> &'static str {
@@ -208,6 +225,8 @@ impl ActivityEvent {
             ActivityEvent::TagDeleted { .. } => "tag.deleted",
             ActivityEvent::NoteAdded { .. } => "note.added",
             ActivityEvent::NoteDeleted { .. } => "note.deleted",
+            ActivityEvent::AttachmentAdded { .. } => "attachment.added",
+            ActivityEvent::AttachmentDeleted { .. } => "attachment.deleted",
         }
     }
 
@@ -228,6 +247,10 @@ impl ActivityEvent {
             | ActivityEvent::TagDeleted { tag_id, .. } => ("tag", *tag_id),
             ActivityEvent::NoteAdded { note_id, .. }
             | ActivityEvent::NoteDeleted { note_id, .. } => ("note", *note_id),
+            ActivityEvent::AttachmentAdded { attachment_id, .. }
+            | ActivityEvent::AttachmentDeleted { attachment_id, .. } => {
+                ("attachment", *attachment_id)
+            }
         }
     }
 
@@ -276,9 +299,12 @@ impl ActivityEvent {
                 slug,
                 challenges: *challenges,
             }),
-            ActivityEvent::NoteAdded { challenge_id, .. } => serde_json::to_value(OnChallenge {
-                challenge_id: *challenge_id,
-            }),
+            ActivityEvent::NoteAdded { challenge_id, .. }
+            | ActivityEvent::AttachmentAdded { challenge_id, .. } => {
+                serde_json::to_value(OnChallenge {
+                    challenge_id: *challenge_id,
+                })
+            }
             ActivityEvent::NoteDeleted {
                 challenge_id,
                 author_id,
@@ -286,6 +312,14 @@ impl ActivityEvent {
             } => serde_json::to_value(DeletedNote {
                 challenge_id: *challenge_id,
                 author_id: *author_id,
+            }),
+            ActivityEvent::AttachmentDeleted {
+                challenge_id,
+                uploader_id,
+                ..
+            } => serde_json::to_value(DeletedAttachment {
+                challenge_id: *challenge_id,
+                uploader_id: *uploader_id,
             }),
         };
         value.expect("a payload of strings, numbers and ids always serializes")
@@ -457,6 +491,23 @@ mod tests {
                 },
                 "note.deleted",
                 json!({"challenge_id": challenge, "author_id": null}),
+            ),
+            (
+                ActivityEvent::AttachmentAdded {
+                    attachment_id: id,
+                    challenge_id: challenge,
+                },
+                "attachment.added",
+                json!({"challenge_id": challenge}),
+            ),
+            (
+                ActivityEvent::AttachmentDeleted {
+                    attachment_id: id,
+                    challenge_id: challenge,
+                    uploader_id: Some(user),
+                },
+                "attachment.deleted",
+                json!({"challenge_id": challenge, "uploader_id": user}),
             ),
         ]
     }

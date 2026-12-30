@@ -2,6 +2,7 @@ mod account_password;
 pub mod activity_service;
 pub mod admin_service;
 pub mod alert_service;
+pub mod attachment_service;
 pub mod audit_service;
 pub mod auth_service;
 pub mod auth_token_service;

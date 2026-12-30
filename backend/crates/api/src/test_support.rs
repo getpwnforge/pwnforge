@@ -14,7 +14,7 @@ use sea_orm::sqlx::{self, Connection, PgConnection};
 use sea_orm::{ActiveModelTrait, ConnectionTrait, Database, Set};
 use services::avatar_service;
 use services::background::BackgroundTasks;
-use services::config::{Config, EmailBackend, SmtpTls, StorageConfig};
+use services::config::{AttachmentQuotas, Config, EmailBackend, SmtpTls, StorageConfig};
 use services::flag_cipher::{FlagKeys, MasterKey};
 use services::setup_service::BootToken;
 use services::storage_service::{
@@ -144,6 +144,7 @@ pub(crate) fn config() -> Config {
         smtp_tls: SmtpTls::None,
         resend_api_key: String::new(),
         storage: storage_config(),
+        attachments: AttachmentQuotas::default(),
     }
 }
 

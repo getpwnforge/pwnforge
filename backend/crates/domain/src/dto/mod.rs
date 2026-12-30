@@ -1,4 +1,5 @@
 pub mod alerts;
+pub mod attachment;
 pub mod auth;
 pub mod challenge;
 pub mod contact;
@@ -16,7 +17,7 @@ pub mod workspace;
 #[cfg(test)]
 mod tests {
     /// Does not compile once one of the types has a `Debug`: what carries a
-    /// password, a token, a flag, a message or a note could then be logged whole by
+    /// password, a token, a flag, a message, a note or a file name could then be logged whole by
     /// one `?payload`.
     macro_rules! has_no_debug {
         ($($request:ty),+ $(,)?) => {$(
@@ -35,6 +36,7 @@ mod tests {
     }
 
     has_no_debug!(
+        super::attachment::AttachmentResponse,
         super::auth::RegisterRequest,
         super::auth::LoginRequest,
         super::auth::PasswordForgotRequest,

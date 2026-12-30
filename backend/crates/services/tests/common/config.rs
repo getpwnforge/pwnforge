@@ -5,7 +5,7 @@
 //!
 //! Included with `#[path]` by the tests that use it; see `scratch.rs`.
 
-use services::config::{Config, EmailBackend, SmtpTls, StorageConfig};
+use services::config::{AttachmentQuotas, Config, EmailBackend, SmtpTls, StorageConfig};
 use services::flag_cipher::{FlagKeys, MasterKey};
 
 /// A key drawn for the tests.
@@ -55,5 +55,6 @@ pub fn config() -> Config {
             key_prefix: None,
             public_base_url: None,
         },
+        attachments: AttachmentQuotas::default(),
     }
 }

@@ -604,6 +604,7 @@ mod tests {
                 key_prefix: None,
                 public_base_url: None,
             },
+            attachments: crate::config::AttachmentQuotas::default(),
         }
     }
 

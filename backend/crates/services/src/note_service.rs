@@ -46,7 +46,6 @@ use crate::activity_service::{self, ActivityEvent};
 use crate::challenge_service::{self, ChallengeError, Scope};
 use crate::revision::{self, RevisionError};
 use crate::tag_service::{self, TagSetError};
-use crate::workspace_service;
 
 /// The notes one challenge may have.
 pub const MAX_NOTES_PER_CHALLENGE: u64 = 200;
@@ -247,23 +246,6 @@ async fn note_of<C: ConnectionTrait>(
         .ok_or(NoteError::NoteNotFound)
 }
 
-/// The challenge of that slug, for any member of the workspace, archived or
-/// not.
-async fn readable_challenge(
-    db: &DatabaseConnection,
-    workspace_id: Uuid,
-    actor_id: Uuid,
-    slug: &str,
-) -> Result<(workspaces::Model, challenges::Model), ChallengeError> {
-    let (workspace, _) =
-        workspace_service::get_workspace_for_member_by_id(db, workspace_id, actor_id).await?;
-    let challenge = challenge_service::challenge_by_slug(workspace_id, slug)?
-        .one(db)
-        .await?
-        .ok_or(ChallengeError::ChallengeNotFound)?;
-    Ok((workspace, challenge))
-}
-
 /// Every note of a challenge, newest first, with the start of its body only:
 /// 200 whole bodies would be some 100 MB. Any member. Not paged, since
 /// `MAX_NOTES_PER_CHALLENGE` bounds it.
@@ -275,7 +257,8 @@ pub async fn list_notes(
 ) -> Result<Vec<NoteSummary>, NoteError> {
     use challenge_notes::Column;
 
-    let (workspace, challenge) = readable_challenge(db, workspace_id, actor_id, slug).await?;
+    let (workspace, challenge) =
+        challenge_service::readable_challenge(db, workspace_id, actor_id, slug).await?;
     let heads = challenge_notes::Entity::find()
         .select_only()
         .columns([
@@ -322,7 +305,8 @@ pub async fn get_note(
     slug: &str,
     note_id: Uuid,
 ) -> Result<NoteResponse, NoteError> {
-    let (workspace, challenge) = readable_challenge(db, workspace_id, actor_id, slug).await?;
+    let (workspace, challenge) =
+        challenge_service::readable_challenge(db, workspace_id, actor_id, slug).await?;
     let note = note_of(db, &challenge, note_id).await?;
     respond(db, note, &challenge, &workspace).await
 }

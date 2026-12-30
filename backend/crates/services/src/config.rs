@@ -117,6 +117,58 @@ impl fmt::Debug for StorageConfig {
     }
 }
 
+/// How much attachments may take. Checked when an upload starts; lowering one
+/// deletes nothing, it refuses new files until enough are gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttachmentQuotas {
+    pub files_per_challenge: i64,
+    pub workspace_bytes: i64,
+    /// The whole instance, the only one that protects the disk.
+    pub instance_bytes: i64,
+}
+
+impl Default for AttachmentQuotas {
+    fn default() -> Self {
+        const GIB: i64 = 1024 * 1024 * 1024;
+        Self {
+            files_per_challenge: 50,
+            workspace_bytes: 5 * GIB,
+            instance_bytes: 20 * GIB,
+        }
+    }
+}
+
+impl AttachmentQuotas {
+    fn from_env() -> Result<Self> {
+        let default = Self::default();
+        Ok(Self {
+            files_per_challenge: quota(
+                "PWNFORGE_ATTACHMENTS_PER_CHALLENGE",
+                default.files_per_challenge,
+            )?,
+            workspace_bytes: quota(
+                "PWNFORGE_ATTACHMENTS_WORKSPACE_BYTES",
+                default.workspace_bytes,
+            )?,
+            instance_bytes: quota(
+                "PWNFORGE_ATTACHMENTS_INSTANCE_BYTES",
+                default.instance_bytes,
+            )?,
+        })
+    }
+}
+
+/// Zero is refused rather than read as "no limit" by one operator and as "no
+/// file" by the next.
+fn quota(key: &str, default: i64) -> Result<i64> {
+    let value: i64 = parse_var(key, &default.to_string())
+        .with_context(|| format!("{key} must be a whole number, with no unit"))?;
+    if value < 1 {
+        anyhow::bail!("{key} must be at least 1 (got {value})");
+    }
+    Ok(value)
+}
+
 #[derive(Clone)]
 pub struct Config {
     // --- Server ---
@@ -178,6 +230,7 @@ pub struct Config {
 
     // --- Object storage ---
     pub storage: StorageConfig,
+    pub attachments: AttachmentQuotas,
 }
 
 /// Hand written so secrets never reach the logs: a single `debug!(?config)`
@@ -207,6 +260,7 @@ impl fmt::Debug for Config {
             .field("smtp_tls", &self.smtp_tls)
             .field("resend_api_key", &"[redacted]")
             .field("storage", &self.storage)
+            .field("attachments", &self.attachments)
             .finish()
     }
 }
@@ -260,6 +314,7 @@ impl Config {
 
             // --- Object storage ---
             storage: StorageConfig::from_env()?,
+            attachments: AttachmentQuotas::from_env()?,
         };
 
         config.validate()?;
@@ -736,6 +791,7 @@ mod tests {
                 key_prefix: None,
                 public_base_url: None,
             },
+            attachments: AttachmentQuotas::default(),
         }
     }
 

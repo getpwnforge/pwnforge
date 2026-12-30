@@ -316,6 +316,23 @@ pub(crate) async fn locked_challenge(
     Ok((challenge, now))
 }
 
+/// The challenge of that slug and its workspace, for any member, archived or
+/// not. What every read hanging off a challenge starts from.
+pub(crate) async fn readable_challenge(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor_id: Uuid,
+    slug: &str,
+) -> Result<(workspaces::Model, challenges::Model), ChallengeError> {
+    let (workspace, _) =
+        workspace_service::get_workspace_for_member_by_id(db, workspace_id, actor_id).await?;
+    let challenge = challenge_by_slug(workspace_id, slug)?
+        .one(db)
+        .await?
+        .ok_or(ChallengeError::ChallengeNotFound)?;
+    Ok((workspace, challenge))
+}
+
 /// Who is assigned, in the order they were.
 async fn load_assignees<C: ConnectionTrait>(
     conn: &C,
@@ -560,12 +577,7 @@ pub async fn get_challenge(
     actor_id: Uuid,
     slug: &str,
 ) -> Result<ChallengeResponse, ChallengeError> {
-    let (workspace, _) =
-        workspace_service::get_workspace_for_member_by_id(db, workspace_id, actor_id).await?;
-    let challenge = challenge_by_slug(workspace_id, slug)?
-        .one(db)
-        .await?
-        .ok_or(ChallengeError::ChallengeNotFound)?;
+    let (workspace, challenge) = readable_challenge(db, workspace_id, actor_id, slug).await?;
     let relations = load_relations(db, &challenge).await?;
     respond(challenge, &workspace, relations)
 }
