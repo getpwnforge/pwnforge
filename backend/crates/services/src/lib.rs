@@ -24,6 +24,7 @@ pub mod legal_service;
 pub mod log_error;
 pub mod note_service;
 pub mod object_purge_service;
+pub mod orphan_service;
 pub mod password_service;
 pub mod permissions_service;
 pub mod rate_limit_service;

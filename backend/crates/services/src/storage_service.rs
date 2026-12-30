@@ -11,6 +11,7 @@ use aws_sdk_s3::operation::get_object::GetObjectError;
 use aws_sdk_s3::primitives::ByteStream;
 use aws_sdk_s3::{Client, error::SdkError};
 use bytes::Bytes;
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 /// Which bucket an operation addresses.
@@ -108,6 +109,23 @@ pub enum StorageError {
     /// The object does not have the size its row says.
     #[error("the object holds {found} bytes instead of {expected}")]
     UnexpectedSize { expected: u64, found: i64 },
+}
+
+/// An object as a listing shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    /// Without the prefix every key of the instance has.
+    pub key: String,
+    pub bytes: i64,
+    pub written_at: DateTime<Utc>,
+}
+
+/// One page of a listing.
+#[derive(Debug, Default)]
+pub struct ListedPage {
+    pub objects: Vec<Listed>,
+    /// Gives the next page; `None` on the last.
+    pub next: Option<String>,
 }
 
 /// An object being read, chunk by chunk. Reading stops when this is dropped.
@@ -255,6 +273,29 @@ impl ObjectStore {
             ObjectStore::S3(store) => store.delete_prefix(bucket, prefix).await,
             #[cfg(test)]
             ObjectStore::Memory(store) => store.delete_prefix(bucket, prefix),
+        }
+    }
+
+    /// One page of the bucket, the whole of what this instance may have in it,
+    /// from the start or from where another page ended.
+    pub async fn list(
+        &self,
+        bucket: Bucket,
+        from: Option<String>,
+    ) -> Result<ListedPage, StorageError> {
+        match self {
+            ObjectStore::S3(store) => store.list(bucket, from).await,
+            #[cfg(test)]
+            ObjectStore::Memory(_) => unimplemented!("no test lists a MemoryStore"),
+        }
+    }
+
+    /// Whether there is an object under `key`, without reading it.
+    pub async fn exists(&self, bucket: Bucket, key: &str) -> Result<bool, StorageError> {
+        match self {
+            ObjectStore::S3(store) => store.exists(bucket, key).await,
+            #[cfg(test)]
+            ObjectStore::Memory(store) => Ok(store.contains(bucket, key)),
         }
     }
 
@@ -511,6 +552,55 @@ impl S3Store {
         Ok(())
     }
 
+    async fn list(&self, bucket: Bucket, from: Option<String>) -> Result<ListedPage, StorageError> {
+        let response = self
+            .client
+            .list_objects_v2()
+            .bucket(self.bucket_name(bucket))
+            .prefix(&self.key_prefix)
+            .set_continuation_token(from)
+            .send()
+            .await
+            .map_err(backend_error)?;
+
+        let next = response.next_continuation_token().map(str::to_owned);
+        if response.is_truncated().unwrap_or(false) && next.is_none() {
+            // Taken for the last page, everything after it would seem gone.
+            let cut = "a listing stops before its end";
+            return Err(StorageError::Backend(cut.to_owned()));
+        }
+        let objects = response.contents().iter().map(|object| {
+            let key = object.key()?.strip_prefix(self.key_prefix.as_str())?;
+            Some(Listed {
+                key: key.to_owned(),
+                bytes: object.size()?,
+                written_at: DateTime::from_timestamp(object.last_modified()?.secs(), 0)?,
+            })
+        });
+        match objects.collect() {
+            Some(objects) => Ok(ListedPage { objects, next }),
+            None => {
+                let partial = "a listing lacks the name, the size or the date of an object";
+                Err(StorageError::Backend(partial.to_owned()))
+            }
+        }
+    }
+
+    async fn exists(&self, bucket: Bucket, key: &str) -> Result<bool, StorageError> {
+        let answer = self
+            .client
+            .head_object()
+            .bucket(self.bucket_name(bucket))
+            .key(self.prefixed(key))
+            .send()
+            .await;
+        match answer {
+            Ok(_) => Ok(true),
+            Err(SdkError::ServiceError(error)) if error.err().is_not_found() => Ok(false),
+            Err(error) => Err(backend_error(error)),
+        }
+    }
+
     async fn health(&self) -> Result<(), StorageError> {
         for bucket in [Bucket::Attachments, Bucket::Avatars] {
             let name = self.bucket_name(bucket);
@@ -663,6 +753,18 @@ pub fn attachment_challenge_prefix(workspace_id: Uuid, challenge_id: Uuid) -> St
 /// them stays correct for the life of the object.
 pub fn attachment_key(workspace_id: Uuid, challenge_id: Uuid, attachment_id: Uuid) -> String {
     format!("{workspace_id}/{challenge_id}/{attachment_id}")
+}
+
+/// The three ids of a key `attachment_key` made, and of no other: written the
+/// same way back, so that a second spelling of an id is not taken for it.
+pub fn parse_attachment_key(key: &str) -> Option<(Uuid, Uuid, Uuid)> {
+    let mut ids = key.split('/').map(Uuid::try_parse);
+    let (Some(Ok(workspace)), Some(Ok(challenge)), Some(Ok(id)), None) =
+        (ids.next(), ids.next(), ids.next(), ids.next())
+    else {
+        return None;
+    };
+    (attachment_key(workspace, challenge, id) == key).then_some((workspace, challenge, id))
 }
 
 /// Flattens an SDK error, logging the full error first.

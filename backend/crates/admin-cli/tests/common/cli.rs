@@ -22,6 +22,9 @@ pub struct Cli {
     pub flag_key: &'static str,
     /// `PWNFORGE_FLAG_KEY_PREVIOUS`, blank by default as Compose leaves it.
     pub former_key: &'static str,
+    /// The object store, for the commands that open it. An address nothing
+    /// answers on by default.
+    pub store: String,
 }
 
 impl Cli {
@@ -45,6 +48,7 @@ impl Cli {
             database_url: format!("{server}/{name}"),
             flag_key: "5b1f0c9e7a3d42866fd1b0a4c85e92373c70e61d9ab8f4052e497dcb16a3f588",
             former_key: "",
+            store: "http://127.0.0.1:1".to_owned(),
         }
     }
 
@@ -67,6 +71,8 @@ impl Cli {
             .env("PWNFORGE_FLAG_KEY", self.flag_key)
             .env("PWNFORGE_FLAG_KEY_PREVIOUS", self.former_key)
             .env("EMAIL_BACKEND", "console")
+            .env("PWNFORGE_S3_ENDPOINT", &self.store)
+            .env("PWNFORGE_S3_FORCE_PATH_STYLE", "true")
             .env("PWNFORGE_S3_ACCESS_KEY_ID", "unused")
             .env("PWNFORGE_S3_SECRET_ACCESS_KEY", "unused")
             .env("PWNFORGE_S3_BUCKET_ATTACHMENTS", "unused-attachments")

@@ -28,8 +28,11 @@
 //! That is also why two passes over the same row, the immediate purge and a
 //! retry or two replicas' cleanup tasks, need no lock between them.
 
+use std::collections::HashSet;
+
 use crate::background::Shutdown;
 use crate::log_error::brief;
+use crate::orphan_service::Attachment;
 use crate::storage_service::{
     AvatarKind, Bucket, ObjectStore, StorageError, attachment_challenge_prefix, attachment_key,
     attachment_workspace_prefix, avatar_prefix, avatar_version_prefix,
@@ -283,6 +286,39 @@ impl UploadReservation {
             ),
         }
     }
+}
+
+/// Which of these attachments the queue will delete, by id: on their own, or
+/// with their challenge or their workspace.
+pub(crate) async fn queued_attachments(
+    db: &DatabaseConnection,
+    attachments: impl Iterator<Item = &Attachment>,
+) -> Result<HashSet<Uuid>, DbErr> {
+    let paths: Vec<(Uuid, [String; 3])> = attachments
+        .map(|file| {
+            let paths = [
+                file.key(),
+                attachment_challenge_prefix(file.workspace_id, file.challenge_id),
+                attachment_workspace_prefix(file.workspace_id),
+            ];
+            (file.id, paths)
+        })
+        .collect();
+    let queued: HashSet<String> = object_purge_queue::Entity::find()
+        .select_only()
+        .column(object_purge_queue::Column::Path)
+        .filter(object_purge_queue::Column::Bucket.eq(bucket_label(Bucket::Attachments)))
+        .filter(object_purge_queue::Column::Path.is_in(paths.iter().flat_map(|(_, paths)| paths)))
+        .into_tuple::<String>()
+        .all(db)
+        .await?
+        .into_iter()
+        .collect();
+    Ok(paths
+        .into_iter()
+        .filter(|(_, paths)| paths.iter().any(|path| queued.contains(path)))
+        .map(|(id, _)| id)
+        .collect())
 }
 
 /// Targets written to the queue, each with its row, for `purge`.

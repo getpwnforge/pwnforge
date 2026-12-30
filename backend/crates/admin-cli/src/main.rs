@@ -11,7 +11,7 @@ use clap::{Parser, Subcommand};
 use sea_orm::DatabaseConnection;
 use services::{ConnectionManager, config::Config};
 
-use commands::{alerts, audit, email, flags, stats, team, user};
+use commands::{alerts, audit, email, flags, stats, storage, team, user};
 use uuid::Uuid;
 
 use crate::lookup::find_user;
@@ -43,6 +43,8 @@ enum Commands {
     Email(email::EmailArgs),
     /// Instance-wide statistics
     Stats(stats::StatsArgs),
+    /// The attachments bucket: what the database does not know of
+    Storage(storage::StorageArgs),
     /// Alert management
     Alerts(alerts::AlertArgs),
 }
@@ -74,6 +76,7 @@ async fn main() -> anyhow::Result<()> {
         Commands::Flags(args) => flags::handle(&ctx, args).await,
         Commands::Email(args) => email::handle(&ctx, args).await,
         Commands::Stats(args) => stats::handle(&ctx, args).await,
+        Commands::Storage(args) => storage::handle(&ctx, args).await,
         Commands::Alerts(args) => alerts::handle(&ctx, args).await,
     }
 }
