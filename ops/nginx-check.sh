@@ -1,7 +1,8 @@
 #!/bin/sh
 # Checks what the frontend's nginx does with the client's address: whom it
 # believes, what it passes to the backend, how many connections one client may
-# hold, and what it refuses to start with.
+# hold, which uploads it lets through and what it writes about them, and what it
+# refuses to start with.
 #
 # Run through `make nginx-check`, which mounts the configuration of this
 # checkout in the base image named by frontend/Dockerfile: nothing is built.
@@ -164,7 +165,9 @@ expect "and another container is not" \
 
 echo "The connections of one client"
 crowd() {
-    docker exec "$RUN-proxy" python -I /check.py crowd "$RUN-site" "$@"
+    docker exec -e "CROWD_PATH=${CROWD_PATH:-/api/v1/x}" \
+        -e "CROWD_SIZE=${CROWD_SIZE:-150}" "$RUN-proxy" \
+        python -I /check.py crowd "$RUN-site" "$@"
 }
 expect "past 100, one client is refused and another is served" \
     "50 got 429, the other client 200" \
@@ -188,6 +191,52 @@ EOF
 expect "the next one is not, short forms included" \
     "none refused, the other client 200" \
     "$(crowd 198.51.100.8 2001:db8::1 2001:db8:0:1::1)"
+
+echo "The uploads"
+FILES=/api/v1/workspaces/w/challenges/c-1/attachments
+MIB=1048576
+post() {
+    how=$1
+    shift
+    docker exec "$RUN-client" python -I /check.py "$how" "$RUN-site" "$@"
+}
+expect "a file of 50 MiB goes through" \
+    "200 $((50 * MIB)) 0" "$(post post "$FILES" $((50 * MIB)))"
+expect "not one byte more" "413" "$(post post "$FILES" $((50 * MIB + 1)))"
+expect "it is passed on as it comes" "answered" "$(post early "$FILES" $((40 * MIB)))"
+# The control of the line above.
+expect "an avatar is not" "nothing" "$(post early /api/v1/avatars/me $((4 * MIB)))"
+for path in /api/v1/x "$FILES/x" "$FILES/" /api/v1/workspaces/w/challenges/c-1/notes \
+    /api/v1/workspaces/w/attachments; do
+    expect "the rest keeps its 64 KiB: $path" "413" "$(post post "$path" 65537)"
+done
+expect "the client's address is passed on as elsewhere" \
+    "198.51.100.7 | 198.51.100.7" \
+    "$(docker exec -e "SEEN_PATH=$FILES" "$RUN-proxy" \
+        python -I /check.py seen "$RUN-site" 'X-Forwarded-For: 6.6.6.6, 198.51.100.7')"
+# Passed on unfinished, each takes two of the 256 connections of nginx, where
+# those above took one: 150 of them would reach that limit instead.
+expect "and one client may hold as few" \
+    "10 got 429, the other client 200" \
+    "$(CROWD_PATH=$FILES CROWD_SIZE=110 crowd 198.51.100.8 198.51.100.7)"
+# The longest name the backend takes, 255 characters of four bytes, in its
+# header. One line of headers may take 8 KB.
+name=$(printf '%%F0%%9F%%94%%92%.0s' $(seq 255))
+expect "the longest name goes through" "200 4 3060" "$(post post "$FILES" 4 "X-Filename: $name")"
+# As sent to be refused, so that whatever nginx writes about a refusal is there.
+expect "a header past 8 KB does not" "400" \
+    "$(post post "$FILES" 4 "X-Filename: $name$name$name")"
+expect "nor a large file under that name" "413" \
+    "$(post post "$FILES" $((50 * MIB + 1)) "X-Filename: $name")"
+docker logs "$RUN-site" >"$TMP/log" 2>&1
+if ! grep -q "\"POST $FILES HTTP/1.1\" 413 " "$TMP/log" ||
+    ! grep -q "client intended to send too large body" "$TMP/log"; then
+    ko "the logs hold those requests"
+elif grep -qi "%F0%9F\|x-filename" "$TMP/log"; then
+    ko "no name of a file is logged"
+else
+    ok "no name of a file is logged"
+fi
 
 echo "Starting"
 # script BIND PROXIES: the entry script alone, in the running container.

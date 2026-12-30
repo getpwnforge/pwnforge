@@ -1,10 +1,16 @@
 """The stand-in backend and the clients of nginx-check.sh.
 
-backend: answers every request with the address headers it was sent.
+backend: answers every request with the address headers it was sent. A POST is
+    answered with how much of its body came and with its X-Filename, as soon as
+    the first bytes are there when `X-Answer: early` asks for it.
 idle: stays up, for `docker exec`.
-crowd TARGET OTHER CLIENT...: as a trusted proxy, starts 150 requests for these
+crowd TARGET OTHER CLIENT...: as a trusted proxy, starts CROWD_SIZE requests (150) for these
     clients in turn, none of which it finishes, then sends one for OTHER.
-    Prints how many of the 150 were refused, and OTHER's status.
+    Prints how many of them were refused, and OTHER's status.
+post TARGET PATH SIZE [HEADER...]: sends a body of that many bytes and prints
+    the status, how many came through, and the length of X-Filename.
+early TARGET PATH SIZE [HEADER...]: the same, but sends half the body and waits
+    for the answer before the rest. Prints "answered" or "nothing".
 seen HOST[:PORT] [HEADER...]: sends one request with these headers and prints
     what the backend received, "X-Real-IP values | X-Forwarded-For values".
 """
@@ -30,6 +36,24 @@ class Backend(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_POST(self):
+        left = int(self.headers["content-length"])
+        early = self.headers["x-answer"] == "early"
+        read = 0
+        while left and (chunk := self.rfile.read1(min(left, 65536))):
+            read += len(chunk)
+            left -= len(chunk)
+            if early:
+                break
+        name = self.headers["x-filename"] or ""
+        body = json.dumps([read, len(name)]).encode()
+        self.send_response(200)
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        while left and (chunk := self.rfile.read1(min(left, 65536))):
+            left -= len(chunk)
+
     def log_message(self, *args):
         pass
 
@@ -53,13 +77,58 @@ def seen(target, *headers):
     return " | ".join(" ".join(values) for values in json.loads(body))
 
 
+def start(connection, path, size, headers):
+    lines = [
+        f"POST {path} HTTP/1.1",
+        "Host: check",
+        "Connection: close",
+        f"Content-Length: {size}",
+        *headers,
+        "",
+        "",
+    ]
+    connection.sendall("\r\n".join(lines).encode())
+
+
+def post(target, path, size, *headers):
+    with connect(target) as connection:
+        start(connection, path, size, headers)
+        try:
+            for _ in range(0, int(size), 65536):
+                connection.sendall(bytes(65536))
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # Refused before the end: the answer says why.
+        answer = b""
+        try:
+            while chunk := connection.recv(4096):
+                answer += chunk
+        except ConnectionResetError:
+            pass
+    head, _, body = answer.partition(b"\r\n\r\n")
+    status = head.split(b" ")[1].decode()
+    return " ".join([status, *map(str, json.loads(body))]) if status == "200" else status
+
+
+def early(target, path, size, *headers):
+    with connect(target) as connection:
+        start(connection, path, size, ["X-Answer: early", *headers])
+        connection.sendall(bytes(int(size) // 2))
+        connection.settimeout(3)
+        try:
+            return "answered" if connection.recv(4096) else "nothing"
+        except TimeoutError:
+            return "nothing"
+
+
 def crowd(target, other, *clients):
+    path = os.environ.get("CROWD_PATH", "/api/v1/x")
+    size = int(os.environ.get("CROWD_SIZE", "150"))
     held = []
-    for number in range(150):
+    for number in range(size):
         client = clients[number % len(clients)]
         connection = connect(target)
         connection.sendall(
-            "POST /api/v1/x HTTP/1.1\r\nHost: check\r\nContent-Length: 1000\r\n"
+            f"POST {path} HTTP/1.1\r\nHost: check\r\nContent-Length: 1000\r\n"
             f"X-Forwarded-For: {client}\r\n\r\nunfinished".encode()
         )
         held.append(connection)
@@ -90,6 +159,10 @@ if __name__ == "__main__":
         signal.pause()
     elif command == "seen":
         print(seen(*arguments))
+    elif command == "post":
+        print(post(*arguments))
+    elif command == "early":
+        print(early(*arguments))
     elif command == "crowd":
         print(crowd(*arguments))
     else:

@@ -142,6 +142,13 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=64m,noexec
+    # The kernel's buffers of each connection, at least, by default and at most.
+    # Counted in the memory limit below, and up to 6 MB (received) and 4 MB
+    # (sent) unless told otherwise: one file sent or received takes two
+    # connections. See WorkSlots in the backend's work_slots.rs for the budget.
+    sysctls:
+      net.ipv4.tcp_rmem: "4096 65536 262144"
+      net.ipv4.tcp_wmem: "4096 65536 262144"
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     # Above SHUTDOWN_GRACE_SECS: on SIGTERM the backend answers the requests
@@ -191,6 +198,10 @@ services:
       PWNFORGE_S3_BUCKET_AVATARS: ${PWNFORGE_S3_BUCKET_AVATARS:?PWNFORGE_S3_BUCKET_AVATARS must be set}
       PWNFORGE_S3_KEY_PREFIX: ${PWNFORGE_S3_KEY_PREFIX:-}
       PWNFORGE_S3_PUBLIC_BASE_URL: ${PWNFORGE_S3_PUBLIC_BASE_URL:-}
+      # What the attachments may take, see .env.example.
+      PWNFORGE_ATTACHMENTS_PER_CHALLENGE: ${PWNFORGE_ATTACHMENTS_PER_CHALLENGE:-50}
+      PWNFORGE_ATTACHMENTS_WORKSPACE_BYTES: ${PWNFORGE_ATTACHMENTS_WORKSPACE_BYTES:-5368709120}
+      PWNFORGE_ATTACHMENTS_INSTANCE_BYTES: ${PWNFORGE_ATTACHMENTS_INSTANCE_BYTES:-21474836480}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USERNAME: ${SMTP_USERNAME:-}
