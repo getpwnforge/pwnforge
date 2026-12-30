@@ -110,4 +110,10 @@ export PWNFORGE_TEST_DATABASE_URL PWNFORGE_TEST_REDIS_URL \
 cd "$ROOT/backend"
 [ "$#" -gt 0 ] || set -- --no-fail-fast
 echo "test-backend: cargo test --all-features $*"
-cargo test --all-features "$@"
+# Line tables for our own crates and nothing for the dependencies: half the disk
+# of full debug symbols. A panic still names its file and line, and a backtrace
+# those of our code; only a debugger loses the variables. Set here rather than
+# in Cargo.toml, so a plain `cargo build` keeps everything.
+cargo test --config 'profile.dev.debug="line-tables-only"' \
+    --config 'profile.dev.package."*".debug=false' \
+    --all-features "$@"
