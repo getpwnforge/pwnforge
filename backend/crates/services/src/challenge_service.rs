@@ -16,15 +16,18 @@
 //! an excluded member and an unknown id), the role (403), an archived
 //! workspace (409), the input (422), the challenge (404), the end-of-event
 //! lock on metadata (409), then what depends on the challenge: who created it,
-//! then who wrote its notes, for a deletion (403); its state (409), and only then who solved it (403),
-//! for an unsolve; the assignee (404, 422) for an assignment. A creation has
+//! then who wrote its notes, then who solved it, for a deletion (403); its
+//! state (409), and only then who solved it (403), for an unsolve or a flag;
+//! the assignee (404, 422) for an assignment. A creation has
 //! no challenge to find, so its lock comes right after the archive, before
 //! the input.
 //!
 //! The end-of-event lock freezes what the challenge asks and what it is worth.
-//! Setting its tags changes neither, so it stays open, as progress does. A
-//! `challenge.updated` can therefore be dated after `ends_at` on a workspace
-//! that locks: its only field is then `tags`.
+//! Setting its tags or correcting its flag changes neither, so both stay open,
+//! as progress does. A `challenge.updated` can therefore be dated after
+//! `ends_at` on a workspace that locks: its only field is then `tags` or
+//! `flag`. Correcting a flag writes neither who solved the challenge nor when,
+//! so it cannot win points once the event is over.
 //!
 //! Every write takes one instant, once it holds its last lock (the
 //! challenge's, or the workspace's for a creation): the end-of-event lock is
@@ -46,6 +49,7 @@ use domain::dto::workspace::Membership;
 use domain::entities::{
     categories, challenge_assignments, challenge_tags, challenges, tags, users, workspaces,
 };
+use domain::flag::{Flag, FlagInput, InvalidFlag};
 use domain::text::{holds_unsafe_control, normalize_display_name};
 use sea_orm::sea_query::{LockType, OnConflict};
 use sea_orm::{
@@ -56,6 +60,7 @@ use sea_orm::{
 use uuid::Uuid;
 
 use crate::activity_service::{self, ActivityEvent, ChallengeField};
+use crate::flag_cipher::{CipherError, FlagKeys};
 use crate::note_service;
 use crate::tag_service::{self, TagSetError};
 use crate::workspace_service::{self, WorkspaceError};
@@ -119,6 +124,20 @@ pub enum ChallengeError {
     #[error("the challenge holds notes of others")]
     NotesOfOthers,
 
+    /// 403, as `challenge_solved_by_other`: a Member may delete the challenge
+    /// they created, not a solve of someone else, nor one whose solver's
+    /// account is gone. Tells them nothing new either: the solver is shown.
+    #[error("the challenge was solved by someone else")]
+    SolvedByOther,
+
+    /// 422, as `flag_too_long` or `invalid_flag`. Neither holds the flag.
+    #[error(transparent)]
+    Flag(#[from] InvalidFlag),
+
+    /// 500: the flag could not be encrypted.
+    #[error(transparent)]
+    Cipher(#[from] CipherError),
+
     /// 409: the event has ended and the workspace locks challenge metadata.
     #[error("the event has ended and the workspace locks challenge metadata")]
     Locked,
@@ -166,7 +185,7 @@ pub enum ChallengeError {
     NotSolved,
 
     /// 409: a solved challenge leaves `solved` only through unsolve, which
-    /// clears who solved it and when.
+    /// clears who solved it, when, and the flag.
     #[error("a solved challenge changes status only through unsolve")]
     SolvedStatusLocked,
 
@@ -186,8 +205,8 @@ pub enum ChallengeError {
 }
 
 /// What a write may change: metadata is frozen once the event has ended on a
-/// workspace that locks it, progress (status, solve, assignment, tags, notes) is
-/// not.
+/// workspace that locks it, progress (status, solve, flag, assignment, tags,
+/// notes) is not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scope {
     Metadata,
@@ -427,6 +446,11 @@ fn connection_info_of(raw: Option<String>) -> Result<Option<String>, ChallengeEr
     Ok(Some(text))
 }
 
+/// The flag typed, if any; blank reads as none.
+fn flag_of(input: Option<FlagInput>) -> Result<Option<Flag>, InvalidFlag> {
+    input.as_ref().map_or(Ok(None), Flag::parse)
+}
+
 /// The normalised form `ck_challenges_external_url` admits; blank reads as
 /// none.
 fn external_url_of(raw: Option<String>) -> Result<Option<String>, ChallengeError> {
@@ -636,8 +660,9 @@ pub async fn update_challenge(
 
 /// Deletes a challenge and everything hanging off it. An Admin and up may
 /// delete any; a Member only one they created, so not one whose creator's
-/// account is gone, and only while every note on it is their own: one whose
-/// author's account is gone is someone else's. Locked with the metadata once
+/// account is gone, and only while every note on it and its solve are their
+/// own: one whose author's or solver's account is gone is someone else's. A
+/// solve of someone else counts with or without a flag. Locked with the metadata once
 /// the event has ended. The feed says how many notes went with it.
 pub async fn delete_challenge(
     db: &DatabaseConnection,
@@ -652,8 +677,8 @@ pub async fn delete_challenge(
     tag_service::lock_catalogue(&txn, workspace_id).await?;
     let (challenge, now) = locked_challenge(&txn, &writer.workspace, slug, Scope::Metadata).await?;
 
-    // Under the challenge's lock, so no note comes between this and the
-    // deletion.
+    // Under the challenge's lock, so neither a note nor a solve comes between
+    // this and the deletion.
     let authors = note_service::note_authors(&txn, challenge.id).await?;
     if !writer.membership.satisfies(TeamRole::Admin) {
         if challenge.created_by != Some(actor_id) {
@@ -661,6 +686,11 @@ pub async fn delete_challenge(
         }
         if authors.iter().any(|author| *author != Some(actor_id)) {
             return Err(ChallengeError::NotesOfOthers);
+        }
+        if status_of(&challenge)? == ChallengeStatus::Solved
+            && challenge.solved_by != Some(actor_id)
+        {
+            return Err(ChallengeError::SolvedByOther);
         }
     }
 
@@ -745,26 +775,34 @@ pub async fn set_status(
 /// are written with the status, as the checks require, and never taken from
 /// the input. A second solve is refused, so the first solver keeps it; two
 /// at once queue on the row lock. Allowed after the event, as an upsolve.
+///
+/// The flag found is optional and is not checked against anything: it is kept
+/// encrypted, for the members of the workspace to read back.
 pub async fn solve_challenge(
     db: &DatabaseConnection,
+    keys: &FlagKeys,
     workspace_id: Uuid,
     actor_id: Uuid,
     slug: &str,
+    flag: Option<FlagInput>,
 ) -> Result<ChallengeResponse, ChallengeError> {
     let txn = db.begin().await?;
     let writer = open_write(&txn, workspace_id, actor_id).await?;
+    let flag = flag_of(flag)?;
     let (current, now) = locked_challenge(&txn, &writer.workspace, slug, Scope::Progress).await?;
 
     if status_of(&current)? == ChallengeStatus::Solved {
         return Err(ChallengeError::AlreadySolved);
     }
-    // Phase 4.2b writes the flag found, encrypted with the workspace's
-    // `key_salt`, in this same update.
+    let flag_encrypted = flag
+        .map(|flag| keys.seal(&writer.workspace, &current, &flag))
+        .transpose()?;
     let solved = challenges::ActiveModel {
         id: Unchanged(current.id),
         status: Set(ChallengeStatus::Solved.as_str().to_owned()),
         solved_by: Set(Some(actor_id)),
         solved_at: Set(Some(now.into())),
+        flag_encrypted: Set(flag_encrypted),
         updated_at: Set(now.into()),
         ..Default::default()
     }
@@ -788,8 +826,72 @@ pub async fn solve_challenge(
     respond(solved, &writer.workspace, relations)
 }
 
+/// Replaces the flag of a solved challenge, or erases it with `None` or a
+/// blank one. The solver may, and an Admin and up on anyone's: it destroys a
+/// value nobody can find again. Allowed after the event, and on nothing but
+/// the flag: who solved the challenge, when and for how much stay.
+///
+/// The same flag again is written and recorded like any other. Everywhere
+/// else a change without effect writes nothing; here, answering that the
+/// value was the same would let someone test a guess without leaving a trace.
+/// Erasing a flag that is not there changes nothing and is recorded nowhere:
+/// `has_flag` already says so.
+pub async fn set_flag(
+    db: &DatabaseConnection,
+    keys: &FlagKeys,
+    workspace_id: Uuid,
+    actor_id: Uuid,
+    slug: &str,
+    flag: Option<FlagInput>,
+) -> Result<ChallengeResponse, ChallengeError> {
+    let txn = db.begin().await?;
+    let writer = open_write(&txn, workspace_id, actor_id).await?;
+    let flag = flag_of(flag)?;
+    let (current, now) = locked_challenge(&txn, &writer.workspace, slug, Scope::Progress).await?;
+
+    // The state first, as for an unsolve.
+    if status_of(&current)? != ChallengeStatus::Solved {
+        return Err(ChallengeError::NotSolved);
+    }
+    if !writer.membership.satisfies(TeamRole::Admin) && current.solved_by != Some(actor_id) {
+        return Err(ChallengeError::InsufficientRole);
+    }
+
+    let challenge = if flag.is_none() && current.flag_encrypted.is_none() {
+        current
+    } else {
+        let flag_encrypted = flag
+            .map(|flag| keys.seal(&writer.workspace, &current, &flag))
+            .transpose()?;
+        let updated = challenges::ActiveModel {
+            id: Unchanged(current.id),
+            flag_encrypted: Set(flag_encrypted),
+            updated_at: Set(now.into()),
+            ..Default::default()
+        }
+        .update(&txn)
+        .await?;
+        activity_service::record(
+            &txn,
+            workspace_id,
+            actor_id,
+            now,
+            &ActivityEvent::ChallengeUpdated {
+                challenge_id: updated.id,
+                fields: BTreeSet::from([ChallengeField::Flag]),
+            },
+        )
+        .await?;
+        updated
+    };
+
+    let relations = load_relations(&txn, &challenge).await?;
+    txn.commit().await?;
+    respond(challenge, &writer.workspace, relations)
+}
+
 /// Takes a solve back: the challenge returns to `in_progress`, with
-/// `solved_by` and `solved_at` cleared. The solver may, and an Admin and up
+/// `solved_by`, `solved_at` and the flag cleared. The solver may, and an Admin and up
 /// on anyone's; with the solver's account gone, only the latter. Allowed
 /// after the event.
 pub async fn unsolve_challenge(
@@ -815,6 +917,7 @@ pub async fn unsolve_challenge(
         status: Set(ChallengeStatus::InProgress.as_str().to_owned()),
         solved_by: Set(None),
         solved_at: Set(None),
+        flag_encrypted: Set(None),
         updated_at: Set(now.into()),
         ..Default::default()
     }

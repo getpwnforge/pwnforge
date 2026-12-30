@@ -8,6 +8,7 @@ use validator::Validate;
 
 use crate::dto::tag::TagResponse;
 use crate::entities::{challenges, tags, workspaces};
+use crate::flag::FlagInput;
 use crate::serde_helpers::{deserialize_some, deserialize_some_trimmed};
 
 /// Where a challenge stands. `solved` is reached only by solving it, which
@@ -160,6 +161,31 @@ pub struct UpdateChallengeInput {
     pub external_url: Option<Option<String>>,
 }
 
+/// Payload for solving a challenge. The flag is optional: absent, null and
+/// blank all solve without one.
+///
+/// Checked by the service alone (422 `flag_too_long`, `invalid_flag`):
+/// `#[validate]` would hold the flag in its error.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SolveInput {
+    /// At most 512 characters, once its edges are trimmed.
+    #[schema(value_type = Option<String>)]
+    pub flag: Option<FlagInput>,
+}
+
+/// Payload for correcting the flag of a solved challenge: a value replaces
+/// it, null or blank clears it. Never absent, so that an empty body does not
+/// erase a flag nobody can find again.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetFlagInput {
+    /// Same rules as in a solve.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schema(value_type = Option<String>, required = true)]
+    pub flag: Option<FlagInput>,
+}
+
 /// Someone assigned to a challenge. Same contract as `EffectiveMember` for
 /// the person.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -176,7 +202,7 @@ pub struct ChallengeAssignee {
 /// One challenge as every operation returns it.
 ///
 /// Never carries the flag, encrypted or not: `try_from_model` destructures
-/// the row field by field and drops it.
+/// the row field by field and keeps only whether there is one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ChallengeResponse {
     pub id: Uuid,
@@ -201,6 +227,9 @@ pub struct ChallengeResponse {
     /// Solved at or after the end of the workspace's event, so outside its
     /// statistics. Derived, never stored: a corrected `ends_at` reclassifies.
     pub is_upsolve: bool,
+    /// Whether a flag was kept with the solve. Reading it is another request,
+    /// which leaves a trace.
+    pub has_flag: bool,
     pub assignees: Vec<ChallengeAssignee>,
     /// By slug.
     pub tags: Vec<TagResponse>,
@@ -227,7 +256,7 @@ impl ChallengeResponse {
     ) -> Option<Self> {
         // Exhaustive on purpose: a column added to the table stops this from
         // compiling until someone decides whether it may be shown. The flag
-        // may not.
+        // may not, only that there is one.
         let challenges::Model {
             id,
             workspace_id,
@@ -240,7 +269,7 @@ impl ChallengeResponse {
             difficulty,
             points,
             status,
-            flag_encrypted: _,
+            flag_encrypted,
             created_by,
             solved_by,
             solved_at,
@@ -276,6 +305,7 @@ impl ChallengeResponse {
             solved_at,
             time_to_solve_secs: solved_at.and_then(|solved| time_to_solve_secs(created_at, solved)),
             is_upsolve: is_upsolve(solved_at, ends_at),
+            has_flag: flag_encrypted.is_some(),
             assignees,
             tags: TagResponse::all_of(tags, workspace)?,
             note_count,
@@ -376,18 +406,66 @@ mod tests {
         assert_eq!(fine.points, 0, "points default to 0");
     }
 
-    /// The response holds no flag, whatever the row holds.
+    /// The response says whether there is a flag, and nothing of it: the blob
+    /// is in the row, and in no form in the JSON.
     #[test]
     fn the_response_never_carries_the_flag() {
-        let response =
-            ChallengeResponse::try_from_model(model(), &workspace(None), Vec::new(), Vec::new(), 0)
-                .expect("a valid row converts");
-        let json = serde_json::to_value(&response).expect("the response serializes");
-        let keys: Vec<&String> = json.as_object().expect("an object").keys().collect();
-        assert!(
-            keys.iter().all(|key| !key.contains("flag")),
-            "no key may name the flag: {keys:?}"
-        );
+        let shown = |model: challenges::Model| {
+            let response = ChallengeResponse::try_from_model(
+                model,
+                &workspace(None),
+                Vec::new(),
+                Vec::new(),
+                0,
+            )
+            .expect("a valid row converts");
+            serde_json::to_value(&response).expect("the response serializes")
+        };
+
+        let with = shown(model());
+        let named: Vec<_> = with
+            .as_object()
+            .expect("an object")
+            .iter()
+            .filter(|(key, _)| key.contains("flag"))
+            .collect();
+        assert_eq!(named, [(&"has_flag".to_owned(), &serde_json::json!(true))]);
+        let text = with.to_string().to_lowercase();
+        for form in ["deadbeef", "222,173,190,239", "3q2+7w"] {
+            assert!(!text.contains(form), "the blob is in {text}");
+        }
+
+        let mut without = model();
+        without.flag_encrypted = None;
+        assert_eq!(shown(without)["has_flag"], false);
+    }
+
+    /// A solve does without a flag; a correction says what it wants. Neither
+    /// takes anything but a text.
+    #[test]
+    fn a_correction_names_its_flag_and_a_solve_may_not() {
+        let solve =
+            |json| serde_json::from_str::<SolveInput>(json).map(|input| input.flag.is_some());
+        let set =
+            |json| serde_json::from_str::<SetFlagInput>(json).map(|input| input.flag.is_some());
+
+        for (json, holds_one) in [
+            (r#"{"flag": "CTF{x}"}"#, true),
+            (r#"{"flag": null}"#, false),
+        ] {
+            assert_eq!(solve(json).expect("a solve"), holds_one, "{json}");
+            assert_eq!(set(json).expect("a correction"), holds_one, "{json}");
+        }
+        assert!(!solve("{}").expect("a solve without a flag"));
+        assert!(set("{}").is_err(), "an empty correction must not erase");
+        for refused in [
+            r#"{"flag": 918273645}"#,
+            r#"{"flag": ["CTF{x}"]}"#,
+            r#"{"flag": "CTF{x}", "solved_by": "x"}"#,
+        ] {
+            assert!(solve(refused).is_err(), "{refused}");
+            assert!(set(refused).is_err(), "{refused}");
+        }
     }
 
     /// Every stored value converts both ways, and nothing else does.

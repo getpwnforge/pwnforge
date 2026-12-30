@@ -16,7 +16,7 @@ pub mod workspace;
 #[cfg(test)]
 mod tests {
     /// Does not compile once one of the types has a `Debug`: what carries a
-    /// password, a token, a message or a note could then be logged whole by
+    /// password, a token, a flag, a message or a note could then be logged whole by
     /// one `?payload`.
     macro_rules! has_no_debug {
         ($($request:ty),+ $(,)?) => {$(
@@ -43,6 +43,8 @@ mod tests {
         super::auth::EmailPreviewRequest,
         super::auth::EmailVerifyRequest,
         super::auth::EmailResendRequest,
+        super::challenge::SolveInput,
+        super::challenge::SetFlagInput,
         super::contact::ContactRequest,
         super::invitation::InvitationTokenRequest,
         super::note::CreateNoteInput,

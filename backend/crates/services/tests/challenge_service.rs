@@ -1,6 +1,6 @@
 //! `challenge_service` against Postgres: who may do what, the archived and
-//! end-of-event rules, the solve state machine, input checks, assignments,
-//! the notes a deletion takes along, the feed, atomicity, and the races the
+//! end-of-event rules, the solve state machine, the flag kept with a solve,
+//! input checks, assignments, the notes a deletion takes along, the feed, atomicity, and the races the
 //! row locks settle.
 //!
 //! Runs against the shared test database, except the tests that need a trigger
@@ -19,6 +19,7 @@ use domain::entities::{
     activity_log, categories, challenge_assignments, challenge_note_tags, challenge_notes,
     challenge_tags, challenges, tags, team_members, teams, users, workspace_members, workspaces,
 };
+use domain::flag::{FlagInput, InvalidFlag};
 use migration::MigratorTrait;
 use sea_orm::sea_query::{LockBehavior, LockType, OnConflict};
 use sea_orm::{
@@ -29,6 +30,8 @@ use sea_orm::{
 use serde_json::{Value, json};
 use services::activity_service::{self, ActivityEvent};
 use services::challenge_service::{self as challenge, ChallengeError, MAX_TAGS_PER_CHALLENGE};
+use services::flag_cipher::{FlagKeys, MasterKey};
+use services::log_error::brief;
 use services::note_service;
 use services::tag_service::{self, TagSetError};
 use services::workspace_service::WorkspaceError;
@@ -36,12 +39,15 @@ use uuid::Uuid;
 
 #[path = "common/lock_waits.rs"]
 mod lock_waits;
+#[path = "common/logs.rs"]
+mod logs;
 #[path = "common/scratch.rs"]
 mod scratch;
 #[path = "common/shared.rs"]
 mod shared;
 
 use lock_waits::{backend_pid, reaches_lock, single_connection};
+use logs::Logs;
 use scratch::in_scratch_database;
 
 fn url() -> String {
@@ -264,6 +270,56 @@ async fn create(
         .expect("the fixture challenge must be created")
 }
 
+/// A key drawn for the tests.
+fn flag_keys() -> FlagKeys {
+    let key = "5b1f0c9e7a3d42866fd1b0a4c85e92373c70e61d9ab8f4052e497dcb16a3f588";
+    FlagKeys::new(MasterKey::parse(key).expect("a valid key"), None).expect("one key")
+}
+
+fn typed(text: &str) -> Option<FlagInput> {
+    Some(FlagInput::new(text.to_owned()))
+}
+
+/// Solves without giving a flag.
+async fn solve(
+    db: &DatabaseConnection,
+    workspace: Uuid,
+    actor: Uuid,
+    slug: &str,
+) -> Result<ChallengeResponse, ChallengeError> {
+    challenge::solve_challenge(db, &flag_keys(), workspace, actor, slug, None).await
+}
+
+async fn solve_with(
+    db: &DatabaseConnection,
+    workspace: Uuid,
+    actor: Uuid,
+    slug: &str,
+    flag: &str,
+) -> Result<ChallengeResponse, ChallengeError> {
+    challenge::solve_challenge(db, &flag_keys(), workspace, actor, slug, typed(flag)).await
+}
+
+/// `None` erases the flag.
+async fn set_flag(
+    db: &DatabaseConnection,
+    workspace: Uuid,
+    actor: Uuid,
+    slug: &str,
+    flag: Option<&str>,
+) -> Result<ChallengeResponse, ChallengeError> {
+    let flag = flag.and_then(typed);
+    challenge::set_flag(db, &flag_keys(), workspace, actor, slug, flag).await
+}
+
+async fn row(db: &DatabaseConnection, challenge: Uuid) -> challenges::Model {
+    challenges::Entity::find_by_id(challenge)
+        .one(db)
+        .await
+        .expect("the challenge reads")
+        .expect("the challenge exists")
+}
+
 /// A workspace setting changed behind the service's back, as an Admin's
 /// update would.
 async fn set_ends_at(db: &DatabaseConnection, workspace: Uuid, ends_at: DateTime<Utc>) {
@@ -380,6 +436,7 @@ enum Op {
     Update,
     SetStatus,
     Solve,
+    SetFlag,
     Unsolve,
     Assign,
     Unassign,
@@ -387,12 +444,13 @@ enum Op {
     Delete,
 }
 
-const OPS: [Op; 10] = [
+const OPS: [Op; 11] = [
     Op::Get,
     Op::Create,
     Op::Update,
     Op::SetStatus,
     Op::Solve,
+    Op::SetFlag,
     Op::Unsolve,
     Op::Assign,
     Op::Unassign,
@@ -428,21 +486,19 @@ async fn attempt(
         Op::SetStatus => challenge::set_status(db, workspace, actor, &slug, OpenStatus::Blocked)
             .await
             .map(drop),
-        Op::Solve => challenge::solve_challenge(db, workspace, actor, &slug)
-            .await
-            .map(drop),
-        Op::Unsolve => {
-            if challenge::solve_challenge(db, workspace, actor, &slug)
-                .await
-                .is_err()
-            {
-                challenge::solve_challenge(db, workspace, boss, &slug)
+        Op::Solve => solve(db, workspace, actor, &slug).await.map(drop),
+        Op::SetFlag | Op::Unsolve => {
+            if solve(db, workspace, actor, &slug).await.is_err() {
+                solve(db, workspace, boss, &slug)
                     .await
                     .expect("the boss solves");
             }
-            challenge::unsolve_challenge(db, workspace, actor, &slug)
-                .await
-                .map(drop)
+            if matches!(op, Op::SetFlag) {
+                set_flag(db, workspace, actor, &slug, Some("CTF{x}")).await
+            } else {
+                challenge::unsolve_challenge(db, workspace, actor, &slug).await
+            }
+            .map(drop)
         }
         Op::Assign => challenge::assign(db, workspace, actor, &slug, assignee)
             .await
@@ -660,7 +716,7 @@ async fn a_challenge_says_how_many_notes_it_has() {
             "status",
             challenge::set_status(&db, ws, by, slug, OpenStatus::Blocked).await,
         ),
-        ("solve", challenge::solve_challenge(&db, ws, by, slug).await),
+        ("solve", solve(&db, ws, by, slug).await),
         (
             "unsolve",
             challenge::unsolve_challenge(&db, ws, by, slug).await,
@@ -702,7 +758,7 @@ async fn an_admin_unsolves_any_solve_and_a_member_only_their_own() {
     let w = world(&db, Settings::default()).await;
 
     let solved = create(&db, w.workspace, w.captain, "Solved").await;
-    challenge::solve_challenge(&db, w.workspace, w.member2, &solved.slug)
+    solve(&db, w.workspace, w.member2, &solved.slug)
         .await
         .expect("a member solves");
     assert_eq!(
@@ -715,7 +771,7 @@ async fn an_admin_unsolves_any_solve_and_a_member_only_their_own() {
         .expect("an admin takes back any solve");
     assert_eq!(unsolved.status, ChallengeStatus::InProgress);
 
-    challenge::solve_challenge(&db, w.workspace, w.member2, &solved.slug)
+    solve(&db, w.workspace, w.member2, &solved.slug)
         .await
         .expect("solved again");
     challenges::ActiveModel {
@@ -754,7 +810,7 @@ async fn unsolve_needs_member_before_the_state_and_the_solver() {
     }
 
     let solved = create(&db, w.workspace, w.captain, "Solved").await;
-    challenge::solve_challenge(&db, w.workspace, w.member, &solved.slug)
+    solve(&db, w.workspace, w.member, &solved.slug)
         .await
         .expect("solved as a member");
     member_row(&db, w.workspace, w.member, "viewer", false).await;
@@ -776,7 +832,7 @@ async fn an_archived_workspace_refuses_every_write() {
     let w = world(&db, Settings::default()).await;
     let open = create(&db, w.workspace, w.captain, "Open").await;
     let solved = create(&db, w.workspace, w.captain, "Solved").await;
-    challenge::solve_challenge(&db, w.workspace, w.captain, &solved.slug)
+    solve(&db, w.workspace, w.captain, &solved.slug)
         .await
         .expect("solved before the archive");
     challenge::assign(&db, w.workspace, w.captain, &open.slug, w.member)
@@ -804,11 +860,10 @@ async fn an_archived_workspace_refuses_every_write() {
                 .await
                 .map(drop),
         ),
+        ("solve", solve(&db, ws, by, &open.slug).await.map(drop)),
         (
-            "solve",
-            challenge::solve_challenge(&db, ws, by, &open.slug)
-                .await
-                .map(drop),
+            "set_flag",
+            set_flag(&db, ws, by, &solved.slug, None).await.map(drop),
         ),
         (
             "unsolve",
@@ -947,7 +1002,22 @@ async fn refusals_come_in_the_documented_order() {
         matches!(missing, Err(ChallengeError::Tags(TagSetError::UnknownTag))),
         "the tags are input too, got {missing:?}"
     );
+    let too_long = "x".repeat(513);
+    for missing in [
+        set_flag(&db, ws, by, "no-such-challenge", Some(&too_long)).await,
+        solve_with(&db, ws, by, "no-such-challenge", &too_long).await,
+    ] {
+        assert!(
+            matches!(missing, Err(ChallengeError::Flag(InvalidFlag::TooLong))),
+            "so is the flag, got {missing:?}"
+        );
+    }
     let unsolved = create(&db, open.workspace, open.captain, "Unsolved").await;
+    let not_mine = set_flag(&db, ws, by, &unsolved.slug, Some("CTF{x}")).await;
+    assert!(
+        matches!(not_mine, Err(ChallengeError::NotSolved)),
+        "a flag too answers the state before who solved it, got {not_mine:?}"
+    );
     let not_mine =
         challenge::unsolve_challenge(&db, open.workspace, open.member, &unsolved.slug).await;
     assert!(
@@ -1036,9 +1106,7 @@ async fn after_the_end_progress_writes_stay_open() {
     challenge::unassign(&db, ws, by, slug, w.member)
         .await
         .expect("unassign");
-    challenge::solve_challenge(&db, ws, by, slug)
-        .await
-        .expect("solve");
+    solve(&db, ws, by, slug).await.expect("solve");
     challenge::unsolve_challenge(&db, ws, by, slug)
         .await
         .expect("unsolve");
@@ -1094,14 +1162,14 @@ async fn a_solve_after_the_end_is_an_upsolve_and_moving_ends_at_reclassifies_it(
     )
     .await;
     let during = create(&db, w.workspace, w.captain, "During").await;
-    let solved = challenge::solve_challenge(&db, w.workspace, w.member, &during.slug)
+    let solved = solve(&db, w.workspace, w.member, &during.slug)
         .await
         .expect("solved during the event");
     assert!(!solved.is_upsolve);
 
     let after = create(&db, w.workspace, w.captain, "After").await;
     set_ends_at(&db, w.workspace, Utc::now() - Duration::minutes(1)).await;
-    let upsolved = challenge::solve_challenge(&db, w.workspace, w.member, &after.slug)
+    let upsolved = solve(&db, w.workspace, w.member, &after.slug)
         .await
         .expect("solved after the end");
     assert!(upsolved.is_upsolve);
@@ -1129,9 +1197,7 @@ async fn a_solved_challenge_changes_status_only_by_unsolve() {
     challenge::set_status(&db, ws, by, slug, OpenStatus::Blocked)
         .await
         .expect("same status");
-    challenge::solve_challenge(&db, ws, by, slug)
-        .await
-        .expect("solve");
+    solve(&db, ws, by, slug).await.expect("solve");
     let refused = challenge::set_status(&db, ws, by, slug, OpenStatus::Todo).await;
     assert!(
         matches!(refused, Err(ChallengeError::SolvedStatusLocked)),
@@ -1164,10 +1230,10 @@ async fn solving_twice_keeps_the_first_solver() {
     let db = connect().await;
     let w = world(&db, Settings::default()).await;
     let made = create(&db, w.workspace, w.captain, "Twice").await;
-    let first = challenge::solve_challenge(&db, w.workspace, w.member, &made.slug)
+    let first = solve(&db, w.workspace, w.member, &made.slug)
         .await
         .expect("the first solve");
-    let second = challenge::solve_challenge(&db, w.workspace, w.member2, &made.slug).await;
+    let second = solve(&db, w.workspace, w.member2, &made.slug).await;
     assert!(
         matches!(second, Err(ChallengeError::AlreadySolved)),
         "got {second:?}"
@@ -1186,7 +1252,7 @@ async fn unsolving_clears_the_solve() {
     let db = connect().await;
     let w = world(&db, Settings::default()).await;
     let made = create(&db, w.workspace, w.captain, "Unsolve").await;
-    challenge::solve_challenge(&db, w.workspace, w.member, &made.slug)
+    solve(&db, w.workspace, w.member, &made.slug)
         .await
         .expect("solve");
     let unsolved = challenge::unsolve_challenge(&db, w.workspace, w.member, &made.slug)
@@ -1213,6 +1279,382 @@ async fn unsolving_clears_the_solve() {
     );
 }
 
+/// The flag typed with a solve is kept, encrypted; blank or absent, there is
+/// none. The feed gets one line either way, without a word on the flag.
+#[tokio::test]
+async fn a_solve_keeps_the_flag_it_is_given() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    for (flag, kept) in [
+        (Some("  CTF{canary}\n"), Some("CTF{canary}")),
+        (Some(" \n"), None),
+        (None, None),
+    ] {
+        let made = create(&db, w.workspace, w.captain, "Kept").await;
+        assert!(!made.has_flag);
+        let solved = match flag {
+            Some(flag) => solve_with(&db, w.workspace, w.member, &made.slug, flag).await,
+            None => solve(&db, w.workspace, w.member, &made.slug).await,
+        }
+        .expect("solve");
+        assert_eq!(solved.has_flag, kept.is_some(), "{flag:?}");
+
+        let blob = row(&db, made.id).await.flag_encrypted;
+        // The key's id, the nonce and the tag beside the text.
+        assert_eq!(
+            blob.as_ref().map(Vec::len),
+            kept.map(|text| 1 + 12 + text.len() + 16)
+        );
+        if let Some(blob) = blob {
+            assert_eq!(blob[0], 0xb8, "the id of the key");
+            assert!(!blob.windows(6).any(|part| part == b"canary"));
+        }
+        // A viewer is told as much.
+        let read = challenge::get_challenge(&db, w.workspace, w.viewer, &made.slug)
+            .await
+            .expect("read");
+        assert_eq!(read.has_flag, kept.is_some());
+
+        let feed = events(&db, made.id).await;
+        assert_eq!(kinds(&feed), ["challenge.created", "challenge.solved"]);
+        assert_eq!(feed[1].1, json!({"points": 100}));
+    }
+}
+
+/// A flag that is refused leaves the challenge unsolved, and a refused
+/// correction leaves the flag that was there.
+#[tokio::test]
+async fn a_refused_flag_changes_nothing() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let (ws, by) = (w.workspace, w.member);
+    let made = create(&db, ws, by, "Refused").await;
+    let too_long = "x".repeat(513);
+    let bad: [(&str, InvalidFlag); 2] = [
+        (&too_long, InvalidFlag::TooLong),
+        ("CTF{a\nb}", InvalidFlag::Control),
+    ];
+
+    for (flag, why) in bad {
+        let refused = solve_with(&db, ws, by, &made.slug, flag).await;
+        assert!(
+            matches!(&refused, Err(ChallengeError::Flag(got)) if *got == why),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(row(&db, made.id).await.status, "todo");
+
+    solve_with(&db, ws, by, &made.slug, "CTF{x}")
+        .await
+        .expect("solve");
+    let (before, feed) = (row(&db, made.id).await, events(&db, made.id).await);
+    for (flag, why) in bad {
+        let refused = set_flag(&db, ws, by, &made.slug, Some(flag)).await;
+        assert!(
+            matches!(&refused, Err(ChallengeError::Flag(got)) if *got == why),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(row(&db, made.id).await, before);
+    assert_eq!(events(&db, made.id).await, feed);
+}
+
+/// Who solved it corrects its flag, and an Admin and up anyone's. Another
+/// Member does not, not even to fill in one that is missing; nor does anyone
+/// but an Admin once the solver's account is gone.
+#[tokio::test]
+async fn the_solver_and_the_admins_correct_a_flag() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let made = create(&db, w.workspace, w.captain, "Correct").await;
+    let slug = made.slug.as_str();
+    let set = async |actor| set_flag(&db, w.workspace, actor, slug, Some("CTF{x}")).await;
+
+    for actor in [w.member, w.captain] {
+        let early = set(actor).await;
+        assert!(
+            matches!(early, Err(ChallengeError::NotSolved)),
+            "no flag without a solve, got {early:?}"
+        );
+    }
+
+    solve(&db, w.workspace, w.member, slug)
+        .await
+        .expect("solve");
+    for actor in [w.member2, w.guest_member, w.viewer] {
+        assert_eq!(outcome(set(actor).await), Outcome::Forbidden);
+    }
+    assert_eq!(row(&db, made.id).await.flag_encrypted, None);
+    for actor in [w.member, w.admin, w.captain] {
+        assert!(set(actor).await.expect("they may").has_flag);
+    }
+
+    challenges::ActiveModel {
+        id: Unchanged(made.id),
+        solved_by: Set(None),
+        ..Default::default()
+    }
+    .update(&db)
+    .await
+    .expect("the solver's account goes");
+    assert_eq!(outcome(set(w.member).await), Outcome::Forbidden);
+    set(w.admin).await.expect("an admin still may");
+}
+
+/// A correction writes the flag and the instant, never what the solve is
+/// worth: who, when and the points stay. The same flag again is written and
+/// recorded too, so that the answer tells nothing about a guess. Erasing
+/// works once, and changes nothing the second time.
+#[tokio::test]
+async fn a_correction_writes_the_flag_and_nothing_else() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let (ws, by) = (w.workspace, w.member);
+    let made = create(&db, ws, by, "Corrected").await;
+    let slug = made.slug.as_str();
+    solve_with(&db, ws, by, slug, "CTF{first}")
+        .await
+        .expect("solve");
+
+    for flag in ["CTF{second}", "CTF{second}"] {
+        let before = row(&db, made.id).await;
+        // An Admin's correction does not make the solve theirs.
+        let corrected = set_flag(&db, ws, w.admin, slug, Some(flag))
+            .await
+            .expect("a correction");
+        let after = row(&db, made.id).await;
+        assert_ne!(after.flag_encrypted, before.flag_encrypted, "written again");
+        assert!(after.updated_at > before.updated_at);
+        assert_eq!(
+            DateTime::<Utc>::from(after.updated_at),
+            corrected.updated_at
+        );
+        assert_eq!(
+            challenges::Model {
+                flag_encrypted: before.flag_encrypted.clone(),
+                updated_at: before.updated_at,
+                ..after
+            },
+            before,
+            "nothing else moved"
+        );
+        let line = activity_log::Entity::find()
+            .filter(activity_log::Column::TargetId.eq(made.id))
+            .order_by_desc(activity_log::Column::CreatedAt)
+            .one(&db)
+            .await
+            .expect("the feed reads")
+            .expect("a line");
+        assert_eq!(line.payload, json!({"fields": ["flag"]}));
+        assert_eq!(line.created_at, after.updated_at);
+    }
+
+    for blank in [None, Some("  ")] {
+        let erased = set_flag(&db, ws, by, slug, blank).await.expect("erased");
+        assert!(!erased.has_flag);
+        assert_eq!(row(&db, made.id).await.flag_encrypted, None);
+    }
+    assert_eq!(
+        kinds(&events(&db, made.id).await),
+        [
+            "challenge.created",
+            "challenge.solved",
+            "challenge.updated",
+            "challenge.updated",
+            "challenge.updated",
+        ],
+        "erasing nothing is recorded nowhere"
+    );
+}
+
+/// The flag goes with the solve: solved again without one, there is none.
+#[tokio::test]
+async fn unsolving_erases_the_flag() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let (ws, by) = (w.workspace, w.member);
+    let made = create(&db, ws, by, "Erased").await;
+    solve_with(&db, ws, by, &made.slug, "CTF{x}")
+        .await
+        .expect("solve");
+    let unsolved = challenge::unsolve_challenge(&db, ws, by, &made.slug)
+        .await
+        .expect("unsolve");
+    assert!(!unsolved.has_flag);
+    assert_eq!(row(&db, made.id).await.flag_encrypted, None);
+    let again = solve(&db, ws, by, &made.slug).await.expect("solve again");
+    assert!(!again.has_flag);
+}
+
+/// After the end of an event that locks, a flag can still be typed, corrected
+/// and erased. The solve keeps its date, so it stays in the event.
+#[tokio::test]
+async fn after_the_end_a_flag_is_corrected_without_moving_the_solve() {
+    let db = connect().await;
+    let open = Settings {
+        lock_after_end: true,
+        ends_at: Some(Utc::now() + Duration::hours(1)),
+        ..Settings::default()
+    };
+    let w = world(&db, open).await;
+    let (ws, by) = (w.workspace, w.member);
+    let made = create(&db, ws, by, "In time").await;
+    let solved = solve(&db, ws, by, &made.slug).await.expect("solve");
+    set_ends_at(&db, ws, Utc::now()).await;
+
+    for flag in [Some("CTF{late}"), Some("CTF{later}"), None] {
+        let corrected = set_flag(&db, ws, by, &made.slug, flag)
+            .await
+            .expect("a flag is progress");
+        assert_eq!(corrected.has_flag, flag.is_some());
+        assert_eq!(corrected.solved_at, solved.solved_at);
+        assert!(!corrected.is_upsolve);
+    }
+}
+
+/// Neither a write nor its refusals log the flag, what is stored of it or
+/// the workspace's salt. The error PostgreSQL answers quotes the row it
+/// refused, so what is logged of it is `brief`.
+#[tokio::test]
+async fn a_flag_is_in_no_log() {
+    in_scratch_database(|db| async move {
+        migration::Migrator::up(&db, None)
+            .await
+            .expect("migrations must apply");
+        ensure_categories(&db).await;
+        let owner = create_user(&db).await;
+        let ws = create_workspace(&db, None, Some(owner), Settings::default()).await;
+        let made = create(&db, ws, owner, "Logged").await;
+        let logs = Logs::capture();
+
+        solve_with(&db, ws, owner, &made.slug, "CTF{canary_1}")
+            .await
+            .expect("solve");
+        let first = row(&db, made.id).await.flag_encrypted.expect("a flag");
+        set_flag(&db, ws, owner, &made.slug, Some("CTF{canary_2}"))
+            .await
+            .expect("a correction");
+        let second = row(&db, made.id).await.flag_encrypted.expect("a flag");
+        let too_long = format!("CTF{{canary_3{}}}", "x".repeat(512));
+        for refused in ["CTF{canary_4\n}", &too_long] {
+            let error = set_flag(&db, ws, owner, &made.slug, Some(refused))
+                .await
+                .expect_err("refused");
+            tracing::warn!(%error, ?error, "what a route may log");
+        }
+
+        db.execute_unprepared(
+            "ALTER TABLE challenges ADD CONSTRAINT refused_by_the_test \
+             CHECK (updated_at < created_at) NOT VALID",
+        )
+        .await
+        .expect("the check must install");
+        let refused = set_flag(&db, ws, owner, &made.slug, Some("CTF{canary_5}")).await;
+        let Err(ChallengeError::Db(error)) = refused else {
+            panic!("the database must refuse, got {refused:?}");
+        };
+        assert!(
+            format!("{error:?}").contains("\\\\xb8"),
+            "the row is no longer quoted, this test proves nothing: {error:?}"
+        );
+        tracing::error!(error = %brief(&error), "what a route logs");
+
+        let written = logs.text();
+        // Without this line, nothing was captured and the rest means nothing.
+        assert!(written.contains("refused_by_the_test"), "{written}");
+        assert!(written.contains("TooLong"), "{written}");
+        let salt = workspaces::Entity::find_by_id(ws)
+            .one(&db)
+            .await
+            .expect("the workspace reads")
+            .expect("the workspace exists")
+            .key_salt;
+        assert!(!written.contains("canary"), "{written}");
+        for secret in [&first, &second, &salt] {
+            let part = &secret[..8];
+            let hex: String = part.iter().map(|byte| format!("{byte:02x}")).collect();
+            let decimal = format!("{part:?}");
+            for form in [hex.as_str(), decimal.trim_matches(['[', ']'])] {
+                assert!(
+                    !written.to_lowercase().contains(form),
+                    "{form} in {written}"
+                );
+            }
+        }
+        db.close().await.ok();
+    })
+    .await;
+}
+
+/// A Member does not delete the challenge they created once someone else
+/// solved it, with a flag or without one; a solver whose account is gone is
+/// someone else. Their own solve does not stop them, and an Admin is not
+/// concerned.
+#[tokio::test]
+async fn a_member_does_not_delete_a_solve_of_someone_else() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let delete =
+        async |actor, slug: &str| challenge::delete_challenge(&db, w.workspace, actor, slug).await;
+
+    for flag in [None, Some("CTF{x}")] {
+        let solve_as = async |actor, slug: &str| match flag {
+            Some(flag) => solve_with(&db, w.workspace, actor, slug, flag).await,
+            None => solve(&db, w.workspace, actor, slug).await,
+        };
+
+        let own = create(&db, w.workspace, w.member, "Own").await;
+        solve_as(w.member, &own.slug).await.expect("solve");
+        delete(w.member, &own.slug)
+            .await
+            .expect("their own solve does not stop them");
+
+        let gone = create(&db, w.workspace, w.member, "Solver gone").await;
+        solve_as(w.member, &gone.slug).await.expect("solve");
+        challenges::ActiveModel {
+            id: Unchanged(gone.id),
+            solved_by: Set(None),
+            ..Default::default()
+        }
+        .update(&db)
+        .await
+        .expect("the solver's account goes");
+        let theirs = create(&db, w.workspace, w.member, "Theirs").await;
+        solve_as(w.member2, &theirs.slug).await.expect("solve");
+
+        for made in [gone, theirs] {
+            let (before, feed) = (row(&db, made.id).await, events(&db, made.id).await);
+            let refused = delete(w.member, &made.slug).await;
+            assert!(
+                matches!(refused, Err(ChallengeError::SolvedByOther)),
+                "{}, flag {flag:?}: {refused:?}",
+                made.name
+            );
+            // Not theirs to begin with: the role says no, solver or not.
+            let refused = delete(w.member2, &made.slug).await;
+            assert!(
+                matches!(refused, Err(ChallengeError::InsufficientRole)),
+                "{refused:?}"
+            );
+            assert_eq!(row(&db, made.id).await, before);
+            assert_eq!(events(&db, made.id).await, feed);
+            delete(w.admin, &made.slug)
+                .await
+                .expect("an admin deletes it all the same");
+        }
+    }
+
+    // Taken back, the solve no longer counts.
+    let made = create(&db, w.workspace, w.member, "Taken back").await;
+    solve(&db, w.workspace, w.member2, &made.slug)
+        .await
+        .expect("solve");
+    challenge::unsolve_challenge(&db, w.workspace, w.member2, &made.slug)
+        .await
+        .expect("unsolve");
+    delete(w.member, &made.slug).await.expect("not solved");
+}
+
 /// What a solve returns is what a read returns afterwards, to the
 /// microsecond, and `time_to_solve_secs` is the generated column's value,
 /// rounded the same way, omitted when negative.
@@ -1221,7 +1663,7 @@ async fn a_solve_reads_back_as_it_was_returned() {
     let db = connect().await;
     let w = world(&db, Settings::default()).await;
     let made = create(&db, w.workspace, w.captain, "Precise").await;
-    let solved = challenge::solve_challenge(&db, w.workspace, w.member, &made.slug)
+    let solved = solve(&db, w.workspace, w.member, &made.slug)
         .await
         .expect("solve");
     let read = challenge::get_challenge(&db, w.workspace, w.member, &made.slug)
@@ -1435,11 +1877,10 @@ async fn nul_in_a_category_or_a_slug_names_nothing() {
                 .await
                 .map(drop),
         ),
+        ("solve", solve(&db, ws, by, slug).await.map(drop)),
         (
-            "solve",
-            challenge::solve_challenge(&db, ws, by, slug)
-                .await
-                .map(drop),
+            "set_flag",
+            set_flag(&db, ws, by, slug, Some("CTF{x}")).await.map(drop),
         ),
         (
             "unsolve",
@@ -1753,9 +2194,10 @@ async fn every_write_records_one_event() {
     challenge::set_status(&db, ws, by, slug, OpenStatus::InProgress)
         .await
         .expect("status");
-    challenge::solve_challenge(&db, ws, by, slug)
+    solve(&db, ws, by, slug).await.expect("solve");
+    set_flag(&db, ws, by, slug, Some("CTF{x}"))
         .await
-        .expect("solve");
+        .expect("flag");
     challenge::unsolve_challenge(&db, ws, by, slug)
         .await
         .expect("unsolve");
@@ -1785,6 +2227,7 @@ async fn every_write_records_one_event() {
             json!({"from": "todo", "to": "in_progress"}),
         ),
         ("challenge.solved", json!({"points": 300})),
+        ("challenge.updated", json!({"fields": ["flag"]})),
         ("challenge.unsolved", json!({"solved_by": w.member})),
         ("challenge.assigned", json!({"user_id": w.member2})),
         ("challenge.unassigned", json!({"user_id": w.member2})),
@@ -1953,12 +2396,7 @@ async fn a_challenge_is_reached_only_through_its_workspace() {
                 .await
                 .map(drop),
         ),
-        (
-            "solve",
-            challenge::solve_challenge(&db, ws, by, slug)
-                .await
-                .map(drop),
-        ),
+        ("solve", solve(&db, ws, by, slug).await.map(drop)),
         (
             "assign",
             challenge::assign(&db, ws, by, slug, w.member)
@@ -2146,6 +2584,77 @@ async fn a_deletion_racing_a_note_of_someone_else_sees_it() {
     assert!(kept.expect("readable").is_some(), "the note is still there");
 }
 
+/// A deletion that waited for a solve sees it, and is refused: looked at
+/// before the wait, someone else's solve would have gone with the challenge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deletion_racing_a_solve_of_someone_else_sees_it() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let made = create(&db, w.workspace, w.member, "Solved, not doomed").await;
+
+    let solving = db.begin().await.expect("a transaction must open");
+    challenges::ActiveModel {
+        id: Unchanged(made.id),
+        status: Set("solved".to_owned()),
+        solved_by: Set(Some(w.member2)),
+        solved_at: Set(Some(Utc::now().into())),
+        ..Default::default()
+    }
+    .update(&solving)
+    .await
+    .expect("the solve is written, not committed");
+
+    let writer = single_connection(&url()).await;
+    let writer_pid = backend_pid(&writer).await;
+    let (workspace, member, slug) = (w.workspace, w.member, made.slug.clone());
+    let deletion = tokio::spawn(async move {
+        challenge::delete_challenge(&writer, workspace, member, &slug).await
+    });
+    assert!(
+        reaches_lock(&db, writer_pid, || deletion.is_finished()).await,
+        "the deletion must wait on the solve's lock"
+    );
+
+    solving.commit().await.expect("the solve commits");
+    let refused = deletion.await.expect("the deletion must not panic");
+    assert!(
+        matches!(refused, Err(ChallengeError::SolvedByOther)),
+        "got {refused:?}"
+    );
+    assert_eq!(row(&db, made.id).await.solved_by, Some(w.member2));
+}
+
+/// The other way round: a solve that waited for a deletion finds nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_solve_racing_a_deletion_finds_nothing() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let made = create(&db, w.workspace, w.member, "Doomed, not solved").await;
+
+    let deleting = db.begin().await.expect("a transaction must open");
+    challenges::Entity::delete_by_id(made.id)
+        .exec(&deleting)
+        .await
+        .expect("the deletion is written, not committed");
+
+    let writer = single_connection(&url()).await;
+    let writer_pid = backend_pid(&writer).await;
+    let (workspace, member, slug) = (w.workspace, w.member2, made.slug.clone());
+    let solving =
+        tokio::spawn(async move { solve_with(&writer, workspace, member, &slug, "CTF{x}").await });
+    assert!(
+        reaches_lock(&db, writer_pid, || solving.is_finished()).await,
+        "the solve must wait on the deletion's lock"
+    );
+
+    deleting.commit().await.expect("the deletion commits");
+    let refused = solving.await.expect("the solve must not panic");
+    assert!(
+        matches!(refused, Err(ChallengeError::ChallengeNotFound)),
+        "got {refused:?}"
+    );
+}
+
 /// The feed line of `kind` for a challenge, and its instant.
 async fn dated(db: &DatabaseConnection, challenge_id: Uuid, kind: &str) -> DateTime<Utc> {
     activity_log::Entity::find()
@@ -2180,10 +2689,7 @@ async fn a_write_that_waited_is_dated_after_the_one_it_waited_for() {
     let writer = single_connection(&url()).await;
     let writer_pid = backend_pid(&writer).await;
     let (workspace, member, slug) = (w.workspace, w.member, made.slug.clone());
-    let solve =
-        tokio::spawn(
-            async move { challenge::solve_challenge(&writer, workspace, member, &slug).await },
-        );
+    let solve = tokio::spawn(async move { solve(&writer, workspace, member, &slug).await });
     assert!(
         reaches_lock(&db, writer_pid, || solve.is_finished()).await,
         "the solve must wait on the challenge's lock"
@@ -2303,9 +2809,7 @@ async fn a_row_and_its_line_carry_the_same_instant() {
         dated(&db, made.id, "challenge.status_changed").await,
         moved.updated_at
     );
-    let solved = challenge::solve_challenge(&db, ws, by, slug)
-        .await
-        .expect("solve");
+    let solved = solve(&db, ws, by, slug).await.expect("solve");
     assert_eq!(solved.solved_at, Some(solved.updated_at));
     assert_eq!(
         dated(&db, made.id, "challenge.solved").await,
@@ -2367,7 +2871,7 @@ async fn a_challenge_is_shown_with_its_tags() {
         challenge::get_challenge(&db, ws, w.viewer, slug).await,
         challenge::update_challenge(&db, ws, by, slug, patch(json!({"points": 1}))).await,
         challenge::set_status(&db, ws, by, slug, OpenStatus::Blocked).await,
-        challenge::solve_challenge(&db, ws, by, slug).await,
+        solve(&db, ws, by, slug).await,
         challenge::unsolve_challenge(&db, ws, by, slug).await,
         challenge::assign(&db, ws, by, slug, w.member).await,
         challenge::unassign(&db, ws, by, slug, w.member).await,

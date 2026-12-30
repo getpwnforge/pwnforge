@@ -1058,4 +1058,30 @@ mod tests {
         }
         assert_eq!(rejection_place("said otherwise"), "position unknown");
     }
+
+    /// Whatever a client sends in place of a flag, neither the log nor the
+    /// answer repeats it: a number, a list, a field named after it, a body cut
+    /// short.
+    #[tokio::test]
+    async fn a_refused_flag_is_neither_logged_nor_answered() {
+        use domain::dto::challenge::{SetFlagInput, SolveInput};
+
+        for (body, place) in [
+            (r#"{"flag":918273645}"#, "flag, line 1 column 17"),
+            (r#"{"flag":["CTF{918273645}"]}"#, "flag, line 1 column 8"),
+            (r#"{"CTF{918273645}":1}"#, "line 1 column 17"),
+            (r#"{"flag":"CTF{918273645}"#, "line 1 column 23"),
+        ] {
+            let refusals = [
+                Json::<SolveInput>::from_bytes(body.as_bytes()).err(),
+                Json::<SetFlagInput>::from_bytes(body.as_bytes()).err(),
+            ];
+            for refused in refusals {
+                let refused = refused.expect("the body is refused");
+                assert_eq!(rejection_place(&refused.body_text()), place, "{body}");
+                let answer = body_of(json_body_response(&refused)).await.to_string();
+                assert!(!answer.contains("918273645"), "{answer}");
+            }
+        }
+    }
 }
