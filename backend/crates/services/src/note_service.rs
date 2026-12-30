@@ -37,8 +37,8 @@ use domain::text::normalize_display_name;
 use sea_orm::sea_query::{Expr, Func};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ActiveValue::Unchanged, ColumnTrait, ConnectionTrait,
-    DatabaseConnection, DbErr, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
-    TransactionTrait,
+    DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait, PaginatorTrait, QueryFilter,
+    QueryOrder, QuerySelect, TransactionTrait,
 };
 use uuid::Uuid;
 
@@ -133,6 +133,21 @@ fn body_of(raw: String) -> Result<String, NoteError> {
         return Err(NoteError::InvalidBody);
     }
     Ok(raw)
+}
+
+/// Who wrote each note of a challenge, one entry a note, `None` once the
+/// account is gone. For its deletion, under the challenge's lock.
+pub(crate) async fn note_authors(
+    txn: &DatabaseTransaction,
+    challenge_id: Uuid,
+) -> Result<Vec<Option<Uuid>>, DbErr> {
+    challenge_notes::Entity::find()
+        .select_only()
+        .column(challenge_notes::Column::AuthorId)
+        .filter(challenge_notes::Column::ChallengeId.eq(challenge_id))
+        .into_tuple()
+        .all(txn)
+        .await
 }
 
 /// The authors of these notes, by id. One whose account is gone is absent.

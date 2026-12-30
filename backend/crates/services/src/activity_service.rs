@@ -83,11 +83,13 @@ pub enum ActivityEvent {
         challenge_id: Uuid,
         user_id: Uuid,
     },
-    /// What the challenge was called, since the row is gone.
+    /// What the challenge was called, since the row is gone, and how many
+    /// notes went with it: they get no line of their own.
     ChallengeDeleted {
         challenge_id: Uuid,
         name: String,
         category: String,
+        notes: u64,
     },
     TagCreated {
         tag_id: Uuid,
@@ -124,6 +126,13 @@ pub enum ActivityEvent {
 struct Named<'a> {
     name: &'a str,
     category: &'a str,
+}
+
+#[derive(Serialize)]
+struct DeletedChallenge<'a> {
+    name: &'a str,
+    category: &'a str,
+    notes: u64,
 }
 
 #[derive(Serialize)]
@@ -223,10 +232,19 @@ impl ActivityEvent {
     /// The `payload` column.
     fn payload(&self) -> serde_json::Value {
         let value = match self {
-            ActivityEvent::ChallengeCreated { name, category, .. }
-            | ActivityEvent::ChallengeDeleted { name, category, .. } => {
+            ActivityEvent::ChallengeCreated { name, category, .. } => {
                 serde_json::to_value(Named { name, category })
             }
+            ActivityEvent::ChallengeDeleted {
+                name,
+                category,
+                notes,
+                ..
+            } => serde_json::to_value(DeletedChallenge {
+                name,
+                category,
+                notes: *notes,
+            }),
             ActivityEvent::ChallengeUpdated { fields, .. } => {
                 serde_json::to_value(Fields { fields })
             }
@@ -389,9 +407,10 @@ mod tests {
                     challenge_id: id,
                     name: "Baby ROP".to_owned(),
                     category: "pwn".to_owned(),
+                    notes: 4,
                 },
                 "challenge.deleted",
-                json!({"name": "Baby ROP", "category": "pwn"}),
+                json!({"name": "Baby ROP", "category": "pwn", "notes": 4}),
             ),
             (
                 ActivityEvent::TagCreated {

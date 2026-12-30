@@ -201,14 +201,19 @@ async fn open_write(
 /// It is what holds the quota, turns a slug taken a moment ago into
 /// `TagExists` rather than a failure of the unique index, and keeps two
 /// deletions from waiting on each other through the challenges that carry
-/// both tags.
+/// both tags. `challenge_service::delete_challenge` takes it for that last
+/// reason: it goes through the links of the challenge's notes as the deletion
+/// of a tag does, in another order.
 ///
 /// Not the workspace row in a stronger mode: two writers already sharing it
 /// would each wait for the other to let go.
 ///
 /// The second key is the end of the workspace's id, which is random in a
 /// UUIDv7. Two workspaces that share it only wait for each other.
-async fn lock_catalogue(txn: &DatabaseTransaction, workspace_id: Uuid) -> Result<(), DbErr> {
+pub(crate) async fn lock_catalogue(
+    txn: &DatabaseTransaction,
+    workspace_id: Uuid,
+) -> Result<(), DbErr> {
     let [.., a, b, c, d] = workspace_id.into_bytes();
     txn.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,

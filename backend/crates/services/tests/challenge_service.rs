@@ -1,9 +1,10 @@
 //! `challenge_service` against Postgres: who may do what, the archived and
 //! end-of-event rules, the solve state machine, input checks, assignments,
-//! the feed, atomicity, and the races the row locks settle.
+//! the notes a deletion takes along, the feed, atomicity, and the races the
+//! row locks settle.
 //!
-//! Runs against the shared test database, except the atomicity test, which needs
-//! a trigger no other test may see and gets a throwaway database. Every row is
+//! Runs against the shared test database, except the tests that need a trigger
+//! no other may see, which get a throwaway database. Every row is
 //! the test's own. The services come from `test_env`.
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -15,14 +16,15 @@ use domain::dto::challenge::{
 use domain::dto::team::TeamRole;
 use domain::dto::workspace::Membership;
 use domain::entities::{
-    activity_log, categories, challenge_assignments, challenge_tags, challenges, tags,
-    team_members, teams, users, workspace_members, workspaces,
+    activity_log, categories, challenge_assignments, challenge_note_tags, challenge_notes,
+    challenge_tags, challenges, tags, team_members, teams, users, workspace_members, workspaces,
 };
 use migration::MigratorTrait;
 use sea_orm::sea_query::{LockBehavior, LockType, OnConflict};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Unchanged, ColumnTrait, ConnectionTrait, DatabaseConnection,
-    DbBackend, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set, Statement, TransactionTrait,
+    DatabaseTransaction, DbBackend, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+    Statement, TransactionTrait,
 };
 use serde_json::{Value, json};
 use services::activity_service::{self, ActivityEvent};
@@ -315,6 +317,21 @@ async fn link<C: ConnectionTrait>(db: &C, challenge: Uuid, tag: Uuid) {
     .expect("the database takes the link");
 }
 
+/// A note on a challenge, written behind the service's back; `None` is an
+/// author whose account is gone.
+async fn insert_note<C: ConnectionTrait>(db: &C, challenge: Uuid, author: Option<Uuid>) -> Uuid {
+    challenge_notes::ActiveModel {
+        challenge_id: Set(challenge),
+        author_id: Set(author),
+        title: Set("Plan".to_owned()),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("the fixture note must insert")
+    .id
+}
+
 /// The slugs a response shows, in its order.
 fn slugs(response: &ChallengeResponse) -> Vec<&str> {
     response.tags.iter().map(|tag| tag.slug.as_str()).collect()
@@ -547,6 +564,72 @@ async fn a_member_deletes_only_their_own_challenges() {
     challenge::delete_challenge(&db, w.workspace, w.captain, &orphan.slug)
         .await
         .expect("the captain deletes it");
+}
+
+/// A Member deletes the challenge they created while every note on it is
+/// theirs. One of someone else stops them, one whose author's account is gone
+/// too, and nothing is written; an Admin is not concerned. The feed says how
+/// many notes went.
+#[tokio::test]
+async fn a_member_does_not_delete_the_notes_of_others() {
+    let db = connect().await;
+    let ends_later = Settings {
+        lock_after_end: true,
+        ends_at: Some(Utc::now() + Duration::hours(1)),
+        ..Default::default()
+    };
+    let w = world(&db, ends_later).await;
+    let delete =
+        async |actor, slug: &str| challenge::delete_challenge(&db, w.workspace, actor, slug).await;
+    let last_payload = async |id| events(&db, id).await.pop().expect("a line").1;
+
+    let own = create(&db, w.workspace, w.member, "Own").await;
+    for _ in 0..2 {
+        insert_note(&db, own.id, Some(w.member)).await;
+    }
+    delete(w.member, &own.slug)
+        .await
+        .expect("their own notes do not stop them");
+    assert_eq!(last_payload(own.id).await["notes"], 2);
+
+    for author in [Some(w.member2), Some(w.admin), None] {
+        let made = create(&db, w.workspace, w.member, "Shared").await;
+        insert_note(&db, made.id, Some(w.member)).await;
+        let theirs = insert_note(&db, made.id, author).await;
+        let before = events(&db, made.id).await;
+
+        let refused = delete(w.member, &made.slug).await;
+        assert!(
+            matches!(refused, Err(ChallengeError::NotesOfOthers)),
+            "a note of {author:?}: {refused:?}"
+        );
+        // Not theirs to begin with: the role says no, as without notes.
+        let refused = delete(w.member2, &made.slug).await;
+        assert!(
+            matches!(refused, Err(ChallengeError::InsufficientRole)),
+            "got {refused:?}"
+        );
+        assert_eq!(events(&db, made.id).await, before);
+        let kept = challenge_notes::Entity::find_by_id(theirs).one(&db).await;
+        assert!(kept.expect("readable").is_some(), "the note is still there");
+
+        delete(w.admin, &made.slug)
+            .await
+            .expect("an admin deletes it all the same");
+        assert_eq!(last_payload(made.id).await["notes"], 2);
+    }
+
+    // The end of the event refuses first, for everyone.
+    let made = create(&db, w.workspace, w.member, "Ended").await;
+    insert_note(&db, made.id, Some(w.member2)).await;
+    set_ends_at(&db, w.workspace, Utc::now() - Duration::hours(1)).await;
+    for actor in [w.member, w.admin] {
+        let refused = delete(actor, &made.slug).await;
+        assert!(
+            matches!(refused, Err(ChallengeError::Locked)),
+            "got {refused:?}"
+        );
+    }
 }
 
 /// A Member takes back only their own solve; an Admin takes back anyone's,
@@ -1646,7 +1729,7 @@ async fn every_write_records_one_event() {
         ("challenge.updated", json!({"fields": ["tags"]})),
         (
             "challenge.deleted",
-            json!({"name": "Feed 2", "category": "pwn"}),
+            json!({"name": "Feed 2", "category": "pwn", "notes": 0}),
         ),
     ];
     assert_eq!(feed.len(), expected.len(), "{feed:?}");
@@ -1962,6 +2045,43 @@ async fn a_deletion_racing_an_assignment_takes_it_along() {
         .await
         .expect("readable");
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// A deletion that waited for a note sees it, and is refused: looked for
+/// before the wait, someone else's note would have gone with the challenge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deletion_racing_a_note_of_someone_else_sees_it() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let made = create(&db, w.workspace, w.member, "Noted, not doomed").await;
+
+    let writing = db.begin().await.expect("a transaction must open");
+    challenges::Entity::find_by_id(made.id)
+        .lock(LockType::NoKeyUpdate)
+        .one(&writing)
+        .await
+        .expect("the row must lock");
+    let note = insert_note(&writing, made.id, Some(w.member2)).await;
+
+    let writer = single_connection(&url()).await;
+    let writer_pid = backend_pid(&writer).await;
+    let (workspace, member, slug) = (w.workspace, w.member, made.slug.clone());
+    let deletion = tokio::spawn(async move {
+        challenge::delete_challenge(&writer, workspace, member, &slug).await
+    });
+    assert!(
+        reaches_lock(&db, writer_pid, || deletion.is_finished()).await,
+        "the deletion must wait on the note's lock"
+    );
+
+    writing.commit().await.expect("the note commits");
+    let refused = deletion.await.expect("the deletion must not panic");
+    assert!(
+        matches!(refused, Err(ChallengeError::NotesOfOthers)),
+        "got {refused:?}"
+    );
+    let kept = challenge_notes::Entity::find_by_id(note).one(&db).await;
+    assert!(kept.expect("readable").is_some(), "the note is still there");
 }
 
 /// The feed line of `kind` for a challenge, and its instant.
@@ -2446,8 +2566,33 @@ async fn a_rename_does_not_block_a_set() {
     assert_eq!(slugs(&set), ["before"], "the rename was not committed yet");
 }
 
-/// The advisory lock the paused sets of the test below wait on.
+/// The advisory lock the sessions paused by `close_gate` wait on.
 const GATE: i64 = 0x6741_7465;
+
+/// Stops every session set to `test.gated = 'yes'` on the first row it deletes
+/// from `table`, that row locked, until the transaction returned ends.
+async fn close_gate(db: &DatabaseConnection, table: &str) -> DatabaseTransaction {
+    for sql in [
+        "CREATE FUNCTION stop_at_gate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         IF current_setting('test.gated', true) = 'yes' THEN \
+         PERFORM pg_advisory_xact_lock_shared(TG_ARGV[0]::bigint); END IF; \
+         RETURN OLD; END $$"
+            .to_owned(),
+        format!(
+            "CREATE TRIGGER stop_at_gate BEFORE DELETE ON {table} \
+             FOR EACH ROW EXECUTE FUNCTION stop_at_gate({GATE})"
+        ),
+    ] {
+        db.execute_unprepared(&sql)
+            .await
+            .expect("the trigger must install");
+    }
+    let gate = db.begin().await.expect("a transaction must open");
+    gate.execute_unprepared(&format!("SELECT pg_advisory_xact_lock({GATE})"))
+        .await
+        .expect("the gate closes");
+    gate
+}
 
 /// Two sets and two deletions crossing on the same links all go through.
 ///
@@ -2480,25 +2625,7 @@ async fn two_deletions_and_two_sets_do_not_deadlock() {
         for (challenge, tag) in [(one.id, b), (two.id, b), (two.id, a), (one.id, a)] {
             link(&db, challenge, tag).await;
         }
-        for sql in [
-            "CREATE FUNCTION stop_at_gate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
-             IF current_setting('test.gated', true) = 'yes' THEN \
-             PERFORM pg_advisory_xact_lock_shared(TG_ARGV[0]::bigint); END IF; \
-             RETURN OLD; END $$"
-                .to_owned(),
-            format!(
-                "CREATE TRIGGER stop_at_gate BEFORE DELETE ON challenge_tags \
-                 FOR EACH ROW EXECUTE FUNCTION stop_at_gate({GATE})"
-            ),
-        ] {
-            db.execute_unprepared(&sql)
-                .await
-                .expect("the trigger must install");
-        }
-        let gate = db.begin().await.expect("a transaction must open");
-        gate.execute_unprepared(&format!("SELECT pg_advisory_xact_lock({GATE})"))
-            .await
-            .expect("the gate closes");
+        let gate = close_gate(&db, "challenge_tags").await;
 
         let here = scratch_url(&db).await;
         let mut sets = Vec::new();
@@ -2566,6 +2693,147 @@ async fn two_deletions_and_two_sets_do_not_deadlock() {
         db.close().await.ok();
     })
     .await;
+}
+
+/// A tag two notes of a challenge carry, deleted while the challenge is: both
+/// go through.
+///
+/// Each deletion takes the links of both notes, by a cascade: the challenge's
+/// note after note, the tag's in the order the links are stored. Free to run at
+/// once, the first would hold (one, tag) and want (two, tag), which the second
+/// would hold while it wants (one, tag). The catalogue lock, which both take
+/// first, keeps the second one out.
+///
+/// The order is imposed: the links are stored the harmful way, and a trigger
+/// stops the deletion of the challenge on its first link until the other one
+/// waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tag_and_a_challenge_deleted_at_once_do_not_deadlock() {
+    in_scratch_database(|db| async move {
+        migration::Migrator::up(&db, None)
+            .await
+            .expect("migrations must apply");
+        ensure_categories(&db).await;
+        let owner = create_user(&db).await;
+        let ws = create_workspace(&db, None, Some(owner), Settings::default()).await;
+        let made = create(&db, ws, owner, "Crossed").await;
+        let one = insert_note(&db, made.id, Some(owner)).await;
+        let two = insert_note(&db, made.id, Some(owner)).await;
+        let tag = insert_tag(&db, Some(ws), "crossed").await;
+        for note in [two, one] {
+            challenge_note_tags::ActiveModel {
+                note_id: Set(note),
+                tag_id: Set(tag),
+            }
+            .insert(&db)
+            .await
+            .expect("the link must insert");
+        }
+        let gate = close_gate(&db, "challenge_note_tags").await;
+
+        let here = scratch_url(&db).await;
+        let writer = single_connection(&here).await;
+        writer
+            .execute_unprepared("SET test.gated = 'yes'")
+            .await
+            .expect("the session must be set up");
+        let pid = backend_pid(&writer).await;
+        let slug = made.slug.clone();
+        let of_challenge =
+            tokio::spawn(
+                async move { challenge::delete_challenge(&writer, ws, owner, &slug).await },
+            );
+        assert!(
+            reaches_lock(&db, pid, || of_challenge.is_finished()).await,
+            "the deletion of the challenge must stop at the gate"
+        );
+        // The premise, without which the test would prove nothing.
+        let free: Vec<Uuid> = challenge_note_tags::Entity::find()
+            .lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
+            .all(&db)
+            .await
+            .expect("readable")
+            .into_iter()
+            .map(|link| link.note_id)
+            .collect();
+        assert_eq!(free, [two], "it must hold the link stored last");
+
+        let writer = single_connection(&here).await;
+        let pid = backend_pid(&writer).await;
+        let of_tag =
+            tokio::spawn(async move { tag_service::delete_tag(&writer, ws, owner, tag).await });
+        assert!(
+            reaches_lock(&db, pid, || of_tag.is_finished()).await,
+            "the deletion of the tag must wait"
+        );
+        gate.commit().await.expect("the gate opens");
+
+        of_challenge
+            .await
+            .expect("the deletion must not panic")
+            .expect("the deletion of the challenge goes through");
+        of_tag
+            .await
+            .expect("the deletion must not panic")
+            .expect("the deletion of the tag goes through");
+        db.close().await.ok();
+    })
+    .await;
+}
+
+/// The deletion of a challenge, a set of its tags and the deletion of one of
+/// them all go through, whichever comes first.
+///
+/// This is what the order of the locks is for. With the catalogue taken after
+/// the challenge, the first deletion would hold the challenge and want the
+/// catalogue, which the second would hold while it wants the tag, which the set
+/// would hold while it wants the challenge.
+///
+/// The order is imposed: a transaction holds the challenge until each of the
+/// three waits, the deletion of the challenge first in the queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_locks_are_taken_in_an_order_that_makes_no_cycle() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let (ws, by) = (w.workspace, w.captain);
+    let made = create(&db, ws, by, "Queued").await;
+    let tag = insert_tag(&db, Some(ws), "queued").await;
+    let holder = db.begin().await.expect("a transaction must open");
+    challenges::Entity::find_by_id(made.id)
+        .lock(LockType::NoKeyUpdate)
+        .one(&holder)
+        .await
+        .expect("the row must lock");
+
+    let writer = single_connection(&url()).await;
+    let pid = backend_pid(&writer).await;
+    let slug = made.slug.clone();
+    let of_challenge =
+        tokio::spawn(async move { challenge::delete_challenge(&writer, ws, by, &slug).await });
+    assert!(
+        reaches_lock(&db, pid, || of_challenge.is_finished()).await,
+        "the deletion of the challenge must wait for it"
+    );
+    let (setting, waited) = set_in_background(&db, (ws, by), &made.slug, vec![tag]).await;
+    assert!(waited, "the set must wait for the challenge");
+    let writer = single_connection(&url()).await;
+    let pid = backend_pid(&writer).await;
+    let of_tag = tokio::spawn(async move { tag_service::delete_tag(&writer, ws, by, tag).await });
+    assert!(
+        reaches_lock(&db, pid, || of_tag.is_finished()).await,
+        "the deletion of the tag must wait"
+    );
+    holder.commit().await.expect("the challenge is released");
+
+    let deleted = of_challenge.await.expect("the deletion must not panic");
+    let set = setting.await.expect("the set must not panic");
+    let untagged = of_tag.await.expect("the deletion must not panic");
+    assert!(deleted.is_ok(), "got {deleted:?}");
+    assert!(
+        matches!(set, Err(ChallengeError::ChallengeNotFound)),
+        "got {set:?}"
+    );
+    assert!(untagged.is_ok(), "got {untagged:?}");
 }
 
 /// The URL of the scratch database behind `db`.

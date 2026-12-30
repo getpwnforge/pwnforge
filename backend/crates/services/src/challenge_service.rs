@@ -15,8 +15,8 @@
 //! Refusals come in this order: the workspace (404, the same for a stranger,
 //! an excluded member and an unknown id), the role (403), an archived
 //! workspace (409), the input (422), the challenge (404), the end-of-event
-//! lock on metadata (409), then what depends on the challenge: who created it
-//! for a deletion (403); its state (409), and only then who solved it (403),
+//! lock on metadata (409), then what depends on the challenge: who created it,
+//! then who wrote its notes, for a deletion (403); its state (409), and only then who solved it (403),
 //! for an unsolve; the assignee (404, 422) for an assignment. A creation has
 //! no challenge to find, so its lock comes right after the archive, before
 //! the input.
@@ -56,6 +56,7 @@ use sea_orm::{
 use uuid::Uuid;
 
 use crate::activity_service::{self, ActivityEvent, ChallengeField};
+use crate::note_service;
 use crate::tag_service::{self, TagSetError};
 use crate::workspace_service::{self, WorkspaceError};
 use crate::{permissions_service, slug_service, url};
@@ -111,6 +112,12 @@ pub enum ChallengeError {
     /// 403: the caller is a member, below the role this needs.
     #[error("caller's role does not permit this action")]
     InsufficientRole,
+
+    /// 403, as `challenge_has_others_notes`: a Member may delete the challenge
+    /// they created, not what others wrote on it. Tells them nothing new, since
+    /// they read those notes.
+    #[error("the challenge holds notes of others")]
+    NotesOfOthers,
 
     /// 409: the event has ended and the workspace locks challenge metadata.
     #[error("the event has ended and the workspace locks challenge metadata")]
@@ -621,7 +628,9 @@ pub async fn update_challenge(
 
 /// Deletes a challenge and everything hanging off it. An Admin and up may
 /// delete any; a Member only one they created, so not one whose creator's
-/// account is gone. Locked with the metadata once the event has ended.
+/// account is gone, and only while every note on it is their own: one whose
+/// author's account is gone is someone else's. Locked with the metadata once
+/// the event has ended. The feed says how many notes went with it.
 pub async fn delete_challenge(
     db: &DatabaseConnection,
     workspace_id: Uuid,
@@ -630,10 +639,21 @@ pub async fn delete_challenge(
 ) -> Result<(), ChallengeError> {
     let txn = db.begin().await?;
     let writer = open_write(&txn, workspace_id, actor_id).await?;
+    // Not for the tags, which stay: a deletion of one takes the links of the
+    // same notes, in another order.
+    tag_service::lock_catalogue(&txn, workspace_id).await?;
     let (challenge, now) = locked_challenge(&txn, &writer.workspace, slug, Scope::Metadata).await?;
 
-    if !writer.membership.satisfies(TeamRole::Admin) && challenge.created_by != Some(actor_id) {
-        return Err(ChallengeError::InsufficientRole);
+    // Under the challenge's lock, so no note comes between this and the
+    // deletion.
+    let authors = note_service::note_authors(&txn, challenge.id).await?;
+    if !writer.membership.satisfies(TeamRole::Admin) {
+        if challenge.created_by != Some(actor_id) {
+            return Err(ChallengeError::InsufficientRole);
+        }
+        if authors.iter().any(|author| *author != Some(actor_id)) {
+            return Err(ChallengeError::NotesOfOthers);
+        }
     }
 
     challenges::Entity::delete_by_id(challenge.id)
@@ -652,6 +672,7 @@ pub async fn delete_challenge(
             challenge_id: challenge.id,
             name: challenge.name,
             category: challenge.category,
+            notes: authors.len() as u64,
         },
     )
     .await?;

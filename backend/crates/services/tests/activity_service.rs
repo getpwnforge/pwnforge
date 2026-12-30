@@ -126,8 +126,9 @@ async fn every_event_is_admitted_and_reads_back_as_written() {
                 challenge_id: challenge,
                 name: "flag".to_owned(),
                 category: "rev".to_owned(),
+                notes: 1,
             },
-            json!({"name": "flag", "category": "rev"}),
+            json!({"name": "flag", "category": "rev", "notes": 1}),
         ),
         (
             ActivityEvent::TagCreated {

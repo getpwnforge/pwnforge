@@ -546,11 +546,14 @@ order, and nothing after the last:
 1. **the workspace's row**, `FOR SHARE` (`workspace_service::lock_for_member`):
    an archive or a move of `ends_at` cannot land before the commit;
 2. **the workspace's catalogue** (`tag_service::lock_catalogue`), for a write to
-   the tags themselves. Without it the quota can be passed, and two deletions
-   can deadlock with two sets of tags:
-   `two_deletions_and_two_sets_do_not_deadlock` builds that case. A stronger
-   lock on the workspace's row would not do: two writers already sharing it
-   would each wait for the other;
+   the tags themselves and for the deletion of a challenge. Without it the quota
+   can be passed, and two operations that delete the same links in different
+   orders can deadlock: two deletions of tags with two sets of them
+   (`two_deletions_and_two_sets_do_not_deadlock`), or the deletion of a tag with
+   that of a challenge two notes of which carry it
+   (`a_tag_and_a_challenge_deleted_at_once_do_not_deadlock`). A stronger lock on
+   the workspace's row would not do: two writers already sharing it would each
+   wait for the other;
 3. **the tags**, by id: `FOR KEY SHARE` to put them on something
    (`tag_service::lock_usable_tags`), `FOR UPDATE` to delete one;
 4. **the challenge's row**, `FOR NO KEY UPDATE`
@@ -559,7 +562,17 @@ order, and nothing after the last:
    revisions and the refusal of a write on a deleted challenge all rest on it.
    Nothing locks a note's own row, so never write one without it.
 
-The operation takes its instant after the last one, which dates the row and its
+The order matters even between locks no two operations seem to share: with the
+catalogue taken after the challenge, the deletion of a challenge, a set of its
+tags and the deletion of one of them wait for each other in a ring, which
+`the_locks_are_taken_in_an_order_that_makes_no_cycle` builds.
+
+One cycle is left, and accepted: the purge of an account that wrote several notes
+on a challenge, while that challenge is deleted. Neither side is half done: the
+purge runs again on its schedule, and the deletion of the challenge is to be
+asked for again. Closing it would mean ordering by hand what two cascades do.
+
+An operation takes its instant after its last lock, which dates the row and its
 line in the feed. This is the one place that states the order; the services refer
 to it.
 
