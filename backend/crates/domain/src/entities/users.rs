@@ -60,6 +60,8 @@ pub enum Relation {
     ChallengeAttachments,
     #[sea_orm(has_many = "super::challenge_notes::Entity")]
     ChallengeNotes,
+    #[sea_orm(has_many = "super::flag_reveals::Entity")]
+    FlagReveals,
     #[sea_orm(has_many = "super::instance_alerts::Entity")]
     InstanceAlerts,
     #[sea_orm(has_many = "super::legal_acceptances::Entity")]
@@ -135,6 +137,12 @@ impl Related<super::challenge_attachments::Entity> for Entity {
 impl Related<super::challenge_notes::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::ChallengeNotes.def()
+    }
+}
+
+impl Related<super::flag_reveals::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::FlagReveals.def()
     }
 }
 

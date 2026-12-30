@@ -12,6 +12,7 @@ pub use super::challenge_notes::Entity as ChallengeNotes;
 pub use super::challenge_tags::Entity as ChallengeTags;
 pub use super::challenges::Entity as Challenges;
 pub use super::departed_workspace_restrictions::Entity as DepartedWorkspaceRestrictions;
+pub use super::flag_reveals::Entity as FlagReveals;
 pub use super::instance_alerts::Entity as InstanceAlerts;
 pub use super::instance_audit_logs::Entity as InstanceAuditLogs;
 pub use super::instance_settings::Entity as InstanceSettings;

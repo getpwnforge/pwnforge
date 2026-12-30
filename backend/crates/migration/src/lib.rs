@@ -33,6 +33,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261229_180000_tag_characters_and_events::Migration),
             Box::new(m20261231_090000_note_revision::Migration),
             Box::new(m20261231_091000_note_deleted_event::Migration),
+            Box::new(m20270102_090000_flag_reveals::Migration),
         ]
     }
 }
@@ -62,3 +63,4 @@ mod m20261229_090000_verified_address_unique;
 mod m20261229_180000_tag_characters_and_events;
 mod m20261231_090000_note_revision;
 mod m20261231_091000_note_deleted_event;
+mod m20270102_090000_flag_reveals;

@@ -14,6 +14,7 @@ pub mod challenge_notes;
 pub mod challenge_tags;
 pub mod challenges;
 pub mod departed_workspace_restrictions;
+pub mod flag_reveals;
 pub mod instance_alerts;
 pub mod instance_audit_logs;
 pub mod instance_settings;
