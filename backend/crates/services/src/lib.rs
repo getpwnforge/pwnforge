@@ -13,6 +13,7 @@ pub mod config;
 pub mod contact_service;
 mod departure_service;
 pub mod email_service;
+pub mod flag_cipher;
 pub mod instance_service;
 pub mod invitation_service;
 pub mod jwt_service;

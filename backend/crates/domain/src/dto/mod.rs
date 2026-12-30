@@ -50,6 +50,7 @@ mod tests {
         super::note::NoteHead,
         super::note::NoteSummary,
         super::note::NoteResponse,
+        crate::flag::FlagInput,
         super::setup::SetupRequest,
         super::setup::ValidateAdminRequest,
         super::team::JoinTeamRequest,

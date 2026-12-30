@@ -15,8 +15,12 @@ chrono.workspace = true
 tracing.workspace = true
 anyhow.workspace = true
 redis.workspace = true
+zeroize.workspace = true
 
 thiserror = "2.0.21"
+# Flag encryption: AES-256-GCM and HKDF. The library `jsonwebtoken` and `rustls`
+# already link, so this adds no code to the binary but ours.
+aws-lc-rs = { version = "1.18.1", default-features = false, features = ["aws-lc-sys", "alloc"] }
 jsonwebtoken = { version = "11.1.0", default-features = false, features = ["aws_lc_rs"] }
 argon2 = "0.6.0"
 sha2 = "0.11.0"

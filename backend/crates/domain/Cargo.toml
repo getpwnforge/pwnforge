@@ -12,6 +12,7 @@ uuid.workspace = true
 serde.workspace = true
 chrono.workspace = true
 utoipa.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 # Test-scope only: exercises that an unknown team colour or an unexpected field
