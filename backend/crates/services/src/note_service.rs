@@ -1,12 +1,12 @@
 // backend/crates/services/src/note_service.rs
 
-//! The notes of a challenge: listing, reading, writing, changing and deleting
-//! them.
+//! The notes of a challenge: listing, reading, writing, changing, tagging and
+//! deleting them.
 //!
 //! Everyone who sees the workspace reads its notes. A Member writes some, and
-//! only its author changes a note, an Admin included: there is no history, so
-//! a text rewritten by someone else would be lost without a trace. An Admin
-//! may delete one, which the feed records.
+//! only its author changes a note or its tags, an Admin included: there is no
+//! history, so what someone else rewrote would be lost without a trace. An
+//! Admin may delete one, which the feed records.
 //!
 //! Access is resolved as in `challenge_service`, whose `open_write` and
 //! `locked_challenge` every write here goes through. The lock on the challenge
@@ -32,7 +32,7 @@ use domain::dto::note::{
     CreateNoteInput, NoteAuthor, NoteHead, NoteResponse, NoteSummary, UpdateNoteInput,
 };
 use domain::dto::team::TeamRole;
-use domain::entities::{challenge_notes, challenges, users, workspaces};
+use domain::entities::{challenge_note_tags, challenge_notes, challenges, tags, users, workspaces};
 use domain::text::normalize_display_name;
 use sea_orm::sea_query::{Expr, Func};
 use sea_orm::{
@@ -45,10 +45,15 @@ use uuid::Uuid;
 use crate::activity_service::{self, ActivityEvent};
 use crate::challenge_service::{self, ChallengeError, Scope};
 use crate::revision::{self, RevisionError};
+use crate::tag_service::{self, TagSetError};
 use crate::workspace_service;
 
 /// The notes one challenge may have.
 pub const MAX_NOTES_PER_CHALLENGE: u64 = 200;
+
+/// The tags one note may carry, the system ones counted. `SetTagsInput` has
+/// the same bound.
+pub const MAX_TAGS_PER_NOTE: usize = 20;
 
 // The bounds of the `ck_challenge_notes_*` checks, in characters. Checked here
 // too, so that a caller that skipped the route's validation gets a 422.
@@ -68,6 +73,11 @@ pub enum NoteError {
     /// (403) and the challenge (404).
     #[error(transparent)]
     Challenge(#[from] ChallengeError),
+
+    /// 422 for a tag the workspace cannot use, or too many of them; 500 for a
+    /// failed query.
+    #[error(transparent)]
+    Tags(#[from] TagSetError),
 
     /// 404: no note of that id on this challenge. The same for a note of
     /// another challenge, of another workspace, and for an unknown id.
@@ -100,8 +110,10 @@ pub enum NoteError {
     #[error("the challenge has as many notes as it may")]
     NoteQuotaReached,
 
-    /// 500: a stored kind this code does not know.
-    #[error("note {0} has an unrecognized kind")]
+    /// 500: a stored kind this code does not know, or a tag of another
+    /// workspace on the note. One such note fails the whole list: the services
+    /// cannot write it, so it is an incident, not a tag to leave out.
+    #[error("note {0} has an unrecognized kind, or a foreign tag")]
     DataIntegrity(Uuid),
 }
 
@@ -141,6 +153,29 @@ async fn load_authors<C: ConnectionTrait>(
         .collect())
 }
 
+/// The tags each of these notes carries, by slug; one that has none is absent.
+/// Not filtered by workspace: a tag of another one is refused by the response,
+/// not left out in silence.
+async fn load_tags<C: ConnectionTrait>(
+    conn: &C,
+    note_ids: impl IntoIterator<Item = Uuid>,
+) -> Result<HashMap<Uuid, Vec<tags::Model>>, DbErr> {
+    let links = challenge_note_tags::Entity::find()
+        .filter(challenge_note_tags::Column::NoteId.is_in(note_ids))
+        .find_also_related(tags::Entity)
+        .all(conn)
+        .await?;
+
+    let mut by_note: HashMap<Uuid, Vec<tags::Model>> = HashMap::new();
+    for (link, tag) in links {
+        by_note.entry(link.note_id).or_default().extend(tag);
+    }
+    for tags in by_note.values_mut() {
+        tag_service::sort_by_slug(tags);
+    }
+    Ok(by_note)
+}
+
 /// The response of one note. In a write, built before the commit: one that
 /// cannot be shown is then not written either.
 async fn respond<C: ConnectionTrait>(
@@ -151,7 +186,8 @@ async fn respond<C: ConnectionTrait>(
 ) -> Result<NoteResponse, NoteError> {
     let id = note.id;
     let authors = load_authors(conn, [note.author_id]).await?;
-    NoteResponse::try_from_model(note, challenge, workspace, &authors)
+    let tags = load_tags(conn, [id]).await?.remove(&id).unwrap_or_default();
+    NoteResponse::try_from_model(note, challenge, workspace, &authors, tags)
         .ok_or(NoteError::DataIntegrity(id))
 }
 
@@ -224,11 +260,13 @@ pub async fn list_notes(
         .await?;
 
     let authors = load_authors(db, heads.iter().map(|head| head.author_id)).await?;
+    let mut tags = load_tags(db, heads.iter().map(|head| head.id)).await?;
     heads
         .into_iter()
         .map(|head| {
             let id = head.id;
-            NoteSummary::try_from_head(head, &challenge, &workspace, &authors)
+            let tags = tags.remove(&id).unwrap_or_default();
+            NoteSummary::try_from_head(head, &challenge, &workspace, &authors, tags)
                 .ok_or(NoteError::DataIntegrity(id))
         })
         .collect()
@@ -396,4 +434,75 @@ pub async fn delete_note(
 
     txn.commit().await?;
     Ok(())
+}
+
+/// Replaces the tags of a note with `tag_ids`, whatever their order and
+/// repeats. Each must be a tag of the workspace or a system one. The note's
+/// author only, still a Member.
+///
+/// The whole set is replaced: of two at once, the last one wins. A set that
+/// changes nothing writes nothing. One that does moves `updated_at` and not
+/// the revision, or sorting a note would make the text being edited stale. The
+/// feed gets no line.
+pub async fn set_note_tags(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor_id: Uuid,
+    slug: &str,
+    note_id: Uuid,
+    tag_ids: &[Uuid],
+) -> Result<NoteResponse, NoteError> {
+    let txn = db.begin().await?;
+    let writer = challenge_service::open_write(&txn, workspace_id, actor_id).await?;
+    let wanted =
+        tag_service::lock_usable_tags(&txn, &writer.workspace, tag_ids, MAX_TAGS_PER_NOTE).await?;
+    let (challenge, now) =
+        challenge_service::locked_challenge(&txn, &writer.workspace, slug, Scope::Progress).await?;
+    let current = note_of(&txn, &challenge, note_id).await?;
+    if current.author_id != Some(actor_id) {
+        return Err(NoteError::NotAuthor);
+    }
+
+    let held: BTreeSet<Uuid> = challenge_note_tags::Entity::find()
+        .filter(challenge_note_tags::Column::NoteId.eq(current.id))
+        .all(&txn)
+        .await?
+        .into_iter()
+        .map(|link| link.tag_id)
+        .collect();
+    let note = if held == wanted {
+        current
+    } else {
+        let removed: Vec<Uuid> = held.difference(&wanted).copied().collect();
+        if !removed.is_empty() {
+            challenge_note_tags::Entity::delete_many()
+                .filter(challenge_note_tags::Column::NoteId.eq(current.id))
+                .filter(challenge_note_tags::Column::TagId.is_in(removed))
+                .exec(&txn)
+                .await?;
+        }
+        let added: Vec<_> = wanted
+            .difference(&held)
+            .map(|tag_id| challenge_note_tags::ActiveModel {
+                note_id: Set(current.id),
+                tag_id: Set(*tag_id),
+            })
+            .collect();
+        if !added.is_empty() {
+            challenge_note_tags::Entity::insert_many(added)
+                .exec_without_returning(&txn)
+                .await?;
+        }
+        challenge_notes::ActiveModel {
+            id: Unchanged(current.id),
+            updated_at: Set(now.into()),
+            ..Default::default()
+        }
+        .update(&txn)
+        .await?
+    };
+
+    let response = respond(&txn, note, &challenge, &writer.workspace).await?;
+    txn.commit().await?;
+    Ok(response)
 }

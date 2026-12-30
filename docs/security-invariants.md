@@ -529,9 +529,10 @@ gave.
 - **An unknown tag and another workspace's are one answer**, `UnknownTag`, from
   one query that filters on the workspace. Looking the tag up first and
   comparing its workspace after would be a way to tell them apart.
-- **Reading checks again.** `ChallengeResponse::try_from_model` refuses a tag of
-  another workspace: the challenge is then a 500 with its id in the logs,
-  rather than a leak nobody sees. Notes need the same check.
+- **Reading checks again.** `TagResponse::all_of` refuses a tag of another
+  workspace, and every response that shows tags takes them from it: the
+  challenge or the note is then a 500 with its id in the logs, rather than a
+  leak nobody sees. One such note fails the list it is in.
 - **System tags belong to nobody.** Any workspace uses them, none renames or
   deletes them, Captain included.
 

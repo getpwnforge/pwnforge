@@ -5,7 +5,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 use validator::Validate;
 
-use crate::entities::tags;
+use crate::entities::{tags, workspaces};
 
 /// Payload for creating or renaming a tag. A tag is its slug: what is sent
 /// here is normalised into one, and only the slug is stored.
@@ -18,8 +18,8 @@ pub struct TagInput {
     pub name: String,
 }
 
-/// Payload for setting the tags of a challenge: the whole set, which replaces
-/// the one it has. An empty list takes them all off, and a body without the
+/// Payload for setting the tags of a challenge or of a note: the whole set,
+/// which replaces the one it has. An empty list takes them all off, and a body without the
 /// field is refused, so that forgetting it never does.
 #[derive(Debug, Deserialize, Validate, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -56,6 +56,24 @@ impl From<tags::Model> for TagResponse {
             slug,
             is_system,
         }
+    }
+}
+
+impl TagResponse {
+    /// The tags of something of `workspace`, in the order given. `None` when
+    /// one is neither one of `workspace`'s nor a system one: no constraint
+    /// keeps a tag and what carries it in one workspace, so a link written by
+    /// anything but the services would otherwise show a name another team
+    /// gave.
+    ///
+    /// Every response that shows tags takes them from here.
+    pub fn all_of(tags: Vec<tags::Model>, workspace: &workspaces::Model) -> Option<Vec<Self>> {
+        tags.into_iter()
+            .map(|tag| {
+                let usable = tag.workspace_id.is_none_or(|id| id == workspace.id);
+                usable.then(|| tag.into())
+            })
+            .collect()
     }
 }
 

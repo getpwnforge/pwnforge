@@ -14,8 +14,8 @@ use domain::dto::note::{CreateNoteInput, NoteKind, NoteResponse, NoteSummary, Up
 use domain::dto::team::TeamRole;
 use domain::dto::workspace::Membership;
 use domain::entities::{
-    activity_log, categories, challenge_notes, challenges, team_members, teams, users,
-    workspace_members, workspaces,
+    activity_log, categories, challenge_note_tags, challenge_notes, challenges, tags, team_members,
+    teams, users, workspace_members, workspaces,
 };
 use migration::MigratorTrait;
 use sea_orm::sea_query::{LockType, OnConflict};
@@ -26,8 +26,9 @@ use sea_orm::{
 use serde_json::{Value, json};
 use services::challenge_service::{self, ChallengeError};
 use services::log_error::brief;
-use services::note_service::{self, MAX_NOTES_PER_CHALLENGE, NoteError};
+use services::note_service::{self, MAX_NOTES_PER_CHALLENGE, MAX_TAGS_PER_NOTE, NoteError};
 use services::revision::RevisionError;
+use services::tag_service::TagSetError;
 use services::workspace_service::WorkspaceError;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -291,6 +292,36 @@ async fn fill<C: ConnectionTrait>(db: &C, challenge: Uuid, author: Uuid, count: 
     .expect("the notes must insert");
 }
 
+/// A tag of `workspace`, or a system one for `None`.
+async fn insert_tag(db: &DatabaseConnection, workspace: Option<Uuid>, slug: &str) -> Uuid {
+    tags::ActiveModel {
+        workspace_id: Set(workspace),
+        slug: Set(slug.to_owned()),
+        is_system: Set(workspace.is_none()),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("the fixture tag must insert")
+    .id
+}
+
+/// A tag put on a note behind the service's back.
+async fn link(db: &DatabaseConnection, note: Uuid, tag: Uuid) {
+    challenge_note_tags::ActiveModel {
+        note_id: Set(note),
+        tag_id: Set(tag),
+    }
+    .insert(db)
+    .await
+    .expect("the database takes the link");
+}
+
+/// The slugs a note shows, in its order.
+fn slugs(note: &NoteResponse) -> Vec<&str> {
+    note.tags.iter().map(|tag| tag.slug.as_str()).collect()
+}
+
 /// What the purge of the author's account does to a note.
 async fn forget_author(db: &DatabaseConnection, note: Uuid) {
     challenge_notes::ActiveModel {
@@ -343,15 +374,16 @@ fn status<T>(result: Result<T, NoteError>) -> u16 {
             NoteError::InvalidTitle
             | NoteError::BodyTooLong
             | NoteError::InvalidBody
-            | NoteError::NoteQuotaReached,
+            | NoteError::NoteQuotaReached
+            | NoteError::Tags(TagSetError::UnknownTag | TagSetError::TooManyTags),
         ) => 422,
         Err(other) => panic!("not a refusal: {other}"),
     }
 }
 
 /// Every operation for every kind of access. Everyone in the workspace reads,
-/// a Member writes, only the author changes a note, whatever the role, and an
-/// Admin deletes anyone's. A stranger, an excluded member and the owner of
+/// a Member writes, only the author changes a note or its tags, whatever the
+/// role, and an Admin deletes anyone's. A stranger, an excluded member and the owner of
 /// another workspace get 404 on everything.
 #[tokio::test]
 async fn the_permission_matrix_holds() {
@@ -380,9 +412,10 @@ async fn the_permission_matrix_holds() {
             status(
                 note_service::update_note(&db, ws, actor, slug, theirs, body_from(1, "mine")).await,
             ),
+            status(note_service::set_note_tags(&db, ws, actor, slug, theirs, &[]).await),
             status(note_service::delete_note(&db, ws, actor, slug, theirs).await),
         ];
-        assert_eq!(got, [read, read, change, delete], "{who}");
+        assert_eq!(got, [read, read, change, change, delete], "{who}");
 
         let own = note_service::create_note(&db, ws, actor, slug, text("Own", "")).await;
         let id = own.as_ref().ok().map(|note| note.id);
@@ -392,9 +425,10 @@ async fn the_permission_matrix_holds() {
                 status(
                     note_service::update_note(&db, ws, actor, slug, id, body_from(1, "mine")).await,
                 ),
+                status(note_service::set_note_tags(&db, ws, actor, slug, id, &[]).await),
                 status(note_service::delete_note(&db, ws, actor, slug, id).await),
             ];
-            assert_eq!(got, [200, 200], "{who} on their own note");
+            assert_eq!(got, [200; 3], "{who} on their own note");
         }
     }
 }
@@ -450,6 +484,8 @@ async fn a_note_without_an_author_is_deleted_by_an_admin_only() {
         let change = body_from(1, "mine");
         let changed = note_service::update_note(&db, ws, actor, slug, note, change).await;
         assert_eq!(status(changed), 403);
+        let tagged = note_service::set_note_tags(&db, ws, actor, slug, note, &[]).await;
+        assert_eq!(status(tagged), 403);
     }
     let by = async |actor| status(note_service::delete_note(&db, ws, actor, slug, note).await);
     assert_eq!(by(w.member).await, 403);
@@ -486,6 +522,9 @@ async fn a_note_of_another_challenge_is_an_unknown_one() {
                 note_service::update_note(&db, ws, actor, slug, id, change)
                     .await
                     .map(drop),
+                note_service::set_note_tags(&db, ws, actor, slug, id, &[])
+                    .await
+                    .map(drop),
                 note_service::delete_note(&db, ws, actor, slug, id).await,
             ] {
                 let refused = refusal(refused);
@@ -520,6 +559,9 @@ async fn refusals_come_in_the_documented_order() {
     };
     let delete = async |actor, slug, note| {
         refusal(note_service::delete_note(&db, ws, actor, slug, note).await)
+    };
+    let tag = async |actor, slug, note, tag_ids: &[Uuid]| {
+        refusal(note_service::set_note_tags(&db, ws, actor, slug, note, tag_ids).await)
     };
     let hidden = |error: NoteError| {
         matches!(
@@ -614,6 +656,29 @@ async fn refusals_come_in_the_documented_order() {
     ));
     assert!(low_role(delete(w.member2, slug, note).await));
 
+    // The tags: too many, then unknown, before anything about the note.
+    let unknown = [nowhere];
+    let many = [nowhere; MAX_TAGS_PER_NOTE + 1];
+    assert!(hidden(tag(stranger, "nope", nowhere, &many).await));
+    assert!(low_role(tag(w.viewer, "nope", nowhere, &many).await));
+    assert!(matches!(
+        tag(w.member, "nope", nowhere, &many).await,
+        NoteError::Tags(TagSetError::TooManyTags)
+    ));
+    assert!(matches!(
+        tag(w.member, "nope", nowhere, &unknown).await,
+        NoteError::Tags(TagSetError::UnknownTag)
+    ));
+    assert!(no_challenge(tag(w.member, "nope", nowhere, &[]).await));
+    assert!(matches!(
+        tag(w.member, slug, nowhere, &[]).await,
+        NoteError::NoteNotFound
+    ));
+    assert!(matches!(
+        tag(w.admin, slug, note, &[]).await,
+        NoteError::NotAuthor
+    ));
+
     // The archive: after the role, before the input.
     archive(&db, ws).await;
     assert!(low_role(create(w.viewer, "nope", text("", "")).await));
@@ -622,6 +687,8 @@ async fn refusals_come_in_the_documented_order() {
     assert!(archived(create(w.member, "nope", text("", "")).await));
     assert!(archived(update(w.member, "nope", nowhere, bad()).await));
     assert!(archived(delete(w.member, "nope", nowhere).await));
+    assert!(low_role(tag(w.viewer, "nope", nowhere, &many).await));
+    assert!(archived(tag(w.member, "nope", nowhere, &many).await));
 }
 
 /// Notes are progress: the end of the event freezes nothing here, on a
@@ -644,15 +711,16 @@ async fn an_archive_refuses_writes_and_the_end_of_the_event_does_not() {
         [
             status(note_service::create_note(&db, ws, by, slug, text("Late", "")).await),
             status(note_service::update_note(&db, ws, by, slug, note, body_from(1, "x")).await),
+            status(note_service::set_note_tags(&db, ws, by, slug, note, &[]).await),
             status(note_service::delete_note(&db, ws, by, slug, note).await),
         ]
     };
     let note = add(&db, &w, w.member).await.id;
-    assert_eq!(writes(note, w.member).await, [200; 3]);
+    assert_eq!(writes(note, w.member).await, [200; 4]);
 
     let kept = add(&db, &w, w.member).await.id;
     archive(&db, ws).await;
-    assert_eq!(writes(kept, w.member).await, [409; 3]);
+    assert_eq!(writes(kept, w.member).await, [409; 4]);
     let listed = note_service::list_notes(&db, ws, w.viewer, slug).await;
     assert_eq!(listed.expect("readable").len(), 2);
     assert_eq!(
@@ -755,6 +823,123 @@ async fn a_change_already_made_succeeds_and_writes_nothing() {
         assert!(again == made, "the answer is the note as it is");
     }
     assert!((row(&db, note.id).await, feed(&db, ws).await) == before);
+}
+
+/// The set replaces the one before, on this note alone, and shows by slug.
+/// The date moves, the revision does not, so a text being edited stays
+/// current; the feed says nothing. The same set again writes nothing.
+#[tokio::test]
+async fn a_set_of_tags_replaces_the_one_before() {
+    let db = connect().await;
+    let w = world(&db).await;
+    let (ws, slug) = (w.workspace, w.challenge.slug.as_str());
+    let (note, other) = (add(&db, &w, w.member).await, add(&db, &w, w.member).await);
+    let (rop, heap) = (
+        insert_tag(&db, Some(ws), "rop").await,
+        insert_tag(&db, Some(ws), "heap").await,
+    );
+    let system_slug = format!("zz-{}", &Uuid::new_v4().simple().to_string()[..16]);
+    let system = insert_tag(&db, None, &system_slug).await;
+    link(&db, other.id, rop).await;
+    let lines = feed(&db, ws).await.len();
+    let set = async |ids: &[Uuid]| {
+        note_service::set_note_tags(&db, ws, w.member, slug, note.id, ids)
+            .await
+            .unwrap_or_else(|error| panic!("the tags must be set: {error}"))
+    };
+
+    let first = set(&[system, rop, heap, rop]).await;
+    assert_eq!(slugs(&first), ["heap", "rop", &system_slug]);
+    assert_eq!(first.revision, 1);
+    assert!(first.updated_at > note.updated_at);
+    let second = set(&[heap]).await;
+    assert_eq!(slugs(&second), ["heap"]);
+    let before = row(&db, note.id).await;
+    assert!(set(&[heap, heap]).await == second, "nothing changes");
+    assert!(row(&db, note.id).await == before, "nothing is written");
+
+    let listed = note_service::list_notes(&db, ws, w.viewer, slug)
+        .await
+        .expect("readable");
+    let shown: Vec<Vec<&str>> = listed
+        .iter()
+        .map(|note| note.tags.iter().map(|tag| tag.slug.as_str()).collect())
+        .collect();
+    assert_eq!(shown, [["rop"], ["heap"]], "each note with its own");
+    assert!(slugs(&set(&[]).await).is_empty());
+    assert_eq!(feed(&db, ws).await.len(), lines);
+
+    // Made from the note as it was before its tags.
+    let change = body_from(1, "still current");
+    let changed = note_service::update_note(&db, ws, w.member, slug, note.id, change).await;
+    assert_eq!(status(changed), 200);
+}
+
+/// Twenty tags at most, counted before the repeats are taken out.
+#[tokio::test]
+async fn a_note_carries_a_bounded_number_of_tags() {
+    let db = connect().await;
+    let w = world(&db).await;
+    let (ws, slug) = (w.workspace, w.challenge.slug.as_str());
+    let note = add(&db, &w, w.member).await.id;
+    let mut ids = Vec::new();
+    for n in 0..=MAX_TAGS_PER_NOTE {
+        ids.push(insert_tag(&db, Some(ws), &format!("t{n}")).await);
+    }
+    let set =
+        async |ids: &[Uuid]| note_service::set_note_tags(&db, ws, w.member, slug, note, ids).await;
+
+    let full = set(&ids[1..]).await;
+    assert_eq!(full.map(|note| note.tags.len()).ok(), Some(20));
+    for too_many in [ids.as_slice(), &[ids[0]; MAX_TAGS_PER_NOTE + 1]] {
+        let refused = refusal(set(too_many).await);
+        assert!(
+            matches!(refused, NoteError::Tags(TagSetError::TooManyTags)),
+            "got {refused}"
+        );
+    }
+}
+
+/// The service does not put another workspace's tag on a note, nor says that
+/// it exists; one put there by other means fails the reads and the writes that
+/// would show it.
+/// The author repairs it by setting the tags again.
+#[tokio::test]
+async fn a_tag_of_another_workspace_is_never_shown() {
+    let db = connect().await;
+    let w = world(&db).await;
+    let (ws, slug) = (w.workspace, w.challenge.slug.as_str());
+    let note = add(&db, &w, w.member).await.id;
+    let own = insert_tag(&db, Some(ws), "ours").await;
+    let foreign = insert_tag(&db, Some(w.other_workspace), "theirs").await;
+    let set =
+        async |ids: &[Uuid]| note_service::set_note_tags(&db, ws, w.member, slug, note, ids).await;
+
+    for unknown in [foreign, Uuid::now_v7()] {
+        let refused = refusal(set(&[own, unknown]).await);
+        assert!(
+            matches!(refused, NoteError::Tags(TagSetError::UnknownTag)),
+            "got {refused}"
+        );
+    }
+    let read = note_service::get_note(&db, ws, w.member, slug, note).await;
+    assert!(read.expect("readable").tags.is_empty(), "none was put");
+
+    link(&db, note, foreign).await;
+    let read = refusal(note_service::get_note(&db, ws, w.member, slug, note).await);
+    assert!(matches!(read, NoteError::DataIntegrity(id) if id == note));
+    let listed = refusal(note_service::list_notes(&db, ws, w.member, slug).await);
+    assert!(matches!(listed, NoteError::DataIntegrity(id) if id == note));
+
+    // A write that could not show its note does not keep it either.
+    let before = row(&db, note).await;
+    let change = body_from(1, "unseen");
+    let changed = refusal(note_service::update_note(&db, ws, w.member, slug, note, change).await);
+    assert!(matches!(changed, NoteError::DataIntegrity(id) if id == note));
+    assert!(row(&db, note).await == before, "nothing is written");
+
+    let repaired = set(&[own]).await;
+    assert_eq!(slugs(&repaired.expect("set")), ["ours"]);
 }
 
 /// The last number the column holds is not wrapped, nor left to the database:
@@ -1220,6 +1405,68 @@ async fn creations_at_once_stop_at_the_quota() {
         note_ids(&db, w.challenge.id).await.len() as u64,
         MAX_NOTES_PER_CHALLENGE
     );
+}
+
+/// A set racing the deletion of one of its tags waits for it, then does not
+/// know the tag: a 422, not a failure of the foreign key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_set_racing_a_tag_s_deletion_does_not_know_it() {
+    let db = connect().await;
+    let w = world(&db).await;
+    let note = add(&db, &w, w.member).await.id;
+    let doomed = insert_tag(&db, Some(w.workspace), "doomed").await;
+    let deletion = db.begin().await.expect("a transaction must open");
+    tags::Entity::delete_by_id(doomed)
+        .exec(&deletion)
+        .await
+        .expect("the deletion is written, not committed");
+
+    let writer = single_connection(&test_env::database_url()).await;
+    let pid = backend_pid(&writer).await;
+    let (ws, member, slug) = (w.workspace, w.member, w.challenge.slug.clone());
+    let setting = tokio::spawn(async move {
+        note_service::set_note_tags(&writer, ws, member, &slug, note, &[doomed]).await
+    });
+    assert!(
+        reaches_lock(&db, pid, || setting.is_finished()).await,
+        "the set must wait for the deletion"
+    );
+    deletion.commit().await.expect("the deletion commits");
+
+    let refused = refusal(setting.await.expect("the set must not panic"));
+    assert!(
+        matches!(refused, NoteError::Tags(TagSetError::UnknownTag)),
+        "got {refused}"
+    );
+}
+
+/// Two sets at once: the second waits for the first and replaces it, instead
+/// of adding to a set it did not see.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn of_two_sets_at_once_the_last_one_stands() {
+    let db = connect().await;
+    let w = world(&db).await;
+    let note = add(&db, &w, w.member).await.id;
+    let (first, last) = (
+        insert_tag(&db, Some(w.workspace), "first").await,
+        insert_tag(&db, Some(w.workspace), "last").await,
+    );
+    let (ws, member, slug) = (w.workspace, w.member, w.challenge.slug.clone());
+    let (holder, setting) = behind_the_challenge(&db, w.challenge.id, move |db| async move {
+        note_service::set_note_tags(&db, ws, member, &slug, note, &[last]).await
+    })
+    .await;
+    challenge_note_tags::ActiveModel {
+        note_id: Set(note),
+        tag_id: Set(first),
+    }
+    .insert(&holder)
+    .await
+    .expect("the first set is written");
+    holder.commit().await.expect("the first set commits");
+
+    let set = setting.await.expect("the set must not panic");
+    assert_eq!(slugs(&set.expect("set")), ["last"]);
 }
 
 /// A note written while its challenge is being deleted finds no challenge: a

@@ -210,11 +210,9 @@ pub struct ChallengeResponse {
 
 impl ChallengeResponse {
     /// `None` when a stored status or difficulty is unrecognised, when the
-    /// challenge is not one of `workspace`'s, or when a tag is neither one of
-    /// `workspace`'s nor a system one; the caller turns each into a data
-    /// integrity error. No constraint keeps a tag and a challenge in one
-    /// workspace, so a link written by anything but the service would
-    /// otherwise show a tag of another workspace.
+    /// challenge is not one of `workspace`'s, or when a tag may not be shown
+    /// there (see `TagResponse::all_of`); the caller turns each into a data
+    /// integrity error.
     ///
     /// The workspace is taken whole rather than its `ends_at`, so the upsolve
     /// cannot be judged against some other instant.
@@ -247,8 +245,7 @@ impl ChallengeResponse {
             updated_at,
         } = model;
 
-        let usable = |tag: &tags::Model| tag.workspace_id.is_none_or(|id| id == workspace.id);
-        if workspace_id != workspace.id || !tags.iter().all(usable) {
+        if workspace_id != workspace.id {
             return None;
         }
         let ends_at: Option<DateTime<Utc>> = workspace.ends_at.map(Into::into);
@@ -277,7 +274,7 @@ impl ChallengeResponse {
             time_to_solve_secs: solved_at.and_then(|solved| time_to_solve_secs(created_at, solved)),
             is_upsolve: is_upsolve(solved_at, ends_at),
             assignees,
-            tags: tags.into_iter().map(Into::into).collect(),
+            tags: TagResponse::all_of(tags, workspace)?,
             created_at,
             updated_at: updated_at.into(),
         })

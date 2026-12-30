@@ -9,7 +9,8 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 use validator::Validate;
 
-use crate::entities::{challenge_notes, challenges, users, workspaces};
+use crate::dto::tag::TagResponse;
+use crate::entities::{challenge_notes, challenges, tags, users, workspaces};
 use crate::text::no_nul;
 
 // Nothing here that holds a title or a body has a `Debug`: a flag may be
@@ -59,7 +60,8 @@ impl NoteKind {
     }
 }
 
-/// Payload for writing a note on a challenge. The caller is its author.
+/// Payload for writing a note on a challenge. The caller is its author. Its
+/// tags are set apart, with `SetTagsInput`.
 #[derive(Deserialize, Validate, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateNoteInput {
@@ -126,6 +128,8 @@ pub struct NoteSummary {
     pub excerpt_truncated: bool,
     /// `null` once the author's account is gone.
     pub author: Option<NoteAuthor>,
+    /// By slug.
+    pub tags: Vec<TagResponse>,
     pub revision: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -141,8 +145,10 @@ pub struct NoteResponse {
     pub body: String,
     /// `null` once the author's account is gone.
     pub author: Option<NoteAuthor>,
+    /// By slug.
+    pub tags: Vec<TagResponse>,
     /// To send back with a change. Moves with the title, the kind and the
-    /// body, and with nothing else.
+    /// body, and with nothing else: not with the tags.
     pub revision: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -182,7 +188,8 @@ impl NoteSummary {
     pub const START_CHARS: i32 = 281;
 
     /// `None` when the note, `challenge` and `workspace` do not go together,
-    /// or when the stored kind is unrecognised; the caller turns either into a
+    /// when the stored kind is unrecognised, or when a tag may not be shown in
+    /// `workspace` (see `TagResponse::all_of`); the caller turns each into a
     /// data integrity error.
     ///
     /// The author is looked up in `authors` by the note's own `author_id`, so
@@ -192,6 +199,7 @@ impl NoteSummary {
         challenge: &challenges::Model,
         workspace: &workspaces::Model,
         authors: &HashMap<Uuid, NoteAuthor>,
+        tags: Vec<tags::Model>,
     ) -> Option<Self> {
         let NoteHead {
             id,
@@ -216,6 +224,7 @@ impl NoteSummary {
             excerpt_truncated: excerpt.len() < start.len(),
             excerpt,
             author: author_id.and_then(|id| authors.get(&id).cloned()),
+            tags: TagResponse::all_of(tags, workspace)?,
             revision,
             created_at,
             updated_at,
@@ -231,6 +240,7 @@ impl NoteResponse {
         challenge: &challenges::Model,
         workspace: &workspaces::Model,
         authors: &HashMap<Uuid, NoteAuthor>,
+        tags: Vec<tags::Model>,
     ) -> Option<Self> {
         // Exhaustive on purpose, as for a challenge: a new column has to be
         // decided on before it is shown.
@@ -255,6 +265,7 @@ impl NoteResponse {
             title,
             body,
             author: author_id.and_then(|id| authors.get(&id).cloned()),
+            tags: TagResponse::all_of(tags, workspace)?,
             revision,
             created_at: created_at.into(),
             updated_at: updated_at.into(),
@@ -430,15 +441,25 @@ mod tests {
             (&own, &elsewhere, false),
         ] {
             let nobody = HashMap::new();
-            let whole = NoteResponse::try_from_model(note.clone(), challenge, workspace, &nobody);
+            let whole = NoteResponse::try_from_model(
+                note.clone(),
+                challenge,
+                workspace,
+                &nobody,
+                Vec::new(),
+            );
             let head = head(&note, note.body.clone());
-            let summary = NoteSummary::try_from_head(head, challenge, workspace, &nobody);
+            let summary =
+                NoteSummary::try_from_head(head, challenge, workspace, &nobody, Vec::new());
             assert_eq!((whole.is_some(), summary.is_some()), (shown, shown));
         }
 
         let mut corrupt = note.clone();
         corrupt.kind = "todo".to_owned();
-        assert!(NoteResponse::try_from_model(corrupt, &own, &here, &HashMap::new()).is_none());
+        assert!(
+            NoteResponse::try_from_model(corrupt, &own, &here, &HashMap::new(), Vec::new())
+                .is_none()
+        );
     }
 
     /// The author is the note's, whoever else is in the map; none is shown
@@ -458,7 +479,7 @@ mod tests {
         let someone = Uuid::now_v7();
         let mut authors = HashMap::from([(someone, named(someone))]);
         let shown = |authors: &HashMap<Uuid, NoteAuthor>| {
-            NoteResponse::try_from_model(note.clone(), &own, &here, authors)
+            NoteResponse::try_from_model(note.clone(), &own, &here, authors, Vec::new())
                 .expect("the note converts")
                 .author
                 .map(|author| author.user_id)
@@ -467,6 +488,32 @@ mod tests {
         let author = note.author_id.expect("the note has one");
         authors.insert(author, named(author));
         assert_eq!(shown(&authors), Some(author));
+    }
+
+    /// A tag of the workspace and a system one are shown, whole or in a list;
+    /// one of another workspace stops both.
+    #[test]
+    fn a_note_shows_no_tag_of_another_workspace() {
+        let here = workspace();
+        let own = challenge(&here);
+        let note = note(&own);
+        let tag = |workspace_id: Option<Uuid>| tags::Model {
+            id: Uuid::now_v7(),
+            workspace_id,
+            slug: "rop".to_owned(),
+            is_system: workspace_id.is_none(),
+        };
+        let fine = vec![tag(Some(here.id)), tag(None)];
+        let foreign = vec![tag(Some(here.id)), tag(Some(Uuid::now_v7()))];
+        for (tags, shown) in [(fine, Some(2)), (foreign, None)] {
+            let nobody = HashMap::new();
+            let whole =
+                NoteResponse::try_from_model(note.clone(), &own, &here, &nobody, tags.clone());
+            let head = head(&note, String::new());
+            let summary = NoteSummary::try_from_head(head, &own, &here, &nobody, tags);
+            assert_eq!(whole.map(|note| note.tags.len()), shown);
+            assert_eq!(summary.map(|note| note.tags.len()), shown);
+        }
     }
 
     /// Cut on characters, and said to go on only when it does.
@@ -480,8 +527,9 @@ mod tests {
         );
         for (chars, kept, cut) in [(0, 0, false), (280, 280, false), (281, 280, true)] {
             let head = head(&note(&own), "🔥".repeat(chars));
-            let summary = NoteSummary::try_from_head(head, &own, &here, &HashMap::new())
-                .expect("the note converts");
+            let summary =
+                NoteSummary::try_from_head(head, &own, &here, &HashMap::new(), Vec::new())
+                    .expect("the note converts");
             assert_eq!(summary.excerpt.chars().count(), kept);
             assert_eq!(summary.excerpt_truncated, cut, "{chars} characters");
         }

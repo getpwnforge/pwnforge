@@ -1,9 +1,10 @@
 // backend/crates/services/src/tag_service.rs
 
 //! The tags of a workspace: listing, creating, renaming and deleting them.
-//! Setting the tags of a challenge is `challenge_service`'s, through
-//! `lock_usable_tags`, which holds the rule no constraint does: a tag is only
-//! ever put on something of its own workspace, unless it is a system one.
+//! Setting the tags of a challenge is `challenge_service`'s and those of a note
+//! `note_service`'s, both through `lock_usable_tags`, which holds the rule no
+//! constraint does: a tag is only ever put on something of its own workspace,
+//! unless it is a system one.
 //!
 //! A tag is its slug: there is no name beside it, so a rename changes the
 //! slug, and whatever points at a tag does so by id.
@@ -386,7 +387,7 @@ pub async fn delete_tag(
 
     lock_catalogue(&txn, workspace_id).await?;
     let tag = changeable_tag(&txn, workspace_id, tag_id).await?;
-    // Waits for whoever is putting the tag on a challenge, and holds back the
+    // Waits for whoever is putting the tag on something, and holds back the
     // next one. The links are then deleted here rather than by the cascade:
     // the number deleted is the number recorded, where a count beforehand
     // would include a link being removed at that moment.
