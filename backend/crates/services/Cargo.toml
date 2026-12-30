@@ -61,6 +61,11 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 # decoder, which remains the thing that decides whether bytes are an image.
 infer = { version = "0.22.0", default-features = false }
 
+# The body of a streamed object, which the SDK takes as an `http_body::Body` of
+# `Bytes`. Both are in the tree already, through hyper.
+bytes = "1.12.1"
+http-body = "1.1.0"
+
 [dev-dependencies]
 # The rotation race test needs a real Postgres: concurrent UPDATE visibility is
 # exactly the behaviour under test, so a mock would only assert our assumptions

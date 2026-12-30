@@ -36,6 +36,7 @@ pub mod suspension_cache;
 pub mod tag_service;
 pub mod team_service;
 pub mod token_service;
+pub mod transfer;
 pub mod turnstile_service;
 mod url;
 pub mod work_slots;

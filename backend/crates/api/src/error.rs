@@ -457,6 +457,11 @@ fn avatar_response(err: &AvatarError) -> Response {
                 tracing::error!(error = %brief(err), "object storage unavailable");
                 (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable")
             }
+            // Both come from a streamed object only, which no avatar is.
+            StorageError::Interrupted | StorageError::UnexpectedSize { .. } => {
+                tracing::error!(error = %brief(err), "an avatar was streamed");
+                (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
+            }
             StorageError::TooLarge { .. } => {
                 tracing::error!(error = %brief(err), "stored avatar is past the read limit");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")

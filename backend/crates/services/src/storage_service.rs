@@ -1,9 +1,16 @@
 // backend/crates/services/src/storage_service.rs
+use std::sync::atomic::Ordering;
+
 use crate::config::StorageConfig;
-use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region};
+use crate::transfer::ChannelBody;
+use aws_sdk_s3::config::{
+    BehaviorVersion, Credentials, Region, RequestChecksumCalculation, StalledStreamProtectionConfig,
+};
 use aws_sdk_s3::error::ProvideErrorMetadata;
+use aws_sdk_s3::operation::get_object::GetObjectError;
 use aws_sdk_s3::primitives::ByteStream;
 use aws_sdk_s3::{Client, error::SdkError};
+use bytes::Bytes;
 use uuid::Uuid;
 
 /// Which bucket an operation addresses.
@@ -91,6 +98,40 @@ pub enum StorageError {
     /// before a single request is sent.
     #[error("refusing to delete under {prefix:?}: a prefix must end with '/' or '-'")]
     UnsafePrefix { prefix: String },
+
+    /// The body given to `put_stream` ended before the object was whole. Not
+    /// the store's doing, so nothing is logged: whoever fed the body knows why
+    /// it stopped.
+    #[error("the object was cut on its way to the store")]
+    Interrupted,
+
+    /// The object does not have the size its row says.
+    #[error("the object holds {found} bytes instead of {expected}")]
+    UnexpectedSize { expected: u64, found: i64 },
+}
+
+/// An object being read, chunk by chunk. Reading stops when this is dropped.
+pub struct ObjectStream(Chunks);
+
+enum Chunks {
+    S3(ByteStream),
+    #[cfg(test)]
+    Memory(std::collections::VecDeque<Bytes>),
+}
+
+impl ObjectStream {
+    /// The next chunk, or `None` at the end of the object. An object the store
+    /// cuts short ends in an error.
+    pub async fn next(&mut self) -> Option<Result<Bytes, StorageError>> {
+        match &mut self.0 {
+            Chunks::S3(stream) => stream
+                .next()
+                .await
+                .map(|chunk| chunk.map_err(|error| StorageError::Backend(error.to_string()))),
+            #[cfg(test)]
+            Chunks::Memory(chunks) => chunks.pop_front().map(Ok),
+        }
+    }
 }
 
 /// The object store, as one enum rather than a trait.
@@ -128,15 +169,42 @@ impl ObjectStore {
         }
     }
 
-    /// Reads an object whole, refusing anything past `limit`.
+    /// Stores an object as its bytes come, for one whose size is not ours to
+    /// hold in memory. `body` says how many there are.
     ///
-    /// Buffering rather than streaming is a deliberate scope choice: the only
-    /// caller today is the avatar endpoint, whose objects this service
-    /// re-encoded itself and which are a few tens of kilobytes. Attachments
-    /// (Phase 4) will be operator-supplied and unbounded, and will need a
-    /// streaming read that hands the `ByteStream` to the response body rather
-    /// than collecting it - adding one is the right move at that point, not
-    /// stretching this to cover a case with no code behind it yet.
+    /// Nothing is retried: the bytes that went through are gone. An error
+    /// leaves the object in doubt, as `transfer::receive` says.
+    pub async fn put_stream(
+        &self,
+        bucket: Bucket,
+        key: &str,
+        body: ChannelBody,
+    ) -> Result<(), StorageError> {
+        match self {
+            ObjectStore::S3(store) => store.put_stream(bucket, key, body).await,
+            #[cfg(test)]
+            ObjectStore::Memory(store) => store.put_stream(bucket, key, body).await,
+        }
+    }
+
+    /// Opens an object of `len` bytes, to be read as they come. One of another
+    /// size is refused before the first.
+    pub async fn get_stream(
+        &self,
+        bucket: Bucket,
+        key: &str,
+        len: u64,
+    ) -> Result<ObjectStream, StorageError> {
+        match self {
+            ObjectStore::S3(store) => store.get_stream(bucket, key, len).await,
+            #[cfg(test)]
+            ObjectStore::Memory(store) => store.get_stream(bucket, key, len),
+        }
+    }
+
+    /// Reads an object whole, refusing anything past `limit`: for the avatars,
+    /// which this service encoded itself and which are a few tens of
+    /// kilobytes. Anything a user sized goes through `get_stream`.
     pub async fn get(
         &self,
         bucket: Bucket,
@@ -285,6 +353,73 @@ impl S3Store {
         Ok(())
     }
 
+    async fn put_stream(
+        &self,
+        bucket: Bucket,
+        key: &str,
+        body: ChannelBody,
+    ) -> Result<(), StorageError> {
+        let cut = body.cut();
+        let len = i64::try_from(body.left())
+            .map_err(|_| StorageError::Backend("object too large to describe".to_owned()))?;
+
+        self.client
+            .put_object()
+            .bucket(self.bucket_name(bucket))
+            .key(self.prefixed(key))
+            .content_type("application/octet-stream")
+            .content_length(len)
+            .body(ByteStream::from_body_1_x(body))
+            .customize()
+            .config_override(
+                streaming()
+                    // A checksum of a body it cannot read twice goes in a
+                    // trailer, signed chunk by chunk, and Garage 2.4 refuses
+                    // that signature. The file is hashed on its way through
+                    // instead, and checked again when it is read.
+                    .request_checksum_calculation(RequestChecksumCalculation::WhenRequired),
+            )
+            .send()
+            .await
+            .map_err(|error| {
+                if cut.load(Ordering::Acquire) {
+                    StorageError::Interrupted
+                } else {
+                    backend_error(error)
+                }
+            })?;
+
+        Ok(())
+    }
+
+    async fn get_stream(
+        &self,
+        bucket: Bucket,
+        key: &str,
+        len: u64,
+    ) -> Result<ObjectStream, StorageError> {
+        let response = self
+            .client
+            .get_object()
+            .bucket(self.bucket_name(bucket))
+            .key(self.prefixed(key))
+            .customize()
+            .config_override(streaming())
+            .send()
+            .await
+            .map_err(read_error)?;
+
+        let found = response.content_length().unwrap_or(-1);
+        if u64::try_from(found) != Ok(len) {
+            return Err(StorageError::UnexpectedSize {
+                expected: len,
+                found,
+            });
+        }
+
+        Ok(ObjectStream(Chunks::S3(response.body)))
+    }
+
     async fn get(&self, bucket: Bucket, key: &str, limit: usize) -> Result<Vec<u8>, StorageError> {
         let response = self
             .client
@@ -293,12 +428,7 @@ impl S3Store {
             .key(self.prefixed(key))
             .send()
             .await
-            .map_err(|err| match &err {
-                SdkError::ServiceError(service) if service.err().is_no_such_key() => {
-                    StorageError::NotFound
-                }
-                _ => backend_error(err),
-            })?;
+            .map_err(read_error)?;
 
         // Checked before collecting, so an oversized object is refused without
         // ever being held in memory. `content_length` is advisory - it is what
@@ -419,6 +549,22 @@ impl S3Store {
         }
 
         Ok(())
+    }
+}
+
+/// What the SDK is told about a request whose body is streamed. Its stall
+/// protection cuts a transfer after a few seconds without a byte, which is
+/// what a slow client looks like from here: `transfer::Pace` decides instead.
+fn streaming() -> aws_sdk_s3::config::Builder {
+    aws_sdk_s3::Config::builder()
+        .stalled_stream_protection(StalledStreamProtectionConfig::disabled())
+}
+
+/// `backend_error`, with a missing key told apart.
+fn read_error(err: SdkError<GetObjectError>) -> StorageError {
+    match &err {
+        SdkError::ServiceError(service) if service.err().is_no_such_key() => StorageError::NotFound,
+        _ => backend_error(err),
     }
 }
 
@@ -653,6 +799,9 @@ pub struct MemoryStore {
 
 #[cfg(test)]
 impl MemoryStore {
+    /// The size of the chunks an object is streamed in.
+    pub const CHUNK: usize = 1024;
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -660,6 +809,43 @@ impl MemoryStore {
     fn put(&self, bucket: Bucket, key: &str, body: Vec<u8>) -> Result<(), StorageError> {
         self.lock().insert((bucket, key.to_owned()), body);
         Ok(())
+    }
+
+    async fn put_stream(
+        &self,
+        bucket: Bucket,
+        key: &str,
+        mut body: ChannelBody,
+    ) -> Result<(), StorageError> {
+        use http_body::Body;
+        let mut whole = Vec::new();
+        while let Some(frame) =
+            std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)).await
+        {
+            let chunk = frame
+                .map_err(|_| StorageError::Interrupted)?
+                .into_data()
+                .expect("a channel body has no trailers");
+            whole.extend_from_slice(&chunk);
+        }
+        self.put(bucket, key, whole)
+    }
+
+    fn get_stream(
+        &self,
+        bucket: Bucket,
+        key: &str,
+        len: u64,
+    ) -> Result<ObjectStream, StorageError> {
+        let whole = self.get(bucket, key, usize::MAX)?;
+        if whole.len() as u64 != len {
+            return Err(StorageError::UnexpectedSize {
+                expected: len,
+                found: whole.len() as i64,
+            });
+        }
+        let chunks = whole.chunks(Self::CHUNK).map(Bytes::copy_from_slice);
+        Ok(ObjectStream(Chunks::Memory(chunks.collect())))
     }
 
     fn get(&self, bucket: Bucket, key: &str, limit: usize) -> Result<Vec<u8>, StorageError> {
