@@ -6,6 +6,7 @@ use sea_orm::{
 };
 use services::admin_service::{self, PurgeOutcome};
 use services::background::Shutdown;
+use services::flag_service;
 use services::jwt_service;
 use services::log_error::brief;
 use services::object_purge_service::{self, RetryOutcome};
@@ -80,6 +81,12 @@ async fn run_once(db: &DatabaseConnection, storage: &ObjectStore, shutdown: &Shu
         Ok(n) if n > 0 => tracing::info!(deleted = n, "workspace invitation history purged"),
         Ok(_) => {}
         Err(err) => tracing::error!(error = %brief(&err), "workspace invitation purge failed"),
+    }
+
+    match flag_service::purge_reveals(db, Utc::now(), shutdown).await {
+        Ok(n) if n > 0 => tracing::info!(deleted = n, "traces of flag reveals purged"),
+        Ok(_) => {}
+        Err(err) => tracing::error!(error = %brief(&err), "flag reveal purge failed"),
     }
 
     // Each account that failed is already logged with its id by the purge.
@@ -256,7 +263,7 @@ mod tests {
     };
     use domain::dto::team::TeamRole;
     use domain::dto::workspace::InvitationStatus;
-    use domain::entities::{object_purge_queue, users, workspace_invitations};
+    use domain::entities::{flag_reveals, object_purge_queue, users, workspace_invitations};
     use domain::types::TokenKind;
     use sea_orm::{
         ActiveModelTrait, ActiveValue::Set, ConnectionTrait, PaginatorTrait, TransactionTrait,
@@ -371,7 +378,8 @@ mod tests {
     /// One row of each kind a pass deletes or closes: an expired refresh
     /// token, an auth token past its retention, an expired team invitation,
     /// a workspace invitation still pending past its deadline, one declined
-    /// past its history's retention, an account past its scheduled deletion,
+    /// past its history's retention, the trace of a flag's reveal past its own,
+    /// an account past its scheduled deletion,
     /// an account never verified past its grace, and a queued object purge
     /// that is due.
     async fn one_of_each(db: &DatabaseConnection) -> Accounts {
@@ -432,6 +440,16 @@ mod tests {
             .await
             .expect("the workspace invitation inserts");
         }
+        flag_reveals::ActiveModel {
+            workspace_id: Set(workspace),
+            challenge_id: Set(Uuid::now_v7()),
+            user_id: Set(Some(user)),
+            created_at: Set((Utc::now() - chrono::Duration::days(100)).into()),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .expect("the trace inserts");
         let scheduled = create_user(db).await;
         users::ActiveModel {
             id: Set(scheduled),
@@ -465,8 +483,9 @@ mod tests {
 
     /// How many of `one_of_each`'s rows are left: refresh tokens, auth
     /// tokens, team invitations, workspace invitations still pending,
-    /// workspace invitations, accounts, queued object purges.
-    async fn left(db: &DatabaseConnection, accounts: &Accounts) -> [u64; 7] {
+    /// workspace invitations, traces of reveals, accounts, queued object
+    /// purges.
+    async fn left(db: &DatabaseConnection, accounts: &Accounts) -> [u64; 8] {
         let refresh = refresh_tokens::Entity::find().count(db).await;
         let auth = auth_tokens::Entity::find().count(db).await;
         let team = team_invitations::Entity::find().count(db).await;
@@ -475,13 +494,16 @@ mod tests {
             .count(db)
             .await;
         let workspace = workspace_invitations::Entity::find().count(db).await;
+        let reveals = flag_reveals::Entity::find().count(db).await;
         let accounts = users::Entity::find()
             .filter(users::Column::Id.is_in(accounts.0))
             .count(db)
             .await;
         let queued = object_purge_queue::Entity::find().count(db).await;
-        [refresh, auth, team, pending, workspace, accounts, queued]
-            .map(|n| n.expect("the count succeeds"))
+        [
+            refresh, auth, team, pending, workspace, reveals, accounts, queued,
+        ]
+        .map(|n| n.expect("the count succeeds"))
     }
 
     /// Every step of a pass checks the shutdown before its first batch: a
@@ -498,7 +520,7 @@ mod tests {
             run_once(&db, &storage, &shutdown).await;
             assert_eq!(
                 left(&db, &accounts).await,
-                [1, 1, 1, 1, 2, 2, 2],
+                [1, 1, 1, 1, 2, 1, 2, 2],
                 "nothing is deleted or closed"
             );
 
@@ -506,7 +528,7 @@ mod tests {
             // The expired invitation stays, as history.
             assert_eq!(
                 left(&db, &accounts).await,
-                [0, 0, 0, 0, 1, 0, 0],
+                [0, 0, 0, 0, 1, 0, 0, 0],
                 "a pass deletes or closes every row"
             );
         })

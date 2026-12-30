@@ -8,6 +8,7 @@ use crate::{
     config::Config,
     departure_service,
     email_service::{self, EmailError},
+    flag_service,
     object_purge_service::{self, ObjectsToPurge},
     password_service::{self, PasswordError},
     session_service::{self, SessionError},
@@ -1071,7 +1072,7 @@ async fn delete_account(
 /// other members, but the team may have changed since. A team the account
 /// merely belongs to is not touched; its membership goes with the account
 /// through the cascade, and the invitations to it the account issued are
-/// deleted.
+/// deleted. The flags it read stay traced, without its name or its address.
 async fn delete_account_rows<C: ConnectionTrait>(
     conn: &C,
     user_id: Uuid,
@@ -1128,6 +1129,8 @@ async fn delete_account_rows<C: ConnectionTrait>(
     // The foreign key alone would keep them, without an author.
     departure_service::revoke_issued_by(conn, user_id, None).await?;
     workspace_invitation_service::close_on_account_deletion(conn, user_id).await?;
+
+    flag_service::forget_addresses(conn, user_id).await?;
 
     objects.add(ObjectsToPurge::avatar(AvatarKind::User, user_id));
     users::Entity::delete_by_id(user_id).exec(conn).await?;

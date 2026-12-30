@@ -69,6 +69,7 @@ d'intégrations CTF tierces, pas d'emails marketing) :
 | Données de compte | Nom d'utilisateur, email, hash du mot de passe, champs de profil optionnels |
 | Données d'authentification | Jetons d'accès/rafraîchissement, métadonnées de session (IP, user agent) |
 | Données d'usage et journaux | Journaux serveur, journaux d'audit des actions sensibles |
+| Lectures de flags | Compte, challenge, adresse IP et date de chaque révélation d'un flag |
 | Contenu généré par les utilisateurs | Writeups, commentaires, données de challenges, pièces jointes |
 | Données de support | Contenu des messages envoyés à vos adresses de contact |
 | Données d'intégration tierce | Si vous activez des connecteurs de plateformes CTF : identifiants publics, jetons |
@@ -90,6 +91,7 @@ chaque finalité a besoin d'une vraie base légale, pas seulement d'un objectif 
 | Création et gestion du compte | Exécution du contrat, art. 6(1)(b) |
 | Sécurité, prévention de la fraude et des abus | Intérêt légitime, art. 6(1)(f) |
 | Journalisation d'audit | Intérêt légitime, art. 6(1)(f) |
+| Trace des lectures de flags, pour savoir qui a lu un flag, par exemple après une fuite | Intérêt légitime, art. 6(1)(f) |
 | `[Toute communication marketing que vous envoyez]` | Consentement, art. 6(1)(a) |
 
 ---
@@ -106,6 +108,7 @@ plutôt que recopié d'ailleurs :
 | Jetons d'accès | `[Durée de vie]` |
 | Jetons de rafraîchissement | `[Durée de vie / politique de rotation]` |
 | Journaux d'audit | `[Durée de conservation]` |
+| Lectures de flags | 90 jours. Si le compte est supprimé avant, l'adresse IP et le lien avec le compte sont effacés avec lui |
 | Sauvegardes | `[Durée de conservation, politique de rotation]` |
 
 ---

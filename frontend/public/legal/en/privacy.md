@@ -63,6 +63,7 @@ emails):
 | Account data | Username, email, password hash, optional profile fields |
 | Authentication data | Access/refresh tokens, session metadata (IP, user agent) |
 | Usage data and logs | Server logs, audit logs of sensitive actions |
+| Flag reveals | Account, challenge, IP address and date each time a flag is revealed |
 | User-generated content | Writeups, comments, challenge data, attachments |
 | Support data | Contents of messages sent to your contact addresses |
 | Third-party integration data | If you enable CTF platform connectors: public identifiers, tokens |
@@ -83,6 +84,7 @@ needs an actual legal basis, not just a purpose:
 | Account creation and management | Contract performance, Art. 6(1)(b) |
 | Security, fraud and abuse prevention | Legitimate interests, Art. 6(1)(f) |
 | Audit logging | Legitimate interests, Art. 6(1)(f) |
+| Trace of flag reveals, to know who read a flag, for instance after a leak | Legitimate interests, Art. 6(1)(f) |
 | `[Any marketing communications you send]` | Consent, Art. 6(1)(a) |
 
 ---
@@ -99,6 +101,7 @@ numbers rather than copied from elsewhere:
 | Access tokens | `[TTL]` |
 | Refresh tokens | `[TTL / rotation policy]` |
 | Audit logs | `[Retention period]` |
+| Flag reveals | 90 days. If the account is deleted before that, the IP address and the link to the account are erased with it |
 | Backups | `[Retention period, rotation policy]` |
 
 ---

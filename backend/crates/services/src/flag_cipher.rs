@@ -56,6 +56,11 @@ const OVERHEAD: usize = ID_BYTES + NONCE_LEN + TAG_BYTES;
 pub struct KeyId(u8);
 
 impl KeyId {
+    /// The key a stored flag says it is sealed with.
+    pub(crate) fn of(blob: &[u8]) -> Option<Self> {
+        blob.first().copied().map(Self)
+    }
+
     pub(crate) fn from_byte(byte: u8) -> Self {
         Self(byte)
     }
