@@ -562,6 +562,10 @@ order, and nothing after the last:
    revisions and the refusal of a write on a deleted challenge all rest on it.
    Nothing locks a note's own row, so never write one without it.
 
+Moving a flag to a new key (`flag_service::reseal`) takes the last one alone, a
+challenge at a time, so it keeps to the order. It reads the flag again under that
+lock, or a correction made meanwhile would be undone.
+
 The order matters even between locks no two operations seem to share: with the
 catalogue taken after the challenge, the deletion of a challenge, a set of its
 tags and the deletion of one of them wait for each other in a ring, which
@@ -578,21 +582,50 @@ to it.
 
 ## Flag encryption covers the flag field, and nothing people type
 
-`challenges.flag_encrypted` is the only place meant for an encrypted flag, with a
-key derived from the instance's master key and the workspace's `key_salt`. Until
-the lot that writes it lands (4.2b), nothing stores a flag there. **That lot has
-to review this section**: what it says of the encryption is the plan, not yet
-the code.
+`challenges.flag_encrypted` holds a flag under AES-256-GCM, with a key derived
+from `PWNFORGE_FLAG_KEY` and the workspace's `key_salt`
+(`services::flag_cipher`).
 
-- **What it covers:** a flag entered in that field, against someone who holds
-  the database without the master key: a dump, a backup, a leaked replica.
+- **What it covers:** a flag entered in that field, against someone who reads
+  the database without the master key: a dump, a leaked replica, a backup that
+  does not hold `.env` too. A flag altered, or moved to another challenge, does
+  not open.
+- **What the database still says:** that there is a flag, its length, who solved
+  the challenge and when.
+- **Not against someone who can write to the database.** They can give
+  themselves a seat on the team and ask the application, or delete the traces.
+- **Nor against the server:** whoever runs the instance, or runs code in the
+  backend, has the master key.
 - **What it does not cover:** a flag typed anywhere else. Notes, their titles
   and excerpts, descriptions and connection info are stored in clear, and stay
-  in every backup taken while they existed, even once deleted.
-- **Nor who reads it:** every member of the workspace reads its notes, viewers
-  and guests included. A flag read in a note leaves no trace, where revealing
-  the field will.
-- **Nor the server itself:** whoever runs the instance holds the master key.
+  in every backup taken while they existed, even once deleted. Every member of
+  the workspace reads its notes, viewers and guests included, and leaves no
+  trace.
+
+A flag comes out through `flag_service::reveal` alone, for a Member and up. It
+commits a line of `flag_reveals` before it answers: no trace, no flag. That line
+is kept 90 days and outlives the challenge; a deleted account leaves it without
+a name or an address. The privacy templates say all of this: change them with
+it.
+
+- **`Flag` has no `Serialize` and a masked `Debug`.** Check its text in
+  `Flag::parse`, never with `#[validate(length)]`, whose error holds the value,
+  and never read it with `String::from_utf8`, whose error shows the bytes.
+- **A flag goes in a body, never in a URL:** nginx logs the whole request line.
+- **The fixed blob in the tests is the format.** If it no longer opens, neither
+  do the flags of any instance: the code is wrong. Never recompute it.
+- **A new format changes both `info` strings together,** the key's
+  (`pwnforge-flag-v1`) and the key id's (`pwnforge-flag-key-id`). The new id is
+  what tells the two formats apart, since nothing else in the blob does, and it
+  makes the old format a former key: the code opens both, writes the new one,
+  and the rotation converts what is stored. With one string alone changed, a
+  flag in the old format cannot be told from a damaged one.
+- **The instance does not start with a key that is not the database's**
+  (`flag_service::check_keys`). Started anyway, it would write new flags with
+  that key and leave the database split between two.
+- **`key_salt` is not a secret.** It sits in the same backups as what it salts,
+  so destroying it erases nothing there. Changing the master key and destroying
+  the former one does, for the whole instance.
 
 Nothing detects a flag in a text: the format changes with every event, and a
 filter that misses some would promise what it cannot keep. What the code does
