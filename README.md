@@ -274,7 +274,7 @@ The two agree by themselves, crashes included. They part when one is changed wit
 docker compose exec backend pwnforge-admin storage orphans
 ```
 
-It lists the objects no attachment names, and the attachments whose file is gone. It changes nothing. With `--delete`, it deletes the former for good, after asking, and never the latter.
+It lists the objects no attachment names, and the attachments whose file is gone. It changes nothing. With `--delete`, it deletes the former for good, after asking, and never the latter. The audit log keeps how much was deleted.
 
 **Do not use `--delete` after restoring an old database backup.** Every file sent since that backup looks like an orphan. Restore the matching files, or a more recent database, instead. Back up both one right after the other, and restore the pair: only what was sent or deleted in between is then out of step.
 

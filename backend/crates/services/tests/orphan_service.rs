@@ -6,11 +6,18 @@
 //! Every test has its own database: the whole table is compared.
 
 use chrono::{Duration, Utc};
-use domain::entities::{categories, challenge_attachments, challenges, object_purge_queue};
+use domain::entities::{
+    categories, challenge_attachments, challenges, instance_audit_logs, object_purge_queue,
+};
 use migration::MigratorTrait;
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set, TransactionTrait};
+use sea_orm::sea_query::Table;
+use sea_orm::{
+    ActiveModelTrait, ConnectionTrait, DatabaseConnection, EntityTrait, Set, TransactionTrait,
+};
+use serde_json::{Value, json};
+use services::audit_service::AuditContext;
 use services::object_purge_service::{ObjectsToPurge, UploadReservation};
-use services::orphan_service::{Attachment, Deleted, OrphanError, Survey, delete, survey};
+use services::orphan_service::{self, Attachment, Deleted, OrphanError, Survey, survey};
 use services::storage_service::{Bucket, ObjectStore, S3Store, attachment_key};
 use uuid::Uuid;
 
@@ -27,6 +34,27 @@ use fake_s3::FakeS3;
 use fixtures::{insert_user, insert_workspace};
 use scratch::in_scratch_database;
 use storage::storage_config;
+
+/// As the command does, with nobody named.
+async fn delete(
+    db: &DatabaseConnection,
+    store: &ObjectStore,
+    found: &Survey,
+) -> (Deleted, Result<(), OrphanError>) {
+    let nobody = AuditContext {
+        actor_id: None,
+        ip_address: None,
+        user_agent: None,
+    };
+    orphan_service::delete(db, store, found, &nobody).await
+}
+
+/// What the audit log holds, action and content.
+async fn audited(db: &DatabaseConnection) -> Vec<(String, Value)> {
+    let entries = instance_audit_logs::Entity::find().all(db).await;
+    let entries = entries.expect("the audit log reads").into_iter();
+    entries.map(|entry| (entry.action, entry.meta)).collect()
+}
 
 fn old() -> Duration {
     Duration::hours(25)
@@ -192,6 +220,7 @@ async fn each_kind_is_told_apart_and_only_orphans_go() {
             done,
             Deleted {
                 deleted: 1,
+                bytes: 7,
                 kept: 0
             }
         );
@@ -234,11 +263,60 @@ async fn an_orphan_is_looked_up_again_before_it_goes() {
             done,
             Deleted {
                 deleted: 1,
+                bytes: 7,
                 kept: 1
             }
         );
         assert_eq!(s3.keys().len(), 2);
         assert!(s3.keys().contains(&first.key()));
+    })
+    .await;
+}
+
+/// The audit log holds what went, not what was found: with a store that refuses
+/// one object halfway, the ones before it. Nothing went, nothing is written. An
+/// entry that cannot be written is the error, even beside one of the store.
+#[tokio::test]
+async fn the_audit_log_says_what_really_went() {
+    in_scratch_database(|db| async move {
+        let w = world(db).await;
+        let s3 = FakeS3::start(1000);
+        let store = client(&s3.endpoint);
+        s3.put(&w.record(old()).await.key(), 7, old());
+        for bytes in [10, 200, 3000] {
+            s3.put(&w.file(Uuid::now_v7()).key(), bytes, old());
+        }
+        let found = survey(&w.db, &store, Utc::now()).await.expect("compared");
+        let [first, second, third] = found.orphans[..] else {
+            panic!("three orphans: {found:?}");
+        };
+        assert_eq!(audited(&w.db).await, [], "looking changes nothing");
+
+        s3.change(|state| state.kept = vec![first.key()]);
+        let (done, ended) = delete(&w.db, &store, &found).await;
+        assert!(matches!(ended, Err(OrphanError::Storage(_))));
+        assert_eq!(done, Deleted::default());
+        assert_eq!(audited(&w.db).await, [], "nothing went");
+
+        s3.change(|state| state.kept = vec![third.key()]);
+        let (done, ended) = delete(&w.db, &store, &found).await;
+        assert!(matches!(ended, Err(OrphanError::Storage(_))));
+        assert_eq!((done.deleted, done.bytes), (2, first.bytes + second.bytes));
+        let halfway = (
+            "storage.orphans_deleted".to_owned(),
+            json!({ "objects": 2, "bytes": 210, "bucket_objects": 4, "percent": 50.0 }),
+        );
+        assert_eq!(audited(&w.db).await, [halfway]);
+
+        let last = w.file(Uuid::now_v7()).key();
+        s3.put(&last, 7, old());
+        s3.change(|state| state.kept = vec![last]);
+        let found = survey(&w.db, &store, Utc::now()).await.expect("compared");
+        let log = Table::drop().table(instance_audit_logs::Entity).to_owned();
+        w.db.execute(&log).await.expect("the log goes away");
+        let (done, ended) = delete(&w.db, &store, &found).await;
+        assert!(matches!(ended, Err(OrphanError::Unrecorded(_))));
+        assert_eq!((done.deleted, s3.keys().len()), (1, 2));
     })
     .await;
 }
@@ -283,6 +361,7 @@ async fn the_wrong_bucket_is_left_alone() {
         let (done, ended) = delete(&w.db, &store, &found).await;
         assert!(matches!(ended, Err(OrphanError::NothingMatches)));
         assert_eq!((done.deleted, s3.keys().len()), (0, 3));
+        assert_eq!(audited(&w.db).await, []);
 
         s3.change(|state| state.backwards = true);
         let refused = survey(&w.db, &store, Utc::now()).await;

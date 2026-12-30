@@ -644,7 +644,8 @@ feature is for. Nothing here looks inside one, and nothing may run it.
 Over a database restored from an old backup, that would delete every file sent
 since. It refuses when no object matches, keeps what is less than 24 hours old,
 looks each object up again before it deletes it, and past 10% of the objects asks
-for their number to be typed: `--yes` does not do.
+for their number to be typed: `--yes` does not do. The audit log keeps how many
+objects went, their size and their share of the bucket, and no key or name.
 
 ## Flag encryption covers the flag field, and nothing people type
 

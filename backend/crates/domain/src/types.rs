@@ -106,6 +106,8 @@ pub enum AuditAction {
     TeamCaptainPromoted,
     /// The flags encrypted with a lost key were erased.
     FlagsForgotten,
+    /// Objects no attachment names were deleted from the bucket.
+    StorageOrphansDeleted,
 }
 
 impl AuditAction {
@@ -132,6 +134,7 @@ impl AuditAction {
             Self::TeamCaptaincyTransferred => "team.captaincy_transferred",
             Self::TeamCaptainPromoted => "team.captain_promoted",
             Self::FlagsForgotten => "flags.forgotten",
+            Self::StorageOrphansDeleted => "storage.orphans_deleted",
         }
     }
 }

@@ -3,8 +3,9 @@
 //! answers typed on one are unit tests of the command.
 
 use chrono::{Duration, Utc};
-use domain::entities::{categories, challenge_attachments, challenges};
-use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
+use domain::entities::{categories, challenge_attachments, challenges, instance_audit_logs};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
+use serde_json::json;
 use services::storage_service::attachment_key;
 use uuid::Uuid;
 
@@ -70,10 +71,16 @@ async fn challenge(db: &DatabaseConnection, s3: &FakeS3, files: usize) -> (Uuid,
     (workspace, challenge)
 }
 
+async fn audited(db: &DatabaseConnection) -> Vec<instance_audit_logs::Model> {
+    let entries = instance_audit_logs::Entity::find().all(db).await;
+    entries.expect("the audit log reads")
+}
+
 /// A tenth of the bucket: shown and kept without `--delete`, kept without an
 /// answer, deleted with `--yes`. One object more, and `--yes` does not do. No
 /// name of a file is printed, and nothing a stranger called an object reaches
-/// the terminal as it is.
+/// the terminal as it is. The deletion alone leaves an entry in the audit log,
+/// in numbers, with who asked for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn orphans_are_shown_then_deleted_once_confirmed() {
     in_scratch_database(|db| async move {
@@ -121,17 +128,30 @@ async fn orphans_are_shown_then_deleted_once_confirmed() {
             assert_eq!(s3.keys().len(), 21);
         }
         s3.remove(&third);
+        assert_eq!(audited(&db).await, [], "nothing went, nothing is written");
 
-        let confirmed = cli.run(&["storage", "orphans", "--delete", "--yes"]);
+        let admin = insert_user(&db).await;
+        let named = format!("id:{admin}");
+        let confirmed = cli.run(&["--actor", &named, "storage", "orphans", "--delete", "--yes"]);
         assert!(confirmed.done, "{}", confirmed.said);
         assert!(confirmed.said.contains("2 object(s) deleted."));
         assert_eq!(s3.keys().len(), 18);
         assert!(!s3.keys().contains(&first));
+        let [entry] = &audited(&db).await[..] else {
+            panic!("one deletion, one entry");
+        };
+        assert_eq!(entry.action, "storage.orphans_deleted");
+        assert_eq!(entry.actor_id, Some(admin));
+        assert_eq!(
+            entry.meta,
+            json!({ "objects": 2, "bytes": 2048, "bucket_objects": 20, "percent": 10.0 })
+        );
 
         s3.put("a\u{9b}2Jb", 1, Duration::hours(25));
         let stranger = cli.run(&["storage", "orphans"]);
         assert!(stranger.said.contains("PwnForge did not write: 1"));
         assert!(!stranger.said.contains('\u{9b}'), "{:?}", stranger.said);
+        assert_eq!(audited(&db).await.len(), 1, "looking writes nothing");
         for outcome in [shown, unconfirmed, confirmed, stranger] {
             assert!(!outcome.said.contains("s3cret"), "{}", outcome.said);
         }
@@ -155,6 +175,7 @@ async fn another_instance_s_bucket_is_refused() {
         assert!(!refused.done, "{}", refused.said);
         assert!(refused.said.contains("wrong bucket"), "{}", refused.said);
         assert_eq!(s3.keys().len(), 3);
+        assert_eq!(audited(&db).await, []);
         db.close().await.ok();
     })
     .await;

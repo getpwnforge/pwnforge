@@ -19,6 +19,8 @@ pub struct State {
     pub unlisted: Vec<String>,
     /// Lists the last page first.
     pub backwards: bool,
+    /// Keys it refuses to delete.
+    pub kept: Vec<String>,
     /// Runs before a `HEAD` is answered.
     pub on_head: Option<Box<dyn Fn() + Send>>,
 }
@@ -88,6 +90,7 @@ fn answer(mut stream: TcpStream, state: &Mutex<State>, page: usize) -> std::io::
         "GET" => ("200 OK", listing(&state, query, page)),
         "HEAD" if state.objects.contains_key(key) => ("200 OK", String::new()),
         "HEAD" => ("404 Not Found", String::new()),
+        "DELETE" if state.kept.iter().any(|kept| kept == key) => ("403 Forbidden", String::new()),
         "DELETE" => {
             state.objects.remove(key);
             ("204 No Content", String::new())

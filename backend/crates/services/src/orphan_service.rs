@@ -22,10 +22,12 @@ use std::collections::VecDeque;
 
 use chrono::{DateTime, Duration, Utc};
 use domain::entities::challenge_attachments;
+use domain::types::AuditAction;
 use sea_orm::sea_query::{Expr, ExprTrait};
 use sea_orm::{DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use uuid::Uuid;
 
+use crate::audit_service::{self, AuditContext, AuditError, AuditTarget};
 use crate::object_purge_service;
 use crate::storage_service::{
     Bucket, Listed, ObjectStore, StorageError, attachment_key, parse_attachment_key,
@@ -57,6 +59,10 @@ pub enum OrphanError {
          wrong database, and nothing is deleted"
     )]
     NothingMatches,
+
+    /// The objects are gone all the same.
+    #[error("the objects were deleted, but the audit log did not take the entry")]
+    Unrecorded(#[source] AuditError),
 }
 
 /// The three ids of a key, and the size of its object or of its row.
@@ -218,6 +224,7 @@ async fn has_row(db: &DatabaseConnection, id: Uuid) -> Result<bool, DbErr> {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Deleted {
     pub deleted: u64,
+    pub bytes: i64,
     /// Orphans that had a row by the time their turn came.
     pub kept: u64,
 }
@@ -225,10 +232,15 @@ pub struct Deleted {
 /// Deletes the orphans of `survey`, and nothing found since. Each is looked up
 /// in the database once more, by its id alone. Stops at the first error, and
 /// says what was done until then.
+///
+/// The audit log keeps how much went, an error halfway included, and nothing
+/// when nothing did. The store has no transaction to write it in, so it comes
+/// after the deletion: a process killed in the middle leaves no entry.
 pub async fn delete(
     db: &DatabaseConnection,
     store: &ObjectStore,
     survey: &Survey,
+    ctx: &AuditContext,
 ) -> (Deleted, Result<(), OrphanError>) {
     let mut done = Deleted::default();
     let deleting = async {
@@ -239,11 +251,42 @@ pub async fn delete(
             }
             store.delete(Bucket::Attachments, &orphan.key()).await?;
             done.deleted += 1;
+            done.bytes += orphan.bytes;
         }
         Ok(())
     }
     .await;
+    if done.deleted > 0
+        && let Err(error) = record(db, survey, done, ctx).await
+    {
+        // Before an error of the store, which the next run will meet again.
+        return (done, Err(OrphanError::Unrecorded(error)));
+    }
     (done, deleting)
+}
+
+/// Numbers alone: no key, and no name, which nothing here knows anyway.
+async fn record(
+    db: &DatabaseConnection,
+    survey: &Survey,
+    done: Deleted,
+    ctx: &AuditContext,
+) -> Result<(), AuditError> {
+    let share = done.deleted as f64 * 100.0 / survey.objects as f64;
+    audit_service::record(
+        db,
+        AuditAction::StorageOrphansDeleted,
+        ctx,
+        AuditTarget::default(),
+        None,
+        serde_json::json!({
+            "objects": done.deleted,
+            "bytes": done.bytes,
+            "bucket_objects": survey.objects,
+            "percent": (share * 10.0).round() / 10.0,
+        }),
+    )
+    .await
 }
 
 /// The bucket, a page at a time.

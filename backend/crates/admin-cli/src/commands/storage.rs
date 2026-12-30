@@ -5,6 +5,7 @@ use anyhow::bail;
 use chrono::Utc;
 use clap::{Args, Subcommand};
 use dialoguer::{Confirm, Input};
+use services::audit_service::AuditContext;
 use services::orphan_service::{self, Attachment, Survey};
 use services::storage_service::{ObjectStore, S3Store};
 use tabled::{Table, Tabled};
@@ -75,7 +76,12 @@ async fn orphans(ctx: &CliContext, delete: bool, yes: bool, limit: usize) -> any
         return Ok(());
     }
 
-    let (done, ended) = orphan_service::delete(&ctx.db, &store, &survey).await;
+    let audit = AuditContext {
+        actor_id: ctx.actor_id,
+        ip_address: None,
+        user_agent: None,
+    };
+    let (done, ended) = orphan_service::delete(&ctx.db, &store, &survey, &audit).await;
     println!("{} object(s) deleted.", done.deleted);
     if done.kept > 0 {
         println!("{} kept: they have an attachment by now.", done.kept);
