@@ -55,6 +55,16 @@ const OVERHEAD: usize = ID_BYTES + NONCE_LEN + TAG_BYTES;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KeyId(u8);
 
+impl KeyId {
+    pub(crate) fn from_byte(byte: u8) -> Self {
+        Self(byte)
+    }
+
+    pub(crate) fn byte(self) -> u8 {
+        self.0
+    }
+}
+
 /// Two hexadecimal digits, as the messages show it.
 impl fmt::Display for KeyId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -253,7 +263,7 @@ impl FlagKeys {
     }
 
     /// Opens what `seal` stored for this challenge, with the key it names.
-    pub fn open(
+    pub(crate) fn open(
         &self,
         workspace: &workspaces::Model,
         challenge: &challenges::Model,

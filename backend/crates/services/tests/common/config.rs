@@ -6,6 +6,13 @@
 //! Included with `#[path]` by the tests that use it; see `scratch.rs`.
 
 use services::config::{Config, EmailBackend, SmtpTls, StorageConfig};
+use services::flag_cipher::{FlagKeys, MasterKey};
+
+/// A key drawn for the tests.
+fn flag_keys() -> FlagKeys {
+    let key = "5b1f0c9e7a3d42866fd1b0a4c85e92373c70e61d9ab8f4052e497dcb16a3f588";
+    FlagKeys::new(MasterKey::parse(key).expect("a valid key"), None).expect("one key")
+}
 
 pub fn config() -> Config {
     Config {
@@ -18,7 +25,7 @@ pub fn config() -> Config {
         database_max_connections: 1,
         redis_url: String::new(),
         jwt_secret: "x".repeat(32),
-        encryption_key: "x".repeat(32),
+        flag_keys: flag_keys(),
         turnstile_site_key: None,
         turnstile_secret_key: None,
         cookie_secure: false,

@@ -1,6 +1,9 @@
 // crates/services/src/config.rs
 use anyhow::{Context, Result};
 use std::fmt;
+use zeroize::Zeroizing;
+
+use crate::flag_cipher::{FlagKeys, MasterKey};
 
 /// Where outgoing mail goes.
 ///
@@ -136,8 +139,9 @@ pub struct Config {
 
     // --- Secrets ---
     pub jwt_secret: String,
-    #[allow(dead_code)] // consumed by flag encryption (Phase 4)
-    pub encryption_key: String,
+    /// Decoded and checked once, here: nothing else reads the variable. The
+    /// type shows the id of the key and never the key.
+    pub flag_keys: FlagKeys,
     /// The two Turnstile keys go together: both set turns verification on,
     /// both unset leaves it off, and `validate` refuses anything else. The
     /// site key is public; the frontend reads it from the instance's public
@@ -190,7 +194,7 @@ impl fmt::Debug for Config {
             .field("database_max_connections", &self.database_max_connections)
             .field("redis_url", &"[redacted]")
             .field("jwt_secret", &"[redacted]")
-            .field("encryption_key", &"[redacted]")
+            .field("flag_keys", &self.flag_keys)
             .field("cookie_secure", &self.cookie_secure)
             .field("behind_nginx", &self.behind_nginx)
             .field("block_disposable_emails", &self.block_disposable_emails)
@@ -229,7 +233,7 @@ impl Config {
             // empty secret, and every route behind Turnstile would fail.
             turnstile_secret_key: non_empty("TURNSTILE_SECRET_KEY"),
             turnstile_site_key: non_empty("TURNSTILE_SITE_KEY"),
-            encryption_key: required("ENCRYPTION_KEY")?,
+            flag_keys: flag_keys()?,
 
             // --- Security ---
             cookie_secure: parse_var("COOKIE_SECURE", "true")?,
@@ -325,13 +329,6 @@ impl Config {
             anyhow::bail!("JWT_SECRET must be at least 32 characters");
         }
 
-        // Flag encryption (Phase 4) derives an AES-256-GCM key from this, which
-        // requires exactly 32 bytes. Checked at boot rather than at first use, so a
-        // malformed key fails on startup instead of on a user's first flag reveal.
-        if self.encryption_key.len() < 32 {
-            anyhow::bail!("ENCRYPTION_KEY must be at least 32 characters");
-        }
-
         // One key without the other is a half-configured Turnstile. A secret
         // alone verifies tokens no browser can obtain, which locks every user
         // out of the protected forms; a site key alone shows a widget whose
@@ -353,6 +350,26 @@ impl Config {
     pub fn public_url_is_https(&self) -> bool {
         is_https(&self.public_url)
     }
+}
+
+/// The key flags are encrypted with. Checked at boot: a malformed one would
+/// otherwise fail on the first flag somebody enters.
+fn flag_keys() -> Result<FlagKeys> {
+    let text = std::env::var("PWNFORGE_FLAG_KEY")
+        .map(Zeroizing::new)
+        .context("PWNFORGE_FLAG_KEY must be set (it replaces ENCRYPTION_KEY, see .env.example)")?;
+    let key = master_key("PWNFORGE_FLAG_KEY", &text)?;
+    Ok(FlagKeys::new(key, None)?)
+}
+
+/// No refusal here quotes the value, unlike those of other variables.
+fn master_key(name: &str, text: &str) -> Result<MasterKey> {
+    // One secret for two uses would tie the change of one to the other, and
+    // whoever learns it holds both.
+    if std::env::var("JWT_SECRET").is_ok_and(|secret| secret.eq_ignore_ascii_case(text)) {
+        anyhow::bail!("{name} must not be the same value as JWT_SECRET");
+    }
+    MasterKey::parse(text).map_err(|error| anyhow::anyhow!("{name} {error}"))
 }
 
 /// The shortest and the longest a shutdown may wait, in seconds. Zero would
@@ -654,6 +671,9 @@ where
 mod tests {
     use super::*;
 
+    /// Drawn for the tests.
+    const FLAG_KEY: &str = "5b1f0c9e7a3d42866fd1b0a4c85e92373c70e61d9ab8f4052e497dcb16a3f588";
+
     /// The default and the bounds pass; zero and anything past five minutes
     /// do not.
     #[test]
@@ -678,7 +698,8 @@ mod tests {
             database_max_connections: 1,
             redis_url: String::new(),
             jwt_secret: "x".repeat(32),
-            encryption_key: "x".repeat(32),
+            flag_keys: FlagKeys::new(MasterKey::parse(FLAG_KEY).expect("a valid key"), None)
+                .expect("one key"),
             turnstile_site_key: None,
             turnstile_secret_key: None,
             cookie_secure: true,

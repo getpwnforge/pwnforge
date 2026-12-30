@@ -33,7 +33,7 @@ cp .env.example .env
 # Fill in .env before the first start; the comments in the file explain each
 # value. At least:
 #   - a value of its own, from `openssl rand -hex 32`, for each placeholder
-#     secret: POSTGRES_PASSWORD, REDIS_PASSWORD, JWT_SECRET, ENCRYPTION_KEY
+#     secret: POSTGRES_PASSWORD, REDIS_PASSWORD, JWT_SECRET, PWNFORGE_FLAG_KEY
 #     and PWNFORGE_S3_SECRET_ACCESS_KEY;
 #   - PUBLIC_URL and CORS_ORIGIN, both the address the instance is served on,
 #     and BACKEND_ENV=production;
@@ -183,6 +183,20 @@ A line starting with `trusted-proxies:` means `HTTP_BIND` and `TRUSTED_PROXIES` 
 3. Apply the change with `docker compose up -d`, which recreates the backend with the new values. The frontend reads the site key from the backend, so the published images work as they are.
 
 The backend must be able to reach `challenges.cloudflare.com` over HTTPS. Verification fails closed: if it cannot, every protected form is refused, so an instance without outbound Internet access must leave Turnstile off.
+
+### The flag key
+
+The flag recorded with a solved challenge is encrypted in the database, with a key that is not in it: `PWNFORGE_FLAG_KEY`. Draw it once, before the first start:
+
+```bash
+openssl rand -hex 32
+```
+
+**Keep a copy of it, away from the database backups.** A password manager will do. A backup and the key together give every flag; a backup alone gives none.
+
+**If you lose it, the flags are lost with it.** Nobody can recover them, and nothing else is affected: challenges, notes, writeups and accounts are not encrypted with it.
+
+The backend refuses to start when the key is not the one the flags in the database are encrypted with, which is what happens after restoring a backup next to a newer `.env`. It says which key it expects, by a two-digit id worked out from the key that reveals nothing about it, and changes no flag.
 
 ### Stop, update and restart
 

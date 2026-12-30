@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use services::avatar_service;
 use services::background::{BackgroundTasks, Shutdown};
+use services::flag_service;
 use services::setup_service::{self, BootToken};
 use services::storage_service::{ObjectStore, S3Store};
 
@@ -57,6 +58,10 @@ async fn main() -> anyhow::Result<()> {
 
     // Run database migrations
     migration::Migrator::up(&db, None).await?;
+
+    // Before anything can write a flag: with another key than the one the
+    // database is encrypted with, none opens. The message says what to do.
+    flag_service::check_keys(&db, &config.flag_keys).await?;
 
     // Run database seeding
     seed::run(&db).await?;

@@ -15,6 +15,7 @@ use sea_orm::{ActiveModelTrait, ConnectionTrait, Database, Set};
 use services::avatar_service;
 use services::background::BackgroundTasks;
 use services::config::{Config, EmailBackend, SmtpTls, StorageConfig};
+use services::flag_cipher::{FlagKeys, MasterKey};
 use services::setup_service::BootToken;
 use services::storage_service::{
     AvatarKind, AvatarSize, Bucket, ObjectStore, S3Store, StorageError, avatar_key,
@@ -107,6 +108,12 @@ pub(crate) fn storage_config() -> StorageConfig {
     }
 }
 
+/// A key drawn for the tests.
+fn flag_keys() -> FlagKeys {
+    let key = "5b1f0c9e7a3d42866fd1b0a4c85e92373c70e61d9ab8f4052e497dcb16a3f588";
+    FlagKeys::new(MasterKey::parse(key).expect("a valid key"), None).expect("one key")
+}
+
 /// Only the fields these tests reach. Everything else is inert: no mail is
 /// sent and no outbound call is made on the avatar routes.
 pub(crate) fn config() -> Config {
@@ -120,7 +127,7 @@ pub(crate) fn config() -> Config {
         database_max_connections: 5,
         redis_url: String::new(),
         jwt_secret: JWT_SECRET.to_owned(),
-        encryption_key: "x".repeat(32),
+        flag_keys: flag_keys(),
         turnstile_site_key: None,
         turnstile_secret_key: None,
         cookie_secure: false,

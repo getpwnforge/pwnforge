@@ -16,6 +16,9 @@ mod scratch;
 
 use scratch::{base_url, in_scratch_database};
 
+/// Drawn for the tests.
+const FLAG_KEY: &str = "5b1f0c9e7a3d42866fd1b0a4c85e92373c70e61d9ab8f4052e497dcb16a3f588";
+
 /// What a command answered: whether it succeeded, and all it printed.
 struct Outcome {
     done: bool,
@@ -64,7 +67,7 @@ impl Cli {
             .env("PUBLIC_URL", "http://localhost")
             .env("CORS_ORIGIN", "http://localhost")
             .env("JWT_SECRET", "x".repeat(64))
-            .env("ENCRYPTION_KEY", "0".repeat(64))
+            .env("PWNFORGE_FLAG_KEY", FLAG_KEY)
             .env("EMAIL_BACKEND", "console")
             .env("PWNFORGE_S3_ACCESS_KEY_ID", "unused")
             .env("PWNFORGE_S3_SECRET_ACCESS_KEY", "unused")

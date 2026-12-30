@@ -152,7 +152,7 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:?POSTGRES_USER must be set}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@db:5432/${POSTGRES_DB:?POSTGRES_DB must be set}
       REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
-      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY must be set}
+      PWNFORGE_FLAG_KEY: ${PWNFORGE_FLAG_KEY:?PWNFORGE_FLAG_KEY must be set (it replaces ENCRYPTION_KEY, see .env.example)}
       # Fixed, not an operator setting: frontend/nginx.conf proxies to
       # backend:3000, so the two must stay aligned. The instance is exposed
       # through HTTP_PORT on the frontend, never through this port.

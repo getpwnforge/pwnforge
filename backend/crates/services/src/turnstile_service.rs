@@ -370,6 +370,7 @@ fn report(rejection: Rejection, action: TurnstileAction) -> TurnstileError {
 mod tests {
     use super::*;
     use crate::config::{EmailBackend, SmtpTls, StorageConfig};
+    use crate::flag_cipher::{FlagKeys, MasterKey};
 
     /// The status of every answer below that is not about the status itself.
     const OK: u16 = 200;
@@ -560,6 +561,11 @@ mod tests {
         );
     }
 
+    fn flag_keys() -> FlagKeys {
+        let key = "5b1f0c9e7a3d42866fd1b0a4c85e92373c70e61d9ab8f4052e497dcb16a3f588";
+        FlagKeys::new(MasterKey::parse(key).expect("a valid key"), None).expect("one key")
+    }
+
     fn turnstile_on() -> Config {
         Config {
             port: 0,
@@ -571,7 +577,7 @@ mod tests {
             database_max_connections: 1,
             redis_url: String::new(),
             jwt_secret: "x".repeat(32),
-            encryption_key: "x".repeat(32),
+            flag_keys: flag_keys(),
             turnstile_site_key: Some("site-key-never-rendered".to_owned()),
             turnstile_secret_key: Some("secret-key-never-sent".to_owned()),
             cookie_secure: false,
