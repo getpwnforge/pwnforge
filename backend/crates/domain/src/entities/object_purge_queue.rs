@@ -18,6 +18,7 @@ pub struct Model {
     pub last_error: Option<String>,
     pub next_attempt_at: DateTimeWithTimeZone,
     pub created_at: DateTimeWithTimeZone,
+    pub reserved_bytes: Option<i64>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

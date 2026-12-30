@@ -4,9 +4,9 @@
 //! Works in a throwaway database migrated up to the migration before this one.
 //! The services come from `test_env`.
 
-use domain::entities::object_purge_queue;
 use migration::{MigratorTrait, SchemaManager};
-use sea_orm::{ActiveModelTrait, DatabaseConnection, DbErr, EntityTrait, Set};
+use sea_orm::sea_query::{Alias, Query};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbErr};
 
 #[path = "common/migrations.rs"]
 mod migrations;
@@ -25,20 +25,47 @@ async fn has_queue(db: &DatabaseConnection) -> bool {
         .expect("the catalog must be readable")
 }
 
+/// Written with `Query::insert` rather than through the entity, which follows
+/// the latest schema.
 async fn insert(
     db: &DatabaseConnection,
     bucket: &str,
     target: &str,
     path: &str,
-) -> Result<object_purge_queue::Model, DbErr> {
-    object_purge_queue::ActiveModel {
-        bucket: Set(bucket.to_owned()),
-        target: Set(target.to_owned()),
-        path: Set(path.to_owned()),
-        ..Default::default()
-    }
-    .insert(db)
+) -> Result<(), DbErr> {
+    db.execute(
+        Query::insert()
+            .into_table(Alias::new("object_purge_queue"))
+            .columns(["bucket", "target", "path"].map(Alias::new))
+            .values_panic([bucket.into(), target.into(), path.into()]),
+    )
     .await
+    .map(drop)
+}
+
+/// Whether the one row of the queue has an id, no attempt and no error, and is
+/// due as soon as it is written.
+async fn first_row_has_its_defaults(db: &DatabaseConnection) -> bool {
+    use sea_orm::sea_query::{Expr, ExprTrait};
+    db.query_one(
+        Query::select()
+            .expr(
+                Expr::col(Alias::new("id"))
+                    .is_not_null()
+                    .and(Expr::col(Alias::new("attempts")).eq(0))
+                    .and(Expr::col(Alias::new("last_error")).is_null())
+                    .and(
+                        Expr::col(Alias::new("next_attempt_at"))
+                            .lte(Expr::col(Alias::new("created_at"))),
+                    ),
+            )
+            .from(Alias::new("object_purge_queue")),
+    )
+    .await
+    .expect("the queue must be readable")
+    .expect("the row is there")
+    .try_get_by_index(0)
+    .expect("a boolean")
 }
 
 /// The table appears with its defaults; the checks admit the two buckets,
@@ -59,13 +86,10 @@ async fn the_migration_creates_the_queue_and_rolls_back() {
             .expect("the migration must apply");
         assert!(has_queue(&db).await);
 
-        let row = insert(&db, "avatars", "prefix", "avatars/users/a/")
+        insert(&db, "avatars", "prefix", "avatars/users/a/")
             .await
             .expect("a prefix ending with '/' is admitted");
-        assert!(!row.id.is_nil(), "the id comes from uuidv7()");
-        assert_eq!(row.attempts, 0);
-        assert_eq!(row.last_error, None);
-        assert!(row.next_attempt_at <= row.created_at + chrono::Duration::seconds(1));
+        assert!(first_row_has_its_defaults(&db).await);
 
         insert(&db, "avatars", "prefix", "avatars/users/a/b-")
             .await
@@ -115,8 +139,7 @@ async fn the_migration_creates_the_queue_and_rolls_back() {
         );
         assert!(has_queue(&db).await, "the refused rollback keeps the table");
 
-        object_purge_queue::Entity::delete_many()
-            .exec(&db)
+        db.execute(Query::delete().from_table(Alias::new("object_purge_queue")))
             .await
             .expect("the queue must empty");
         migration::Migrator::down(&db, Some(1))
