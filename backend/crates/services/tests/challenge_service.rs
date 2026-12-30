@@ -29,6 +29,7 @@ use sea_orm::{
 use serde_json::{Value, json};
 use services::activity_service::{self, ActivityEvent};
 use services::challenge_service::{self as challenge, ChallengeError, MAX_TAGS_PER_CHALLENGE};
+use services::note_service;
 use services::tag_service::{self, TagSetError};
 use services::workspace_service::WorkspaceError;
 use uuid::Uuid;
@@ -630,6 +631,67 @@ async fn a_member_does_not_delete_the_notes_of_others() {
             "got {refused:?}"
         );
     }
+}
+
+/// Every operation says how many notes the challenge has, and its own only.
+/// Many at once are counted in one call; one without any is left out.
+#[tokio::test]
+async fn a_challenge_says_how_many_notes_it_has() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let (ws, by) = (w.workspace, w.member);
+    let made = create(&db, ws, by, "Noted").await;
+    assert_eq!(made.note_count, 0);
+    let busy = create(&db, ws, by, "Busier").await;
+    for (challenge, notes) in [(made.id, 2), (busy.id, 3)] {
+        for _ in 0..notes {
+            insert_note(&db, challenge, Some(w.member2)).await;
+        }
+    }
+
+    let slug = made.slug.as_str();
+    for (what, response) in [
+        ("get", challenge::get_challenge(&db, ws, by, slug).await),
+        (
+            "update",
+            challenge::update_challenge(&db, ws, by, slug, patch(json!({"points": 7}))).await,
+        ),
+        (
+            "status",
+            challenge::set_status(&db, ws, by, slug, OpenStatus::Blocked).await,
+        ),
+        ("solve", challenge::solve_challenge(&db, ws, by, slug).await),
+        (
+            "unsolve",
+            challenge::unsolve_challenge(&db, ws, by, slug).await,
+        ),
+        ("assign", challenge::assign(&db, ws, by, slug, by).await),
+        ("unassign", challenge::unassign(&db, ws, by, slug, by).await),
+        ("tags", challenge::set_tags(&db, ws, by, slug, &[]).await),
+    ] {
+        assert_eq!(response.expect(what).note_count, 2, "{what}");
+    }
+
+    let empty = create(&db, ws, by, "Empty").await;
+    let page = challenges::Entity::find()
+        .filter(challenges::Column::WorkspaceId.eq(ws))
+        .all(&db)
+        .await
+        .expect("readable");
+    assert_eq!(page.len(), 3);
+    let counts = note_service::count_notes(&db, &page)
+        .await
+        .expect("counted");
+    assert_eq!(
+        (
+            counts.get(&made.id),
+            counts.get(&busy.id),
+            counts.get(&empty.id)
+        ),
+        (Some(&2), Some(&3), None)
+    );
+    let of_none = note_service::count_notes(&db, &[]).await.expect("counted");
+    assert!(of_none.is_empty());
 }
 
 /// A Member takes back only their own solve; an Admin takes back anyone's,

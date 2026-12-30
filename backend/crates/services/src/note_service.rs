@@ -135,6 +135,33 @@ fn body_of(raw: String) -> Result<String, NoteError> {
     Ok(raw)
 }
 
+/// How many notes each of `challenges` has, in one query however many they
+/// are; one that has none is absent, and reads as 0.
+///
+/// Checks no access, which is why it takes challenges and not ids: whoever
+/// holds one has read it through an operation that does.
+pub async fn count_notes<C: ConnectionTrait>(
+    conn: &C,
+    challenges: &[challenges::Model],
+) -> Result<HashMap<Uuid, u64>, DbErr> {
+    let counts: Vec<(Uuid, i64)> = challenge_notes::Entity::find()
+        .select_only()
+        .column(challenge_notes::Column::ChallengeId)
+        .column_as(challenge_notes::Column::Id.count(), "count")
+        .filter(
+            challenge_notes::Column::ChallengeId
+                .is_in(challenges.iter().map(|challenge| challenge.id)),
+        )
+        .group_by(challenge_notes::Column::ChallengeId)
+        .into_tuple()
+        .all(conn)
+        .await?;
+    Ok(counts
+        .into_iter()
+        .map(|(challenge_id, count)| (challenge_id, count.unsigned_abs()))
+        .collect())
+}
+
 /// Who wrote each note of a challenge, one entry a note, `None` once the
 /// account is gone. For its deletion, under the challenge's lock.
 pub(crate) async fn note_authors(

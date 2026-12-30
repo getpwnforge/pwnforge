@@ -346,15 +346,18 @@ async fn load_tags<C: ConnectionTrait>(
 struct Relations {
     assignees: Vec<ChallengeAssignee>,
     tags: Vec<tags::Model>,
+    note_count: u64,
 }
 
 async fn load_relations<C: ConnectionTrait>(
     conn: &C,
-    challenge_id: Uuid,
+    challenge: &challenges::Model,
 ) -> Result<Relations, DbErr> {
+    let counts = note_service::count_notes(conn, std::slice::from_ref(challenge)).await?;
     Ok(Relations {
-        assignees: load_assignees(conn, challenge_id).await?,
-        tags: load_tags(conn, challenge_id).await?,
+        assignees: load_assignees(conn, challenge.id).await?,
+        tags: load_tags(conn, challenge.id).await?,
+        note_count: counts.get(&challenge.id).copied().unwrap_or_default(),
     })
 }
 
@@ -364,8 +367,12 @@ fn respond(
     relations: Relations,
 ) -> Result<ChallengeResponse, ChallengeError> {
     let id = model.id;
-    let Relations { assignees, tags } = relations;
-    ChallengeResponse::try_from_model(model, workspace, assignees, tags)
+    let Relations {
+        assignees,
+        tags,
+        note_count,
+    } = relations;
+    ChallengeResponse::try_from_model(model, workspace, assignees, tags, note_count)
         .ok_or(ChallengeError::DataIntegrity(id))
 }
 
@@ -517,6 +524,7 @@ pub async fn create_challenge(
     let nothing_yet = Relations {
         assignees: Vec::new(),
         tags: Vec::new(),
+        note_count: 0,
     };
     respond(created, &writer.workspace, nothing_yet)
 }
@@ -534,7 +542,7 @@ pub async fn get_challenge(
         .one(db)
         .await?
         .ok_or(ChallengeError::ChallengeNotFound)?;
-    let relations = load_relations(db, challenge.id).await?;
+    let relations = load_relations(db, &challenge).await?;
     respond(challenge, &workspace, relations)
 }
 
@@ -621,7 +629,7 @@ pub async fn update_challenge(
         updated
     };
 
-    let relations = load_relations(&txn, challenge.id).await?;
+    let relations = load_relations(&txn, &challenge).await?;
     txn.commit().await?;
     respond(challenge, &writer.workspace, relations)
 }
@@ -728,7 +736,7 @@ pub async fn set_status(
         updated
     };
 
-    let relations = load_relations(&txn, challenge.id).await?;
+    let relations = load_relations(&txn, &challenge).await?;
     txn.commit().await?;
     respond(challenge, &writer.workspace, relations)
 }
@@ -775,7 +783,7 @@ pub async fn solve_challenge(
     )
     .await?;
 
-    let relations = load_relations(&txn, solved.id).await?;
+    let relations = load_relations(&txn, &solved).await?;
     txn.commit().await?;
     respond(solved, &writer.workspace, relations)
 }
@@ -825,7 +833,7 @@ pub async fn unsolve_challenge(
     )
     .await?;
 
-    let relations = load_relations(&txn, unsolved.id).await?;
+    let relations = load_relations(&txn, &unsolved).await?;
     txn.commit().await?;
     respond(unsolved, &writer.workspace, relations)
 }
@@ -884,7 +892,7 @@ pub async fn assign(
         .await?;
     }
 
-    let relations = load_relations(&txn, challenge.id).await?;
+    let relations = load_relations(&txn, &challenge).await?;
     txn.commit().await?;
     respond(challenge, &writer.workspace, relations)
 }
@@ -922,7 +930,7 @@ pub async fn unassign(
         .await?;
     }
 
-    let relations = load_relations(&txn, challenge.id).await?;
+    let relations = load_relations(&txn, &challenge).await?;
     txn.commit().await?;
     respond(challenge, &writer.workspace, relations)
 }
@@ -1001,7 +1009,7 @@ pub async fn set_tags(
         updated
     };
 
-    let relations = load_relations(&txn, challenge.id).await?;
+    let relations = load_relations(&txn, &challenge).await?;
     txn.commit().await?;
     respond(challenge, &writer.workspace, relations)
 }
