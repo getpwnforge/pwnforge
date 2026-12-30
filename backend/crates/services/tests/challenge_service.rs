@@ -1,7 +1,7 @@
 //! `challenge_service` against Postgres: who may do what, the archived and
 //! end-of-event rules, the solve state machine, the flag kept with a solve,
-//! input checks, assignments, the notes a deletion takes along, the feed, atomicity, and the races the
-//! row locks settle.
+//! input checks, assignments, the notes and files a deletion takes along, the feed,
+//! atomicity, and the races the row locks settle.
 //!
 //! Runs against the shared test database, except the tests that need a trigger
 //! no other may see, which get a throwaway database. Every row is
@@ -16,8 +16,9 @@ use domain::dto::challenge::{
 use domain::dto::team::TeamRole;
 use domain::dto::workspace::Membership;
 use domain::entities::{
-    activity_log, categories, challenge_assignments, challenge_note_tags, challenge_notes,
-    challenge_tags, challenges, tags, team_members, teams, users, workspace_members, workspaces,
+    activity_log, categories, challenge_assignments, challenge_attachments, challenge_note_tags,
+    challenge_notes, challenge_tags, challenges, tags, team_members, teams, users,
+    workspace_members, workspaces,
 };
 use domain::flag::{FlagInput, InvalidFlag};
 use migration::MigratorTrait;
@@ -29,10 +30,12 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 use services::activity_service::{self, ActivityEvent};
+use services::attachment_service;
 use services::challenge_service::{self as challenge, ChallengeError, MAX_TAGS_PER_CHALLENGE};
 use services::flag_cipher::{FlagKeys, MasterKey};
 use services::log_error::brief;
 use services::note_service;
+use services::storage_service::{ObjectStore, S3Store};
 use services::tag_service::{self, TagSetError};
 use services::workspace_service::WorkspaceError;
 use uuid::Uuid;
@@ -45,13 +48,20 @@ mod logs;
 mod scratch;
 #[path = "common/shared.rs"]
 mod shared;
+#[path = "common/storage.rs"]
+mod storage;
 
 use lock_waits::{backend_pid, reaches_lock, single_connection};
 use logs::Logs;
 use scratch::in_scratch_database;
+use storage::storage_config;
 
 fn url() -> String {
     test_env::database_url()
+}
+
+fn store() -> ObjectStore {
+    ObjectStore::S3(S3Store::new(&storage_config()))
 }
 
 async fn connect() -> DatabaseConnection {
@@ -389,6 +399,29 @@ async fn insert_note<C: ConnectionTrait>(db: &C, challenge: Uuid, author: Option
     .id
 }
 
+/// The row of a file, without its object.
+async fn insert_file<C: ConnectionTrait>(
+    db: &C,
+    workspace: Uuid,
+    challenge: Uuid,
+    uploader: Option<Uuid>,
+) -> Uuid {
+    challenge_attachments::ActiveModel {
+        workspace_id: Set(workspace),
+        challenge_id: Set(challenge),
+        uploader_id: Set(uploader),
+        filename: Set("chall.zip".to_owned()),
+        content_type: Set("application/zip".to_owned()),
+        size_bytes: Set(4),
+        sha256: Set(vec![0; 32]),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("the fixture file must insert")
+    .id
+}
+
 /// The slugs a response shows, in its order.
 fn slugs(response: &ChallengeResponse) -> Vec<&str> {
     response.tags.iter().map(|tag| tag.slug.as_str()).collect()
@@ -522,7 +555,7 @@ async fn attempt(
                 Ok(created) => created.slug,
                 Err(_) => slug,
             };
-            challenge::delete_challenge(db, workspace, actor, &own)
+            challenge::delete_challenge(db, &store(), workspace, actor, &own)
                 .await
                 .map(drop)
         }
@@ -596,11 +629,13 @@ async fn a_member_deletes_only_their_own_challenges() {
 
     let theirs = create(&db, w.workspace, w.member2, "Theirs").await;
     assert_eq!(
-        outcome(challenge::delete_challenge(&db, w.workspace, w.member, &theirs.slug).await),
+        outcome(
+            challenge::delete_challenge(&db, &store(), w.workspace, w.member, &theirs.slug).await
+        ),
         Outcome::Forbidden,
         "a member cannot delete another member's challenge"
     );
-    challenge::delete_challenge(&db, w.workspace, w.admin, &theirs.slug)
+    challenge::delete_challenge(&db, &store(), w.workspace, w.admin, &theirs.slug)
         .await
         .expect("an admin deletes any challenge");
 
@@ -614,11 +649,13 @@ async fn a_member_deletes_only_their_own_challenges() {
     .await
     .expect("the creator's account goes");
     assert_eq!(
-        outcome(challenge::delete_challenge(&db, w.workspace, w.member2, &orphan.slug).await),
+        outcome(
+            challenge::delete_challenge(&db, &store(), w.workspace, w.member2, &orphan.slug).await
+        ),
         Outcome::Forbidden,
         "with the creator gone, no member owns it"
     );
-    challenge::delete_challenge(&db, w.workspace, w.captain, &orphan.slug)
+    challenge::delete_challenge(&db, &store(), w.workspace, w.captain, &orphan.slug)
         .await
         .expect("the captain deletes it");
 }
@@ -636,8 +673,9 @@ async fn a_member_does_not_delete_the_notes_of_others() {
         ..Default::default()
     };
     let w = world(&db, ends_later).await;
-    let delete =
-        async |actor, slug: &str| challenge::delete_challenge(&db, w.workspace, actor, slug).await;
+    let delete = async |actor, slug: &str| {
+        challenge::delete_challenge(&db, &store(), w.workspace, actor, slug).await
+    };
     let last_payload = async |id| events(&db, id).await.pop().expect("a line").1;
 
     let own = create(&db, w.workspace, w.member, "Own").await;
@@ -689,19 +727,78 @@ async fn a_member_does_not_delete_the_notes_of_others() {
     }
 }
 
-/// Every operation says how many notes the challenge has, and its own only.
-/// Many at once are counted in one call; one without any is left out.
+/// The same for the files, which come after the notes and before the solve.
 #[tokio::test]
-async fn a_challenge_says_how_many_notes_it_has() {
+async fn a_member_does_not_delete_the_files_of_others() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let ws = w.workspace;
+    let delete =
+        async |actor, slug: &str| challenge::delete_challenge(&db, &store(), ws, actor, slug).await;
+    let last_payload = async |id| events(&db, id).await.pop().expect("a line").1;
+
+    let own = create(&db, ws, w.member, "Own files").await;
+    for _ in 0..2 {
+        insert_file(&db, ws, own.id, Some(w.member)).await;
+    }
+    delete(w.member, &own.slug)
+        .await
+        .expect("their own files do not stop them");
+    assert_eq!(last_payload(own.id).await["attachments"], 2);
+
+    for uploader in [Some(w.member2), Some(w.admin), None] {
+        let made = create(&db, ws, w.member, "Shared files").await;
+        insert_file(&db, ws, made.id, Some(w.member)).await;
+        let theirs = insert_file(&db, ws, made.id, uploader).await;
+        solve(&db, ws, w.member2, &made.slug).await.expect("solved");
+        let before = events(&db, made.id).await;
+
+        let refused = delete(w.member, &made.slug).await;
+        assert!(
+            matches!(refused, Err(ChallengeError::AttachmentsOfOthers)),
+            "a file of {uploader:?}: {refused:?}"
+        );
+        assert_eq!(events(&db, made.id).await, before);
+        let kept = challenge_attachments::Entity::find_by_id(theirs)
+            .one(&db)
+            .await;
+        assert!(kept.expect("readable").is_some(), "the file is still there");
+
+        let note = insert_note(&db, made.id, Some(w.member2)).await;
+        let refused = delete(w.member, &made.slug).await;
+        assert!(
+            matches!(refused, Err(ChallengeError::NotesOfOthers)),
+            "the notes come first: {refused:?}"
+        );
+        challenge_notes::Entity::delete_by_id(note)
+            .exec(&db)
+            .await
+            .expect("deleted");
+
+        delete(w.admin, &made.slug)
+            .await
+            .expect("an admin deletes it all the same");
+        assert_eq!(last_payload(made.id).await["attachments"], 2);
+    }
+}
+
+/// Every operation says how many notes and files the challenge has, and its
+/// own only. Many at once are counted in one call; one without any is left
+/// out.
+#[tokio::test]
+async fn a_challenge_says_how_many_notes_and_files_it_has() {
     let db = connect().await;
     let w = world(&db, Settings::default()).await;
     let (ws, by) = (w.workspace, w.member);
     let made = create(&db, ws, by, "Noted").await;
-    assert_eq!(made.note_count, 0);
+    assert_eq!((made.note_count, made.attachment_count), (0, 0));
     let busy = create(&db, ws, by, "Busier").await;
     for (challenge, notes) in [(made.id, 2), (busy.id, 3)] {
         for _ in 0..notes {
             insert_note(&db, challenge, Some(w.member2)).await;
+        }
+        for _ in 0..=notes {
+            insert_file(&db, ws, challenge, Some(w.member2)).await;
         }
     }
 
@@ -725,7 +822,8 @@ async fn a_challenge_says_how_many_notes_it_has() {
         ("unassign", challenge::unassign(&db, ws, by, slug, by).await),
         ("tags", challenge::set_tags(&db, ws, by, slug, &[]).await),
     ] {
-        assert_eq!(response.expect(what).note_count, 2, "{what}");
+        let shown = response.expect(what);
+        assert_eq!((shown.note_count, shown.attachment_count), (2, 3), "{what}");
     }
 
     let empty = create(&db, ws, by, "Empty").await;
@@ -745,6 +843,17 @@ async fn a_challenge_says_how_many_notes_it_has() {
             counts.get(&empty.id)
         ),
         (Some(&2), Some(&3), None)
+    );
+    let counts = attachment_service::count_attachments(&db, &page)
+        .await
+        .expect("counted");
+    assert_eq!(
+        (
+            counts.get(&made.id),
+            counts.get(&busy.id),
+            counts.get(&empty.id)
+        ),
+        (Some(&3), Some(&4), None)
     );
     let of_none = note_service::count_notes(&db, &[]).await.expect("counted");
     assert!(of_none.is_empty());
@@ -891,7 +1000,7 @@ async fn an_archived_workspace_refuses_every_write() {
         ),
         (
             "delete",
-            challenge::delete_challenge(&db, ws, by, &open.slug).await,
+            challenge::delete_challenge(&db, &store(), ws, by, &open.slug).await,
         ),
     ];
     for (op, result) in refused {
@@ -973,8 +1082,14 @@ async fn refusals_come_in_the_documented_order() {
         ),
         (
             "delete",
-            challenge::delete_challenge(&db, locked.workspace, locked.captain, "no-such-challenge")
-                .await,
+            challenge::delete_challenge(
+                &db,
+                &store(),
+                locked.workspace,
+                locked.captain,
+                "no-such-challenge",
+            )
+            .await,
         ),
     ] {
         assert!(
@@ -1068,7 +1183,7 @@ async fn after_the_end_metadata_writes_are_locked() {
         ),
         (
             "delete",
-            challenge::delete_challenge(&db, ws, by, &before.slug).await,
+            challenge::delete_challenge(&db, &store(), ws, by, &before.slug).await,
         ),
     ];
     for (op, result) in locked {
@@ -1143,7 +1258,7 @@ async fn with_the_lock_off_nothing_is_locked() {
     )
     .await
     .expect("update");
-    challenge::delete_challenge(&db, w.workspace, w.captain, &made.slug)
+    challenge::delete_challenge(&db, &store(), w.workspace, w.captain, &made.slug)
         .await
         .expect("delete");
 }
@@ -1594,8 +1709,9 @@ async fn a_flag_is_in_no_log() {
 async fn a_member_does_not_delete_a_solve_of_someone_else() {
     let db = connect().await;
     let w = world(&db, Settings::default()).await;
-    let delete =
-        async |actor, slug: &str| challenge::delete_challenge(&db, w.workspace, actor, slug).await;
+    let delete = async |actor, slug: &str| {
+        challenge::delete_challenge(&db, &store(), w.workspace, actor, slug).await
+    };
 
     for flag in [None, Some("CTF{x}")] {
         let solve_as = async |actor, slug: &str| match flag {
@@ -1906,7 +2022,7 @@ async fn nul_in_a_category_or_a_slug_names_nothing() {
         ),
         (
             "delete",
-            challenge::delete_challenge(&db, ws, by, slug).await,
+            challenge::delete_challenge(&db, &store(), ws, by, slug).await,
         ),
     ];
     for (op, result) in attempts {
@@ -2211,7 +2327,7 @@ async fn every_write_records_one_event() {
     challenge::set_tags(&db, ws, by, slug, &[tag])
         .await
         .expect("tags");
-    challenge::delete_challenge(&db, ws, by, slug)
+    challenge::delete_challenge(&db, &store(), ws, by, slug)
         .await
         .expect("delete");
 
@@ -2234,7 +2350,7 @@ async fn every_write_records_one_event() {
         ("challenge.updated", json!({"fields": ["tags"]})),
         (
             "challenge.deleted",
-            json!({"name": "Feed 2", "category": "pwn", "notes": 0}),
+            json!({"name": "Feed 2", "category": "pwn", "notes": 0, "attachments": 0}),
         ),
     ];
     assert_eq!(feed.len(), expected.len(), "{feed:?}");
@@ -2409,7 +2525,7 @@ async fn a_challenge_is_reached_only_through_its_workspace() {
         ),
         (
             "delete",
-            challenge::delete_challenge(&db, ws, by, slug).await,
+            challenge::delete_challenge(&db, &store(), ws, by, slug).await,
         ),
     ];
     for (op, result) in attempts {
@@ -2527,7 +2643,7 @@ async fn a_deletion_racing_an_assignment_takes_it_along() {
     let writer_pid = backend_pid(&writer).await;
     let (workspace, captain, slug) = (w.workspace, w.captain, made.slug.clone());
     let deletion = tokio::spawn(async move {
-        challenge::delete_challenge(&writer, workspace, captain, &slug).await
+        challenge::delete_challenge(&writer, &store(), workspace, captain, &slug).await
     });
     assert!(
         reaches_lock(&db, writer_pid, || deletion.is_finished()).await,
@@ -2567,7 +2683,7 @@ async fn a_deletion_racing_a_note_of_someone_else_sees_it() {
     let writer_pid = backend_pid(&writer).await;
     let (workspace, member, slug) = (w.workspace, w.member, made.slug.clone());
     let deletion = tokio::spawn(async move {
-        challenge::delete_challenge(&writer, workspace, member, &slug).await
+        challenge::delete_challenge(&writer, &store(), workspace, member, &slug).await
     });
     assert!(
         reaches_lock(&db, writer_pid, || deletion.is_finished()).await,
@@ -2582,6 +2698,44 @@ async fn a_deletion_racing_a_note_of_someone_else_sees_it() {
     );
     let kept = challenge_notes::Entity::find_by_id(note).one(&db).await;
     assert!(kept.expect("readable").is_some(), "the note is still there");
+}
+
+/// The same for a file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deletion_racing_a_file_of_someone_else_sees_it() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let made = create(&db, w.workspace, w.member, "Attached, not doomed").await;
+
+    let writing = db.begin().await.expect("a transaction must open");
+    challenges::Entity::find_by_id(made.id)
+        .lock(LockType::NoKeyUpdate)
+        .one(&writing)
+        .await
+        .expect("the row must lock");
+    let file = insert_file(&writing, w.workspace, made.id, Some(w.member2)).await;
+
+    let writer = single_connection(&url()).await;
+    let writer_pid = backend_pid(&writer).await;
+    let (workspace, member, slug) = (w.workspace, w.member, made.slug.clone());
+    let deletion = tokio::spawn(async move {
+        challenge::delete_challenge(&writer, &store(), workspace, member, &slug).await
+    });
+    assert!(
+        reaches_lock(&db, writer_pid, || deletion.is_finished()).await,
+        "the deletion must wait on the file's lock"
+    );
+
+    writing.commit().await.expect("the file commits");
+    let refused = deletion.await.expect("the deletion must not panic");
+    assert!(
+        matches!(refused, Err(ChallengeError::AttachmentsOfOthers)),
+        "got {refused:?}"
+    );
+    let kept = challenge_attachments::Entity::find_by_id(file)
+        .one(&db)
+        .await;
+    assert!(kept.expect("readable").is_some(), "the file is still there");
 }
 
 /// A deletion that waited for a solve sees it, and is refused: looked at
@@ -2608,7 +2762,7 @@ async fn a_deletion_racing_a_solve_of_someone_else_sees_it() {
     let writer_pid = backend_pid(&writer).await;
     let (workspace, member, slug) = (w.workspace, w.member, made.slug.clone());
     let deletion = tokio::spawn(async move {
-        challenge::delete_challenge(&writer, workspace, member, &slug).await
+        challenge::delete_challenge(&writer, &store(), workspace, member, &slug).await
     });
     assert!(
         reaches_lock(&db, writer_pid, || deletion.is_finished()).await,
@@ -3305,10 +3459,9 @@ async fn a_tag_and_a_challenge_deleted_at_once_do_not_deadlock() {
             .expect("the session must be set up");
         let pid = backend_pid(&writer).await;
         let slug = made.slug.clone();
-        let of_challenge =
-            tokio::spawn(
-                async move { challenge::delete_challenge(&writer, ws, owner, &slug).await },
-            );
+        let of_challenge = tokio::spawn(async move {
+            challenge::delete_challenge(&writer, &store(), ws, owner, &slug).await
+        });
         assert!(
             reaches_lock(&db, pid, || of_challenge.is_finished()).await,
             "the deletion of the challenge must stop at the gate"
@@ -3375,7 +3528,9 @@ async fn the_locks_are_taken_in_an_order_that_makes_no_cycle() {
     let pid = backend_pid(&writer).await;
     let slug = made.slug.clone();
     let of_challenge =
-        tokio::spawn(async move { challenge::delete_challenge(&writer, ws, by, &slug).await });
+        tokio::spawn(
+            async move { challenge::delete_challenge(&writer, &store(), ws, by, &slug).await },
+        );
     assert!(
         reaches_lock(&db, pid, || of_challenge.is_finished()).await,
         "the deletion of the challenge must wait for it"

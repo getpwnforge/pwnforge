@@ -46,7 +46,8 @@ use http_body::Body;
 use sea_orm::sea_query::{Alias, Expr, ExprTrait, Func, Query, SelectStatement};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseConnection,
-    DatabaseTransaction, DbErr, EntityTrait, QueryFilter, QueryOrder, TransactionTrait,
+    DatabaseTransaction, DbErr, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
+    TransactionTrait,
 };
 use uuid::Uuid;
 
@@ -381,6 +382,48 @@ impl Upload {
         txn.commit().await?;
         Ok(AttachmentResponse::new(attachment, uploader))
     }
+}
+
+/// How many files each of `challenges` has, in one query however many they
+/// are; one that has none is absent, and reads as 0. Uploads in progress are
+/// not counted.
+///
+/// Checks no access, which is why it takes challenges and not ids: whoever
+/// holds one has read it through an operation that does.
+pub async fn count_attachments<C: ConnectionTrait>(
+    conn: &C,
+    challenges: &[challenges::Model],
+) -> Result<HashMap<Uuid, u64>, DbErr> {
+    use challenge_attachments::Column;
+    let counts: Vec<(Uuid, i64)> = challenge_attachments::Entity::find()
+        .select_only()
+        .column(Column::ChallengeId)
+        .column_as(Column::Id.count(), "count")
+        .filter(Column::ChallengeId.is_in(challenges.iter().map(|challenge| challenge.id)))
+        .group_by(Column::ChallengeId)
+        .into_tuple()
+        .all(conn)
+        .await?;
+    Ok(counts
+        .into_iter()
+        .map(|(challenge_id, count)| (challenge_id, count.unsigned_abs()))
+        .collect())
+}
+
+/// Who sent each file of a challenge, one entry a file, `None` once the
+/// account is gone. For its deletion, under the challenge's lock.
+pub(crate) async fn attachment_uploaders(
+    txn: &DatabaseTransaction,
+    challenge_id: Uuid,
+) -> Result<Vec<Option<Uuid>>, DbErr> {
+    use challenge_attachments::Column;
+    challenge_attachments::Entity::find()
+        .select_only()
+        .column(Column::UploaderId)
+        .filter(Column::ChallengeId.eq(challenge_id))
+        .into_tuple()
+        .all(txn)
+        .await
 }
 
 /// Who sent these files, by id. One whose account is gone is absent.

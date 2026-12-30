@@ -23,6 +23,7 @@ use services::background::Shutdown;
 use services::challenge_service as challenge;
 use services::flag_cipher::{FlagKeys, KeyId};
 use services::flag_service::{self, ForgetError, KeyCheckError, Resealed};
+use services::storage_service::{ObjectStore, S3Store};
 use uuid::Uuid;
 
 #[path = "common/fixtures.rs"]
@@ -35,6 +36,8 @@ mod lock_waits;
 mod logs;
 #[path = "common/scratch.rs"]
 mod scratch;
+#[path = "common/storage.rs"]
+mod storage;
 
 use fixtures::{insert_user, insert_workspace};
 use flags::{FIRST, SECOND, insert_flag, keys};
@@ -334,6 +337,10 @@ enum Meanwhile {
     Delete,
 }
 
+fn store() -> ObjectStore {
+    ObjectStore::S3(S3Store::new(&storage::storage_config()))
+}
+
 async fn apply(op: Meanwhile, db: DatabaseConnection, ws: Uuid, by: Uuid, slug: String) {
     match op {
         Meanwhile::Correct => {
@@ -344,7 +351,7 @@ async fn apply(op: Meanwhile, db: DatabaseConnection, ws: Uuid, by: Uuid, slug: 
         Meanwhile::Unsolve => challenge::unsolve_challenge(&db, ws, by, &slug)
             .await
             .map(drop),
-        Meanwhile::Delete => challenge::delete_challenge(&db, ws, by, &slug).await,
+        Meanwhile::Delete => challenge::delete_challenge(&db, &store(), ws, by, &slug).await,
     }
     .unwrap_or_else(|error| panic!("{op:?}: {error:?}"));
 }

@@ -31,8 +31,8 @@
 use crate::background::Shutdown;
 use crate::log_error::brief;
 use crate::storage_service::{
-    AvatarKind, Bucket, ObjectStore, StorageError, attachment_key, attachment_workspace_prefix,
-    avatar_prefix, avatar_version_prefix,
+    AvatarKind, Bucket, ObjectStore, StorageError, attachment_challenge_prefix, attachment_key,
+    attachment_workspace_prefix, avatar_prefix, avatar_version_prefix,
 };
 use chrono::Utc;
 use domain::entities::object_purge_queue;
@@ -133,6 +133,17 @@ impl ObjectsToPurge {
             targets: vec![PurgeTarget::Key {
                 bucket: Bucket::Attachments,
                 key: attachment_key(workspace_id, challenge_id, attachment_id),
+            }],
+        }
+    }
+
+    /// Every attachment of one challenge. One still being sent is queued on its
+    /// own, so whatever it writes after this does not stay.
+    pub fn challenge(workspace_id: Uuid, challenge_id: Uuid) -> Self {
+        Self {
+            targets: vec![PurgeTarget::Prefix {
+                bucket: Bucket::Attachments,
+                prefix: attachment_challenge_prefix(workspace_id, challenge_id),
             }],
         }
     }

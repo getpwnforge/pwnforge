@@ -235,6 +235,8 @@ pub struct ChallengeResponse {
     pub tags: Vec<TagResponse>,
     /// How many notes it has.
     pub note_count: u64,
+    /// How many files are attached to it.
+    pub attachment_count: u64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -253,6 +255,7 @@ impl ChallengeResponse {
         assignees: Vec<ChallengeAssignee>,
         tags: Vec<tags::Model>,
         note_count: u64,
+        attachment_count: u64,
     ) -> Option<Self> {
         // Exhaustive on purpose: a column added to the table stops this from
         // compiling until someone decides whether it may be shown. The flag
@@ -309,6 +312,7 @@ impl ChallengeResponse {
             assignees,
             tags: TagResponse::all_of(tags, workspace)?,
             note_count,
+            attachment_count,
             created_at,
             updated_at: updated_at.into(),
         })
@@ -417,6 +421,7 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
                 0,
+                0,
             )
             .expect("a valid row converts");
             serde_json::to_value(&response).expect("the response serializes")
@@ -493,7 +498,14 @@ mod tests {
         let mut corrupt = model();
         corrupt.status = "stuck".to_owned();
         assert_eq!(
-            ChallengeResponse::try_from_model(corrupt, &workspace(None), Vec::new(), Vec::new(), 0),
+            ChallengeResponse::try_from_model(
+                corrupt,
+                &workspace(None),
+                Vec::new(),
+                Vec::new(),
+                0,
+                0
+            ),
             None
         );
     }
@@ -505,7 +517,7 @@ mod tests {
         let mut elsewhere = workspace(None);
         elsewhere.id = Uuid::now_v7();
         assert_eq!(
-            ChallengeResponse::try_from_model(model(), &elsewhere, Vec::new(), Vec::new(), 0),
+            ChallengeResponse::try_from_model(model(), &elsewhere, Vec::new(), Vec::new(), 0, 0),
             None,
             "a challenge of another workspace does not convert"
         );
@@ -515,6 +527,7 @@ mod tests {
             &workspace(Some(ended)),
             Vec::new(),
             Vec::new(),
+            0,
             0,
         )
         .expect("converts");
@@ -543,13 +556,14 @@ mod tests {
             Vec::new(),
             vec![own.clone(), system.clone()],
             0,
+            0,
         )
         .expect("both may be shown");
         assert_eq!(shown.tags, [own.clone().into(), system.into()]);
 
         let foreign = tag(Some(Uuid::now_v7()), "theirs");
         assert_eq!(
-            ChallengeResponse::try_from_model(model(), &here, Vec::new(), vec![own, foreign], 0),
+            ChallengeResponse::try_from_model(model(), &here, Vec::new(), vec![own, foreign], 0, 0),
             None
         );
     }

@@ -16,7 +16,8 @@
 //! an excluded member and an unknown id), the role (403), an archived
 //! workspace (409), the input (422), the challenge (404), the end-of-event
 //! lock on metadata (409), then what depends on the challenge: who created it,
-//! then who wrote its notes, then who solved it, for a deletion (403); its
+//! then who wrote its notes, who sent its files and who solved it, for a
+//! deletion (403); its
 //! state (409), and only then who solved it (403), for an unsolve or a flag;
 //! the assignee (404, 422) for an assignment. A creation has
 //! no challenge to find, so its lock comes right after the archive, before
@@ -60,8 +61,11 @@ use sea_orm::{
 use uuid::Uuid;
 
 use crate::activity_service::{self, ActivityEvent, ChallengeField};
+use crate::attachment_service;
 use crate::flag_cipher::{CipherError, FlagKeys};
 use crate::note_service;
+use crate::object_purge_service::{self, ObjectsToPurge};
+use crate::storage_service::ObjectStore;
 use crate::tag_service::{self, TagSetError};
 use crate::workspace_service::{self, WorkspaceError};
 use crate::{permissions_service, slug_service, url};
@@ -123,6 +127,10 @@ pub enum ChallengeError {
     /// they read those notes.
     #[error("the challenge holds notes of others")]
     NotesOfOthers,
+
+    /// 403, as `challenge_has_others_attachments`: the same for a file.
+    #[error("the challenge holds files of others")]
+    AttachmentsOfOthers,
 
     /// 403, as `challenge_solved_by_other`: a Member may delete the challenge
     /// they created, not a solve of someone else, nor one whose solver's
@@ -383,17 +391,21 @@ struct Relations {
     assignees: Vec<ChallengeAssignee>,
     tags: Vec<tags::Model>,
     note_count: u64,
+    attachment_count: u64,
 }
 
 async fn load_relations<C: ConnectionTrait>(
     conn: &C,
     challenge: &challenges::Model,
 ) -> Result<Relations, DbErr> {
-    let counts = note_service::count_notes(conn, std::slice::from_ref(challenge)).await?;
+    let one = std::slice::from_ref(challenge);
+    let notes = note_service::count_notes(conn, one).await?;
+    let attachments = attachment_service::count_attachments(conn, one).await?;
     Ok(Relations {
         assignees: load_assignees(conn, challenge.id).await?,
         tags: load_tags(conn, challenge.id).await?,
-        note_count: counts.get(&challenge.id).copied().unwrap_or_default(),
+        note_count: notes.get(&challenge.id).copied().unwrap_or_default(),
+        attachment_count: attachments.get(&challenge.id).copied().unwrap_or_default(),
     })
 }
 
@@ -407,9 +419,17 @@ fn respond(
         assignees,
         tags,
         note_count,
+        attachment_count,
     } = relations;
-    ChallengeResponse::try_from_model(model, workspace, assignees, tags, note_count)
-        .ok_or(ChallengeError::DataIntegrity(id))
+    ChallengeResponse::try_from_model(
+        model,
+        workspace,
+        assignees,
+        tags,
+        note_count,
+        attachment_count,
+    )
+    .ok_or(ChallengeError::DataIntegrity(id))
 }
 
 fn status_of(model: &challenges::Model) -> Result<ChallengeStatus, ChallengeError> {
@@ -566,6 +586,7 @@ pub async fn create_challenge(
         assignees: Vec::new(),
         tags: Vec::new(),
         note_count: 0,
+        attachment_count: 0,
     };
     respond(created, &writer.workspace, nothing_yet)
 }
@@ -672,12 +693,18 @@ pub async fn update_challenge(
 
 /// Deletes a challenge and everything hanging off it. An Admin and up may
 /// delete any; a Member only one they created, so not one whose creator's
-/// account is gone, and only while every note on it and its solve are their
-/// own: one whose author's or solver's account is gone is someone else's. A
-/// solve of someone else counts with or without a flag. Locked with the metadata once
-/// the event has ended. The feed says how many notes went with it.
+/// account is gone, and only while every note and file on it and its solve are
+/// their own: one whose author's, sender's or solver's account is gone is
+/// someone else's. A solve of someone else counts with or without a flag, and
+/// a file being sent does not: it is not there yet, and its upload ends on a
+/// 404. Locked with the metadata once the event has ended. The feed says how
+/// many notes and files went with it.
+///
+/// The files go after the commit, whatever the store answers: see
+/// `object_purge_service`.
 pub async fn delete_challenge(
     db: &DatabaseConnection,
+    store: &ObjectStore,
     workspace_id: Uuid,
     actor_id: Uuid,
     slug: &str,
@@ -689,15 +716,19 @@ pub async fn delete_challenge(
     tag_service::lock_catalogue(&txn, workspace_id).await?;
     let (challenge, now) = locked_challenge(&txn, &writer.workspace, slug, Scope::Metadata).await?;
 
-    // Under the challenge's lock, so neither a note nor a solve comes between
-    // this and the deletion.
+    // Under the challenge's lock, so no note, file or solve comes between this
+    // and the deletion.
     let authors = note_service::note_authors(&txn, challenge.id).await?;
+    let uploaders = attachment_service::attachment_uploaders(&txn, challenge.id).await?;
     if !writer.membership.satisfies(TeamRole::Admin) {
         if challenge.created_by != Some(actor_id) {
             return Err(ChallengeError::InsufficientRole);
         }
         if authors.iter().any(|author| *author != Some(actor_id)) {
             return Err(ChallengeError::NotesOfOthers);
+        }
+        if uploaders.iter().any(|uploader| *uploader != Some(actor_id)) {
+            return Err(ChallengeError::AttachmentsOfOthers);
         }
         if status_of(&challenge)? == ChallengeStatus::Solved
             && challenge.solved_by != Some(actor_id)
@@ -709,9 +740,9 @@ pub async fn delete_challenge(
     challenges::Entity::delete_by_id(challenge.id)
         .exec(&txn)
         .await?;
-    // Phase 4.5 queues the `{workspace_id}/{challenge_id}/` prefix of the
-    // attachments bucket here, before the commit, and purges it after, as
-    // `workspace_service::delete_workspace` does with its own objects.
+    let objects = ObjectsToPurge::challenge(workspace_id, challenge.id)
+        .enqueue(&txn)
+        .await?;
 
     activity_service::record(
         &txn,
@@ -723,11 +754,13 @@ pub async fn delete_challenge(
             name: challenge.name,
             category: challenge.category,
             notes: authors.len() as u64,
+            attachments: uploaders.len() as u64,
         },
     )
     .await?;
 
     txn.commit().await?;
+    object_purge_service::purge(db, store, objects).await;
     Ok(())
 }
 

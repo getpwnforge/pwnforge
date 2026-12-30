@@ -35,7 +35,7 @@ use services::log_error::brief;
 use services::object_purge_service::UploadReservation;
 use services::storage_service::{Bucket, ObjectStore, S3Store, StorageError, attachment_key};
 use services::transfer::{ChannelBody, Pace, TransferError, channel_body};
-use services::workspace_service::WorkspaceError;
+use services::workspace_service::{self, WorkspaceError};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -1155,6 +1155,89 @@ async fn a_deletion_does_not_wait_for_the_store() {
     let key = attachment_key(ws, w.challenge, file.id);
     assert_eq!((&*row.target, &row.path), ("key", &key));
     assert_eq!((row.attempts, row.reserved_bytes), (1, None));
+}
+
+/// A challenge and a workspace go with their files, whatever the store
+/// answers: what it refuses to delete is queued, as one prefix. A file being
+/// sent meanwhile finds no challenge, and leaves no object either.
+#[tokio::test]
+async fn files_go_with_their_challenge_and_their_workspace() {
+    let db = connect().await;
+    for (what, store_then) in [("store up", store()), ("store down", refusing_store())] {
+        let up = what == "store up";
+        for whole_workspace in [false, true] {
+            let what = format!("{what}, workspace: {whole_workspace}");
+            let w = world(&db).await;
+            let ws = w.workspace;
+            let files = [
+                sent(&db, &w, w.member).await.id,
+                sent(&db, &w, w.captain).await.id,
+            ];
+            // Never recorded: an upload the process did not survive.
+            let left = attachment_key(ws, w.challenge, Uuid::now_v7());
+            store()
+                .put(Bucket::Attachments, &left, b"left".to_vec(), "x/y")
+                .await
+                .expect("stored");
+            let (_, other) = create_challenge(&db, ws, w.captain).await;
+            let elsewhere = World {
+                slug: other,
+                ..w.clone()
+            };
+            let kept = send(&db, &elsewhere, w.member, "other.bin", b"other")
+                .await
+                .expect("sent");
+            let kept = challenge_attachments::Entity::find_by_id(kept.id)
+                .one(&db)
+                .await
+                .expect("readable")
+                .expect("recorded");
+            let kept = attachment_key(ws, kept.challenge_id, kept.id);
+            let upload = begin_upload(&db, ROOMY, ws, w.member, &w.slug, new("late.bin", 4))
+                .await
+                .expect("it starts");
+
+            if whole_workspace {
+                workspace_service::delete_workspace(&db, &store_then, ws)
+                    .await
+                    .expect("deleted");
+            } else {
+                challenge_service::delete_challenge(&db, &store_then, ws, w.captain, &w.slug)
+                    .await
+                    .expect("deleted");
+            }
+            let late = upload
+                .receive(&db, &store(), whole(b"late"), Pace::DEFAULT)
+                .await;
+            let gone = if whole_workspace {
+                "workspace"
+            } else {
+                "challenge"
+            };
+            assert_eq!(outcome(&late), gone, "{what}");
+
+            let mut keys = files.map(|id| attachment_key(ws, w.challenge, id)).to_vec();
+            keys.push(left);
+            for key in &keys {
+                assert_eq!(holds(key).await, !up, "{what}");
+            }
+            assert_eq!(holds(&kept).await, !(up && whole_workspace), "{what}");
+
+            let prefix = if whole_workspace {
+                format!("{ws}/")
+            } else {
+                format!("{ws}/{}/", w.challenge)
+            };
+            let prefixes: Vec<_> = queued(&db, ws)
+                .await
+                .into_iter()
+                .filter(|row| row.target == "prefix")
+                .map(|row| (row.path, row.attempts))
+                .collect();
+            let expected = if up { vec![] } else { vec![(prefix, 1)] };
+            assert_eq!(prefixes, expected, "{what}");
+        }
+    }
 }
 
 /// Neither the name nor the content of a file reaches the logs, the errors or

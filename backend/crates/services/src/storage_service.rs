@@ -650,6 +650,11 @@ pub fn attachment_workspace_prefix(workspace_id: Uuid) -> String {
     format!("{workspace_id}/")
 }
 
+/// Every attachment of one challenge, for deleting the lot with the challenge.
+pub fn attachment_challenge_prefix(workspace_id: Uuid, challenge_id: Uuid) -> String {
+    format!("{workspace_id}/{challenge_id}/")
+}
+
 /// Key for a challenge attachment: `{workspace_id}/{challenge_id}/{attachment_id}`.
 ///
 /// Identifiers, never slugs. Slugs are mutable and S3 has no rename: renaming

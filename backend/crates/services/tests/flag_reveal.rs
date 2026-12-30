@@ -131,6 +131,10 @@ async fn reveal(
     flag_service::reveal(db, &keys, workspace, actor, slug, Some(address())).await
 }
 
+fn store() -> ObjectStore {
+    ObjectStore::S3(S3Store::new(&storage::storage_config()))
+}
+
 /// The traces, oldest first.
 async fn traces(db: &DatabaseConnection) -> Vec<flag_reveals::Model> {
     flag_reveals::Entity::find()
@@ -468,8 +472,7 @@ async fn a_deleted_account_leaves_traces_without_name_nor_address() {
         .update(&db)
         .await
         .expect("the deletion is scheduled");
-        let store = ObjectStore::S3(S3Store::new(&storage::storage_config()));
-        let outcome = admin_service::purge_scheduled_deletions(&db, &store, &Shutdown::never())
+        let outcome = admin_service::purge_scheduled_deletions(&db, &store(), &Shutdown::never())
             .await
             .expect("the purge runs");
         assert_eq!((outcome.purged, outcome.failed), (1, 0));
@@ -497,7 +500,7 @@ async fn a_trace_outlives_its_challenge_and_goes_with_the_workspace() {
         let slug = row(&db, made).await.slug;
         reveal(&db, ws, owner, &slug).await.expect("reads");
 
-        challenge::delete_challenge(&db, ws, owner, &slug)
+        challenge::delete_challenge(&db, &store(), ws, owner, &slug)
             .await
             .expect("deletes");
         assert_eq!(traces(&db).await[0].challenge_id, made);

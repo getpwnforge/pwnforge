@@ -87,12 +87,14 @@ pub enum ActivityEvent {
         user_id: Uuid,
     },
     /// What the challenge was called, since the row is gone, and how many
-    /// notes went with it: they get no line of their own.
+    /// notes and files went with it: they get no line of their own. A line
+    /// older than the files has no `attachments`, which reads as none.
     ChallengeDeleted {
         challenge_id: Uuid,
         name: String,
         category: String,
         notes: u64,
+        attachments: u64,
     },
     TagCreated {
         tag_id: Uuid,
@@ -146,6 +148,7 @@ struct DeletedChallenge<'a> {
     name: &'a str,
     category: &'a str,
     notes: u64,
+    attachments: u64,
 }
 
 #[derive(Serialize)]
@@ -264,11 +267,13 @@ impl ActivityEvent {
                 name,
                 category,
                 notes,
+                attachments,
                 ..
             } => serde_json::to_value(DeletedChallenge {
                 name,
                 category,
                 notes: *notes,
+                attachments: *attachments,
             }),
             ActivityEvent::ChallengeUpdated { fields, .. } => {
                 serde_json::to_value(Fields { fields })
@@ -445,9 +450,10 @@ mod tests {
                     name: "Baby ROP".to_owned(),
                     category: "pwn".to_owned(),
                     notes: 4,
+                    attachments: 2,
                 },
                 "challenge.deleted",
-                json!({"name": "Baby ROP", "category": "pwn", "notes": 4}),
+                json!({"name": "Baby ROP", "category": "pwn", "notes": 4, "attachments": 2}),
             ),
             (
                 ActivityEvent::TagCreated {
