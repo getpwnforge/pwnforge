@@ -6,6 +6,10 @@
 //! it cleared, so a later upload survives its retry, and a team deletion
 //! takes its workspaces' attachments.
 //!
+//! An upload queues its object before sending it. What becomes of the row and
+//! of the object is checked for each way it can end: recorded, failed, killed,
+//! too late, and a commit whose answer was lost.
+//!
 //! Every test works in a throwaway database, so the retry pass sees no row
 //! but its own. The objects go to the buckets the backend is configured
 //! with, under ids no other test uses.
@@ -19,7 +23,7 @@ use sea_orm::{
 };
 use services::avatar_service;
 use services::background::Shutdown;
-use services::object_purge_service::{self, ObjectsToPurge, RetryOutcome};
+use services::object_purge_service::{self, ObjectsToPurge, RetryOutcome, UploadReservation};
 use services::storage_service::{
     AvatarKind, AvatarSize, Bucket, ObjectStore, S3Store, StorageError, attachment_key, avatar_key,
     avatar_prefix, avatar_version_prefix,
@@ -27,11 +31,14 @@ use services::storage_service::{
 use services::{team_service, workspace_service};
 use uuid::Uuid;
 
+#[path = "common/locks.rs"]
+mod locks;
 #[path = "common/scratch.rs"]
 mod scratch;
 #[path = "common/storage.rs"]
 mod storage;
 
+use locks::{backend_pid, wait_for_blocked};
 use scratch::in_scratch_database;
 use storage::storage_config;
 
@@ -532,6 +539,192 @@ async fn deleting_a_team_takes_its_workspaces_attachments() {
             .delete(Bucket::Attachments, &kept)
             .await
             .expect("the kept attachment must be cleaned up");
+        db.close().await.ok();
+    })
+    .await;
+}
+
+const PURGED: RetryOutcome = RetryOutcome {
+    purged: 1,
+    failed: 0,
+};
+
+/// An upload that got as far as the store: its row committed, its object
+/// written.
+async fn uploaded(db: &DatabaseConnection) -> UploadReservation {
+    let txn = db.begin().await.expect("a transaction");
+    let ids = [(); 3].map(|()| Uuid::now_v7());
+    let upload = UploadReservation::open(&txn, ids[0], ids[1], ids[2], 7)
+        .await
+        .expect("the object queues");
+    txn.commit().await.expect("the commit must succeed");
+    assert_eq!(upload.key, attachment_key(ids[0], ids[1], ids[2]));
+    write_object(&upload.key).await;
+    upload
+}
+
+async fn write_object(key: &str) {
+    store()
+        .put(Bucket::Attachments, key, b"content".to_vec(), "")
+        .await
+        .expect("the object must store");
+}
+
+async fn holds(key: &str) -> bool {
+    exists(Bucket::Attachments, key).await
+}
+
+async fn due_in(db: &DatabaseConnection, minutes: i64) {
+    object_purge_queue::Entity::update_many()
+        .col_expr(
+            object_purge_queue::Column::NextAttemptAt,
+            Expr::value((Utc::now() + Duration::minutes(minutes)).fixed_offset()),
+        )
+        .exec(db)
+        .await
+        .expect("the deadline moves");
+}
+
+/// While it lasts, the row names the object, holds its bytes and is not due:
+/// a pass leaves both. Killed there, it comes due an hour later and the pass
+/// takes both.
+#[tokio::test]
+async fn an_upload_that_is_killed_leaves_no_object() {
+    in_scratch_database(|db| async move {
+        migrated(&db).await;
+        let upload = uploaded(&db).await;
+
+        let row = queue(&db).await.remove(0);
+        assert_eq!((&*row.bucket, &*row.target), ("attachments", "key"));
+        assert_eq!(row.path, upload.key);
+        assert_eq!(row.reserved_bytes, Some(7));
+        assert!(hours_from_now(row.next_attempt_at, 1), "{row:?}");
+        assert_eq!(retry(&db, &store()).await, RetryOutcome::default());
+        assert!(holds(&upload.key).await, "an upload in progress is alive");
+
+        make_due(&db).await;
+        assert_eq!(retry(&db, &store()).await, PURGED);
+        assert!(!holds(&upload.key).await);
+        assert_eq!(queued(&db).await, 0);
+        db.close().await.ok();
+    })
+    .await;
+}
+
+/// Settled well ahead of its deadline, the row goes. Close to it, or past it,
+/// it stays and the caller is told: the retry pass may have read the row and
+/// be about to delete the object. Nor is a row that is gone settled twice.
+#[tokio::test]
+async fn an_upload_is_settled_only_well_before_it_is_due() {
+    in_scratch_database(|db| async move {
+        migrated(&db).await;
+        let upload = uploaded(&db).await;
+        for (minutes, settled) in [(-1, false), (4, false), (6, true), (6, false)] {
+            due_in(&db, minutes).await;
+            let before = queued(&db).await;
+            let txn = db.begin().await.expect("a transaction");
+            let taken = upload.settle(&txn).await.expect("the row is read");
+            txn.commit().await.expect("the commit must succeed");
+            assert_eq!(taken, settled, "due in {minutes} minutes");
+            assert_eq!(queued(&db).await, before - u64::from(settled));
+        }
+        store().delete(Bucket::Attachments, &upload.key).await.ok();
+        db.close().await.ok();
+    })
+    .await;
+}
+
+/// A failure gives the bytes back and deletes the object at once. The row
+/// stays until its deadline, for an object that the store writes late; and the
+/// bytes come back even when the store refuses the deletion.
+#[tokio::test]
+async fn a_failed_upload_gives_its_bytes_back_and_is_purged_twice() {
+    in_scratch_database(|db| async move {
+        migrated(&db).await;
+        for (answers, store_now) in [(true, store()), (false, refusing_store())] {
+            let upload = uploaded(&db).await;
+            let key = upload.key.clone();
+            upload.release(&db, &store_now).await;
+
+            assert_eq!(holds(&key).await, !answers);
+            let row = queue(&db).await.remove(0);
+            assert_eq!(row.reserved_bytes, None);
+            assert!(hours_from_now(row.next_attempt_at, 1), "{row:?}");
+
+            write_object(&key).await;
+            make_due(&db).await;
+            assert_eq!(retry(&db, &store()).await, PURGED);
+            assert!(!holds(&key).await, "the late object is gone too");
+        }
+        db.close().await.ok();
+    })
+    .await;
+}
+
+/// A commit whose answer is lost looks like a failure to the upload. Whether
+/// it went through already or is still going through, the object is kept.
+#[tokio::test]
+async fn a_commit_whose_answer_was_lost_keeps_the_object() {
+    in_scratch_database(|db| async move {
+        migrated(&db).await;
+        for in_flight in [false, true] {
+            let upload = uploaded(&db).await;
+            let key = upload.key.clone();
+            let txn = db.begin().await.expect("a transaction");
+            assert!(upload.settle(&txn).await.expect("the row is read"));
+
+            if in_flight {
+                let holder = backend_pid(&txn).await;
+                let releasing = {
+                    let db = db.clone();
+                    tokio::spawn(async move { upload.release(&db, &store()).await })
+                };
+                wait_for_blocked(&db, holder, 1).await;
+                txn.commit().await.expect("the commit must succeed");
+                releasing.await.expect("the release must not panic");
+            } else {
+                txn.commit().await.expect("the commit must succeed");
+                upload.release(&db, &store()).await;
+            }
+
+            assert!(holds(&key).await, "in flight: {in_flight}");
+            store().delete(Bucket::Attachments, &key).await.ok();
+        }
+        db.close().await.ok();
+    })
+    .await;
+}
+
+/// The object of a deleted attachment, refused by the store, stays queued by
+/// its key; the retry takes it and spares its neighbour.
+#[tokio::test]
+async fn a_single_object_is_retried_by_its_key() {
+    in_scratch_database(|db| async move {
+        migrated(&db).await;
+        let [workspace, challenge, deleted, kept] = [(); 4].map(|()| Uuid::now_v7());
+        let gone = attachment_key(workspace, challenge, deleted);
+        let neighbour = attachment_key(workspace, challenge, kept);
+        write_object(&gone).await;
+        write_object(&neighbour).await;
+
+        let txn = db.begin().await.expect("a transaction");
+        let queued_purge = ObjectsToPurge::attachment(workspace, challenge, deleted)
+            .enqueue(&txn)
+            .await
+            .expect("the target must queue");
+        txn.commit().await.expect("the commit must succeed");
+        object_purge_service::purge(&db, &refusing_store(), queued_purge).await;
+
+        let row = queue(&db).await.remove(0);
+        assert_eq!((&*row.target, &*row.path), ("key", &*gone));
+        assert_eq!((row.attempts, row.reserved_bytes), (1, None));
+        assert!(holds(&gone).await);
+
+        make_due(&db).await;
+        assert_eq!(retry(&db, &store()).await, PURGED);
+        assert!(!holds(&gone).await);
+        assert!(holds(&neighbour).await);
+        store().delete(Bucket::Attachments, &neighbour).await.ok();
         db.close().await.ok();
     })
     .await;

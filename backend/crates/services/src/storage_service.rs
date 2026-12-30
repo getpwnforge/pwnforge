@@ -656,12 +656,6 @@ pub fn attachment_workspace_prefix(workspace_id: Uuid) -> String {
 /// a workspace would leave every attachment under the old slug, reachable by
 /// nothing and deleted by nothing. Ids never change, so a key derived from
 /// them stays correct for the life of the object.
-///
-/// Unused today - challenges are Phase 4 and no attachment exists yet. It
-/// lives here rather than waiting so the bucket that `bootstrap.sh`
-/// provisions has a documented keyspace, and so the slug-based scheme is not
-/// reinvented when the feature lands.
-#[allow(dead_code, reason = "keyspace for challenge attachments, Phase 4")]
 pub fn attachment_key(workspace_id: Uuid, challenge_id: Uuid, attachment_id: Uuid) -> String {
     format!("{workspace_id}/{challenge_id}/{attachment_id}")
 }

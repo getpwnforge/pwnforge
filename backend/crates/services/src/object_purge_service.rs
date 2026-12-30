@@ -10,15 +10,20 @@
 //! crash between the commit and the purge loses nothing: the next pass
 //! finds the rows.
 //!
-//! Only dead targets go through here: the prefix of a deleted entity, or of
-//! an avatar version that was replaced. A retry can come hours later, and a
-//! prefix a live entity still writes under would take what it wrote since.
-//! Ids and versions come from `uuidv7()` and are never reused, which is what
-//! keeps a deleted one's prefix dead for good.
+//! A target is deleted once its next attempt is due, so one that is due must
+//! be dead: nothing may write under it, nor name it, ever again. Ids and
+//! versions come from `uuidv7()` and are never reused, which is what keeps a
+//! deleted one dead for good. An upload is the one target queued alive, and
+//! due only later: its object is queued before its first byte is sent, so
+//! that a crash at any point leaves a row naming it. `UploadReservation::settle`
+//! takes the row back when the attachment is recorded, and refuses to once the
+//! row is about to come due: the retry pass takes no lock, and may have read
+//! it already.
 //!
-//! Every target is a prefix rather than a key: an interrupted upload or an
-//! earlier failed cleanup can leave objects under an entity that no row
-//! names, and its prefix takes those too. Retrying a prefix is idempotent:
+//! What a deletion queues is a prefix rather than a key: an interrupted upload
+//! or an earlier failed cleanup can leave objects under an entity that no row
+//! names, and its prefix takes those too. A single attachment is a key, since
+//! nothing else is ever stored under its name. Retrying either is idempotent:
 //! the listing shows only what is left, and deleting a missing key succeeds.
 //! That is also why two passes over the same row, the immediate purge and a
 //! retry or two replicas' cleanup tasks, need no lock between them.
@@ -26,15 +31,15 @@
 use crate::background::Shutdown;
 use crate::log_error::brief;
 use crate::storage_service::{
-    AvatarKind, Bucket, ObjectStore, StorageError, attachment_workspace_prefix, avatar_prefix,
-    avatar_version_prefix,
+    AvatarKind, Bucket, ObjectStore, StorageError, attachment_key, attachment_workspace_prefix,
+    avatar_prefix, avatar_version_prefix,
 };
 use chrono::Utc;
 use domain::entities::object_purge_queue;
 use sea_orm::{
     ActiveValue::Set,
-    ColumnTrait, ConnectionTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryOrder,
-    QuerySelect,
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait,
+    QueryFilter, QueryOrder, QuerySelect,
     sea_query::{Expr, ExprTrait},
 };
 use uuid::Uuid;
@@ -53,9 +58,18 @@ const ERROR_FROM_ATTEMPT: i32 = 5;
 /// Rows read per batch by `retry_due`.
 const BATCH_SIZE: u64 = 100;
 
-/// The `target` column for a prefix. The only kind written today; the
-/// table also admits `key`, kept for the single attachments to come.
+/// How long after its upload starts an object is due, unless the upload is
+/// settled before. Far beyond the slowest one `transfer::Pace` lets through.
+const UPLOAD_DUE_AFTER: chrono::Duration = chrono::Duration::hours(1);
+
+/// A row that comes due within this is left to the retry pass, which may have
+/// started on it. Wide enough for a pass in progress and for the clocks of two
+/// replicas.
+const SETTLE_MARGIN: chrono::Duration = chrono::Duration::minutes(5);
+
+/// The two values of the `target` column.
 const TARGET_PREFIX: &str = "prefix";
+const TARGET_KEY: &str = "key";
 
 /// One thing to delete. Built only by the constructors of `ObjectsToPurge`,
 /// from ids, so no caller can hand the purge a string of its own.
@@ -63,6 +77,24 @@ const TARGET_PREFIX: &str = "prefix";
 enum PurgeTarget {
     /// Every object under a prefix that no live row can write to again.
     Prefix { bucket: Bucket, prefix: String },
+    /// One object that no row names.
+    Key { bucket: Bucket, key: String },
+}
+
+impl PurgeTarget {
+    fn bucket(&self) -> Bucket {
+        match self {
+            Self::Prefix { bucket, .. } | Self::Key { bucket, .. } => *bucket,
+        }
+    }
+
+    /// The `target` and `path` columns.
+    fn row(&self) -> (&'static str, &str) {
+        match self {
+            Self::Prefix { prefix, .. } => (TARGET_PREFIX, prefix),
+            Self::Key { key, .. } => (TARGET_KEY, key),
+        }
+    }
 }
 
 /// The objects of deleted entities, collected while their rows still say
@@ -95,10 +127,18 @@ impl ObjectsToPurge {
         }
     }
 
-    /// Everything one workspace holds: its avatar and its attachments. No
-    /// attachment exists before Phase 4.5, and until then that prefix lists
-    /// nothing; it is collected now so that no deletion path has to learn
-    /// about attachments when they land.
+    /// The object of one attachment.
+    pub fn attachment(workspace_id: Uuid, challenge_id: Uuid, attachment_id: Uuid) -> Self {
+        Self {
+            targets: vec![PurgeTarget::Key {
+                bucket: Bucket::Attachments,
+                key: attachment_key(workspace_id, challenge_id, attachment_id),
+            }],
+        }
+    }
+
+    /// Everything one workspace holds: its avatar and its attachments, those
+    /// still being sent included.
     pub fn workspace(id: Uuid) -> Self {
         let mut objects = Self::avatar(AvatarKind::Workspace, id);
         objects.targets.push(PurgeTarget::Prefix {
@@ -117,11 +157,11 @@ impl ObjectsToPurge {
     /// deletion commits. Returns what `purge` takes once it has.
     pub async fn enqueue<C: ConnectionTrait>(self, conn: &C) -> Result<QueuedPurge, DbErr> {
         let rows = self.targets.into_iter().map(|target| {
-            let PurgeTarget::Prefix { bucket, prefix } = target;
+            let (kind, path) = target.row();
             object_purge_queue::ActiveModel {
-                bucket: Set(bucket_label(bucket).to_owned()),
-                target: Set(TARGET_PREFIX.to_owned()),
-                path: Set(prefix),
+                bucket: Set(bucket_label(target.bucket()).to_owned()),
+                target: Set(kind.to_owned()),
+                path: Set(path.to_owned()),
                 ..Default::default()
             }
         });
@@ -138,6 +178,99 @@ impl ObjectsToPurge {
                 .filter_map(|row| queued_target(row).map(|target| (row.id, target)))
                 .collect(),
         })
+    }
+}
+
+/// An upload in progress: its object, queued before its first byte, and the
+/// bytes it holds of the quotas. See the head of this module.
+#[derive(Debug)]
+#[must_use = "settle this with the attachment, or release it"]
+pub struct UploadReservation {
+    row: Uuid,
+    pub attachment_id: Uuid,
+    pub key: String,
+}
+
+impl UploadReservation {
+    /// Queues the object of an attachment to come, `size` bytes of it. In a
+    /// transaction of its own, committed before the transfer starts.
+    pub async fn open(
+        txn: &DatabaseTransaction,
+        workspace_id: Uuid,
+        challenge_id: Uuid,
+        attachment_id: Uuid,
+        size: i64,
+    ) -> Result<Self, DbErr> {
+        let key = attachment_key(workspace_id, challenge_id, attachment_id);
+        let row = object_purge_queue::Entity::insert(object_purge_queue::ActiveModel {
+            bucket: Set(bucket_label(Bucket::Attachments).to_owned()),
+            target: Set(TARGET_KEY.to_owned()),
+            path: Set(key.clone()),
+            next_attempt_at: Set((Utc::now() + UPLOAD_DUE_AFTER).into()),
+            reserved_bytes: Set(Some(size)),
+            ..Default::default()
+        })
+        .exec_with_returning(txn)
+        .await?;
+        Ok(Self {
+            row: row.id,
+            attachment_id,
+            key,
+        })
+    }
+
+    /// Takes the object out of the queue, in the transaction that records its
+    /// attachment. `false` when the retry pass may already be deleting it:
+    /// the transaction must then be given up.
+    pub async fn settle(&self, txn: &DatabaseTransaction) -> Result<bool, DbErr> {
+        let taken = object_purge_queue::Entity::delete_many()
+            .filter(object_purge_queue::Column::Id.eq(self.row))
+            .filter(object_purge_queue::Column::NextAttemptAt.gt(Utc::now() + SETTLE_MARGIN))
+            .exec(txn)
+            .await?;
+        Ok(taken.rows_affected == 1)
+    }
+
+    /// After an upload that failed: gives its bytes back to the quotas, then
+    /// tries to delete its object. Best effort, like `purge`.
+    ///
+    /// The row stays, whatever the store answers, and the retry pass deletes
+    /// the object once more: a store that timed out may write it after this
+    /// deletion.
+    ///
+    /// Starts with the row, because the failure can be a commit whose answer
+    /// was lost. If it went through, the row is gone and the object belongs to
+    /// an attachment: nothing is deleted. If it is still going through, the
+    /// update waits for it.
+    pub async fn release(self, db: &DatabaseConnection, store: &ObjectStore) {
+        let released = object_purge_queue::Entity::update_many()
+            .col_expr(
+                object_purge_queue::Column::ReservedBytes,
+                Expr::value(Option::<i64>::None),
+            )
+            .filter(object_purge_queue::Column::Id.eq(self.row))
+            .exec(db)
+            .await;
+        match released {
+            Ok(rows) if rows.rows_affected == 1 => {
+                if let Err(error) = store.delete(Bucket::Attachments, &self.key).await {
+                    tracing::warn!(
+                        id = %self.row,
+                        error = %brief(&error),
+                        "could not delete the object of a failed upload; it stays queued"
+                    );
+                }
+            }
+            Ok(_) => tracing::warn!(
+                attachment_id = %self.attachment_id,
+                "the upload was recorded, though its commit reported a failure"
+            ),
+            Err(error) => tracing::error!(
+                id = %self.row,
+                error = %brief(&error),
+                "could not give back what a failed upload reserved; the retry pass will"
+            ),
+        }
     }
 }
 
@@ -251,8 +384,10 @@ async fn purge_one(
 /// The storage half of `purge_one`, apart so the unit tests can run it
 /// against the in-memory store, which needs no database.
 async fn delete_target(store: &ObjectStore, target: &PurgeTarget) -> Result<(), StorageError> {
-    let PurgeTarget::Prefix { bucket, prefix } = target;
-    store.delete_prefix(*bucket, prefix).await
+    match target {
+        PurgeTarget::Prefix { bucket, prefix } => store.delete_prefix(*bucket, prefix).await,
+        PurgeTarget::Key { bucket, key } => store.delete(*bucket, key).await,
+    }
 }
 
 /// Counts the failure on the row, keeps its message and pushes the next
@@ -267,7 +402,8 @@ async fn record_failure(
     target: &PurgeTarget,
     error: &StorageError,
 ) {
-    let PurgeTarget::Prefix { bucket, prefix } = target;
+    let bucket = target.bucket();
+    let (_, path) = target.row();
 
     let counted = object_purge_queue::Entity::update_many()
         .col_expr(
@@ -293,7 +429,7 @@ async fn record_failure(
             tracing::error!(
                 %id,
                 ?bucket,
-                prefix,
+                path,
                 error = %brief(error),
                 error = %brief(&db_error),
                 "could not purge objects, nor record the failure; the row stays due"
@@ -319,7 +455,7 @@ async fn record_failure(
         tracing::error!(
             %id,
             ?bucket,
-            prefix,
+            path,
             attempts,
             error = %brief(error),
             %next_attempt_at,
@@ -329,7 +465,7 @@ async fn record_failure(
         tracing::warn!(
             %id,
             ?bucket,
-            prefix,
+            path,
             attempts,
             error = %brief(error),
             %next_attempt_at,
@@ -373,6 +509,10 @@ fn queued_target(row: &object_purge_queue::Model) -> Option<PurgeTarget> {
         (Some(bucket), TARGET_PREFIX) => Some(PurgeTarget::Prefix {
             bucket,
             prefix: row.path.clone(),
+        }),
+        (Some(bucket), TARGET_KEY) => Some(PurgeTarget::Key {
+            bucket,
+            key: row.path.clone(),
         }),
         _ => {
             tracing::error!(
@@ -540,6 +680,34 @@ mod tests {
         }
     }
 
+    /// One attachment goes alone: not the others of its challenge, nor what a
+    /// key it starts would name.
+    #[tokio::test]
+    async fn an_attachment_takes_its_own_object_only() {
+        let store = ObjectStore::Memory(MemoryStore::new());
+        let (workspace, challenge) = (Uuid::now_v7(), Uuid::now_v7());
+        let (deleted, kept) = (Uuid::now_v7(), Uuid::now_v7());
+        let longer = format!("{}-2", attachment_key(workspace, challenge, deleted));
+        for key in [
+            attachment_key(workspace, challenge, deleted),
+            attachment_key(workspace, challenge, kept),
+            longer.clone(),
+        ] {
+            put(&store, Bucket::Attachments, &key).await;
+        }
+
+        let objects = ObjectsToPurge::attachment(workspace, challenge, deleted);
+        delete_all(&store, &objects).await;
+
+        let memory = memory(&store);
+        assert_eq!(memory.len(), 2);
+        assert!(memory.contains(
+            Bucket::Attachments,
+            &attachment_key(workspace, challenge, kept)
+        ));
+        assert!(memory.contains(Bucket::Attachments, &longer));
+    }
+
     /// Every prefix a constructor builds passes the guard in
     /// `delete_prefix` and the check on the queue's `path`, which require
     /// the same ending.
@@ -556,7 +724,10 @@ mod tests {
         ));
 
         assert_eq!(objects.targets.len(), 5);
-        for PurgeTarget::Prefix { prefix, .. } in &objects.targets {
+        for target in &objects.targets {
+            let (TARGET_PREFIX, prefix) = target.row() else {
+                panic!("{target:?} is not a prefix")
+            };
             assert!(
                 prefix.ends_with('/') || prefix.ends_with('-'),
                 "{prefix:?} would be refused"
