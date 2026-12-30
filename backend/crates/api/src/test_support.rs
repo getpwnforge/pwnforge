@@ -109,7 +109,7 @@ pub(crate) fn storage_config() -> StorageConfig {
 }
 
 /// A key drawn for the tests.
-fn flag_keys() -> FlagKeys {
+pub(crate) fn flag_keys() -> FlagKeys {
     let key = "5b1f0c9e7a3d42866fd1b0a4c85e92373c70e61d9ab8f4052e497dcb16a3f588";
     FlagKeys::new(MasterKey::parse(key).expect("a valid key"), None).expect("one key")
 }

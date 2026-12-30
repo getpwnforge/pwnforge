@@ -196,7 +196,47 @@ openssl rand -hex 32
 
 **If you lose it, the flags are lost with it.** Nobody can recover them, and nothing else is affected: challenges, notes, writeups and accounts are not encrypted with it.
 
-The backend refuses to start when the key is not the one the flags in the database are encrypted with, which is what happens after restoring a backup next to a newer `.env`. It says which key it expects, by a two-digit id worked out from the key that reveals nothing about it, and changes no flag.
+The backend refuses to start when the key is not the one the flags in the database are encrypted with, and changes no flag. It names the key it expects by its id, two digits worked out from the key that reveal nothing about it. To see which keys the flags use, even while the backend does not start:
+
+```bash
+docker compose run --rm --entrypoint pwnforge-admin backend flags status
+```
+
+#### Change the key
+
+No flag is unreadable at any point. Only the restarts interrupt the service, for a few seconds each.
+
+1. In `.env`, move the key in use to `PWNFORGE_FLAG_KEY_PREVIOUS`, and put a new one, from `openssl rand -hex 32`, in `PWNFORGE_FLAG_KEY`. Save the new one where you keep the other.
+2. Run `docker compose up -d`. The backend reads the flags with both keys, writes with the new one, and starts moving the old ones to it at once.
+3. Wait for this line in `docker compose logs backend`. It comes back every hour, as a reminder:
+
+   ```
+   every flag now uses the key 18: PWNFORGE_FLAG_KEY_PREVIOUS can be removed
+   ```
+
+4. Empty `PWNFORGE_FLAG_KEY_PREVIOUS` in `.env`, and run `docker compose up -d` again.
+
+Interrupted, the move goes on at the next start. If you remove the former key too early, the backend refuses to start and nothing is lost: put it back and wait for the line. If the logs name a flag that does not open instead, its row is damaged. The others have moved; remove the former key, then erase what is left as below.
+
+**A backup made before the change needs the former key.** Keep it, away from the backups like the other, for as long as you keep one of them. To restore one, put the key of that time in `PWNFORGE_FLAG_KEY`, then change the key again. Conversely, once the former key is destroyed everywhere, no flag can be read from the backups made before the change.
+
+#### If the key is lost
+
+The backend does not start, and its message ends with the command that erases the flags nobody can read any more, here those of the key `b8`:
+
+```bash
+docker compose run --rm --entrypoint pwnforge-admin backend flags forget b8
+```
+
+It says how many flags and workspaces are concerned, and asks before it erases them, which is permanent. The challenges stay solved. It refuses a key that is configured and still opens its flags. Then run `docker compose up -d` again.
+
+#### See who read a flag
+
+Each time a member reveals a flag, the database keeps who, which challenge, from which address and when, for 90 days:
+
+```bash
+docker compose exec backend pwnforge-admin flags reveals --workspace <workspace id>
+```
 
 ### Stop, update and restart
 

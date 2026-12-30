@@ -352,14 +352,24 @@ impl Config {
     }
 }
 
-/// The key flags are encrypted with. Checked at boot: a malformed one would
-/// otherwise fail on the first flag somebody enters.
+/// The key flags are encrypted with, and the former one while they pass from
+/// it. Checked at boot: a malformed one would otherwise fail on the first flag
+/// somebody enters.
 fn flag_keys() -> Result<FlagKeys> {
     let text = std::env::var("PWNFORGE_FLAG_KEY")
         .map(Zeroizing::new)
         .context("PWNFORGE_FLAG_KEY must be set (it replaces ENCRYPTION_KEY, see .env.example)")?;
-    let key = master_key("PWNFORGE_FLAG_KEY", &text)?;
-    Ok(FlagKeys::new(key, None)?)
+    let current = master_key("PWNFORGE_FLAG_KEY", &text)?;
+
+    // Blank is unset: it is what Compose makes of a variable `.env` lacks.
+    let text = Zeroizing::new(optional("PWNFORGE_FLAG_KEY_PREVIOUS"));
+    let previous = if text.trim().is_empty() {
+        None
+    } else {
+        Some(master_key("PWNFORGE_FLAG_KEY_PREVIOUS", &text)?)
+    };
+    FlagKeys::new(current, previous)
+        .context("PWNFORGE_FLAG_KEY and PWNFORGE_FLAG_KEY_PREVIOUS cannot go together")
 }
 
 /// No refusal here quotes the value, unlike those of other variables.

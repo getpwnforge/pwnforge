@@ -1,6 +1,7 @@
 //! The real binary, started on a database that holds a flag: it refuses
 //! another key than the one the flag is encrypted with, before it listens,
-//! and starts with the right one.
+//! and starts with the right one. Then a change of key as an operator does it,
+//! one start after the other.
 //!
 //! In this crate because cargo only gives a test the path of the binaries of
 //! its own package. The services come from `test_env`.
@@ -55,7 +56,7 @@ impl Drop for Server {
 
 /// Starts the binary with this environment and no other, from a directory
 /// `.env` is not found from, on a port the system picks.
-fn start(database_url: &str, flag_key: &str) -> Server {
+fn start(database_url: &str, flag_key: &str, former_key: &str) -> Server {
     let storage = test_env::object_storage();
     Server(
         Command::new(env!("CARGO_BIN_EXE_api"))
@@ -69,6 +70,7 @@ fn start(database_url: &str, flag_key: &str) -> Server {
             .env("CORS_ORIGIN", "http://localhost")
             .env("JWT_SECRET", "x".repeat(64))
             .env("PWNFORGE_FLAG_KEY", flag_key)
+            .env("PWNFORGE_FLAG_KEY_PREVIOUS", former_key)
             .env("EMAIL_BACKEND", "console")
             .env("PWNFORGE_S3_ENDPOINT", storage.endpoint)
             .env("PWNFORGE_S3_REGION", storage.region)
@@ -85,8 +87,9 @@ fn start(database_url: &str, flag_key: &str) -> Server {
     )
 }
 
-/// What the server says until it listens (`true`) or stops (`false`).
-fn until_listening(server: &mut Server) -> (bool, String) {
+/// What the server says until all of `awaited` is said (`true`), in any order,
+/// or until it stops (`false`).
+fn until(server: &mut Server, awaited: &'static [&str]) -> (bool, String) {
     let stdout = server.0.stdout.take().expect("piped");
     let mut stderr = server.0.stderr.take().expect("piped");
     let (send, receive) = mpsc::channel();
@@ -96,7 +99,7 @@ fn until_listening(server: &mut Server) -> (bool, String) {
             let line = line.expect("the log is text");
             said.push_str(&line);
             said.push('\n');
-            if line.contains("listening on") {
+            if awaited.iter().all(|text| said.contains(text)) {
                 let _ = send.send((true, said));
                 return;
             }
@@ -107,22 +110,29 @@ fn until_listening(server: &mut Server) -> (bool, String) {
     });
     receive
         .recv_timeout(PATIENCE)
-        .expect("the server must listen or stop")
+        .expect("the server must say it or stop")
+}
+
+const LISTENING: &[&str] = &["listening on"];
+
+/// The URL of a database that holds a flag encrypted with the first key.
+async fn with_one_flag(db: &DatabaseConnection) -> String {
+    migration::Migrator::up(db, None)
+        .await
+        .expect("migrations must apply");
+    let owner = insert_user(db).await;
+    let workspace = insert_workspace(db, owner).await;
+    insert_flag(db, &keys(FIRST, None), workspace, "CTF{canary}").await;
+    url_of(db).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn another_flag_key_does_not_start() {
     in_scratch_database(|db| async move {
-        migration::Migrator::up(&db, None)
-            .await
-            .expect("migrations must apply");
-        let owner = insert_user(&db).await;
-        let workspace = insert_workspace(&db, owner).await;
-        insert_flag(&db, &keys(FIRST, None), workspace, "CTF{canary}").await;
-        let url = url_of(&db).await;
+        let url = with_one_flag(&db).await;
 
-        let mut wrong = start(&url, SECOND);
-        let (listening, said) = until_listening(&mut wrong);
+        let mut wrong = start(&url, SECOND, "");
+        let (listening, said) = until(&mut wrong, LISTENING);
         assert!(!listening, "it listens with another key: {said}");
         assert!(!wrong.0.wait().expect("it stopped").success());
         assert!(
@@ -133,9 +143,34 @@ async fn another_flag_key_does_not_start() {
             assert!(!said.contains(secret), "a secret is in: {said}");
         }
 
-        let (listening, said) = until_listening(&mut start(&url, FIRST));
+        let (listening, said) = until(&mut start(&url, FIRST, ""), LISTENING);
         assert!(listening, "the right key does not start: {said}");
         assert!(!said.contains(FIRST), "the key is in: {said}");
+    })
+    .await;
+}
+
+/// The steps of `README.md`: started with both keys, the backend says when the
+/// former one can go, and then starts without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_of_key_ends_with_the_new_one_alone() {
+    in_scratch_database(|db| async move {
+        let url = with_one_flag(&db).await;
+
+        let moved: &[&str] = &[
+            "listening on",
+            "every flag now uses the key 18: PWNFORGE_FLAG_KEY_PREVIOUS can be removed",
+        ];
+        let (done, said) = until(&mut start(&url, SECOND, FIRST), moved);
+        assert!(done, "it stopped: {said}");
+        for secret in [FIRST, SECOND, "canary"] {
+            assert!(!said.contains(secret), "a secret is in: {said}");
+        }
+
+        let (listening, said) = until(&mut start(&url, SECOND, ""), LISTENING);
+        assert!(listening, "the new key alone does not start: {said}");
+        let (listening, _) = until(&mut start(&url, FIRST, ""), LISTENING);
+        assert!(!listening, "the former key still starts");
     })
     .await;
 }

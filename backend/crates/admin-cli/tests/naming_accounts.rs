@@ -4,86 +4,17 @@
 //! In this crate because cargo only gives a test the path of the binaries of
 //! its own package. The services come from `test_env`.
 
-use std::process::{Command, Stdio};
-
 use domain::entities::{user_emails, users};
-use migration::MigratorTrait;
-use sea_orm::{ActiveModelTrait, ConnectionTrait, DatabaseConnection, EntityTrait, Set, Statement};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use uuid::Uuid;
 
+#[path = "common/cli.rs"]
+mod cli;
 #[path = "../../services/tests/common/scratch.rs"]
 mod scratch;
 
-use scratch::{base_url, in_scratch_database};
-
-/// Drawn for the tests.
-const FLAG_KEY: &str = "5b1f0c9e7a3d42866fd1b0a4c85e92373c70e61d9ab8f4052e497dcb16a3f588";
-
-/// What a command answered: whether it succeeded, and all it printed.
-struct Outcome {
-    done: bool,
-    said: String,
-}
-
-struct Cli {
-    database_url: String,
-}
-
-impl Cli {
-    async fn on(db: &DatabaseConnection) -> Self {
-        migration::Migrator::up(db, None)
-            .await
-            .expect("migrations must apply");
-        let name: String = db
-            .query_one_raw(Statement::from_string(
-                db.get_database_backend(),
-                "SELECT current_database()::text AS name",
-            ))
-            .await
-            .expect("the name reads")
-            .expect("one row")
-            .try_get("", "name")
-            .expect("a text");
-        let url = base_url();
-        let (server, _) = url.rsplit_once('/').expect("a database name in the URL");
-        Self {
-            database_url: format!("{server}/{name}"),
-        }
-    }
-
-    /// Runs the command, its mails going to the log.
-    ///
-    /// With this environment and no other, and from a directory `.env` is not
-    /// found from: the binary looks for one from where it runs upwards, and
-    /// would complete its configuration with the development services.
-    fn run(&self, args: &[&str]) -> Outcome {
-        let redis = test_env::redis_url();
-        let output = Command::new(env!("CARGO_BIN_EXE_pwnforge-admin"))
-            .args(args)
-            .env_clear()
-            .current_dir(std::env::temp_dir())
-            .env("DATABASE_URL", &self.database_url)
-            .env("REDIS_URL", redis)
-            .env("PUBLIC_URL", "http://localhost")
-            .env("CORS_ORIGIN", "http://localhost")
-            .env("JWT_SECRET", "x".repeat(64))
-            .env("PWNFORGE_FLAG_KEY", FLAG_KEY)
-            .env("EMAIL_BACKEND", "console")
-            .env("PWNFORGE_S3_ACCESS_KEY_ID", "unused")
-            .env("PWNFORGE_S3_SECRET_ACCESS_KEY", "unused")
-            .env("PWNFORGE_S3_BUCKET_ATTACHMENTS", "unused-attachments")
-            .env("PWNFORGE_S3_BUCKET_AVATARS", "unused-avatars")
-            .stdin(Stdio::null())
-            .output()
-            .expect("the CLI must run");
-        Outcome {
-            done: output.status.success(),
-            said: [output.stdout, output.stderr]
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                .concat(),
-        }
-    }
-}
+use cli::Cli;
+use scratch::in_scratch_database;
 
 /// An account under this username, holding this address.
 async fn account(db: &DatabaseConnection, username: &str, address: &str, verified: bool) -> Uuid {

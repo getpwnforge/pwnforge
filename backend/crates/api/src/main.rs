@@ -96,6 +96,7 @@ async fn main() -> anyhow::Result<()> {
         None => BootToken::default(),
     };
 
+    let flag_keys = config.flag_keys.clone();
     let grace = Duration::from_secs(config.shutdown_grace_secs);
     // Installed before anything listens: as PID 1 in its container, the
     // server drops a signal it has no handler for.
@@ -117,7 +118,12 @@ async fn main() -> anyhow::Result<()> {
 
     // Background cleanup: runs hourly until the shutdown, which waits for
     // the pass under way.
-    background.spawn(tasks::cleanup::run(db, state.storage.clone(), stopping));
+    background.spawn(tasks::cleanup::run(
+        db,
+        state.storage.clone(),
+        flag_keys,
+        stopping,
+    ));
 
     let app = app::build_router(state);
 

@@ -10,6 +10,7 @@ use services::config::Config;
 mod config_env;
 
 const KEY: &str = "5b1f0c9e7a3d42866fd1b0a4c85e92373c70e61d9ab8f4052e497dcb16a3f588";
+const FORMER: &str = "e2947b06d15ca83f700e9d4eb62c81f319d86a57c40be3a27f3510cc68fb9d24";
 
 fn set(name: &str, value: Option<&str>) {
     // SAFETY: the only test in this binary, so no other thread reads or
@@ -41,6 +42,32 @@ fn the_flag_key_is_drawn_and_never_shown() {
     let shown = format!("{config:?}");
     assert!(shown.contains("MasterKey(b8)"), "{shown}");
     assert!(!shown.contains(&KEY[..8]), "the key is in: {shown}");
+
+    // The former key: blank is none, and it is checked like the other.
+    let former = "PWNFORGE_FLAG_KEY_PREVIOUS";
+    for blank in ["", "  "] {
+        set(former, Some(blank));
+        let keys = Config::from_env().expect("blank is unset").flag_keys;
+        assert_eq!(keys.previous_id(), None);
+    }
+    set(former, Some(FORMER));
+    let config = Config::from_env().expect("two keys start");
+    assert_eq!(config.flag_keys.current_id().to_string(), "b8");
+    let previous = config.flag_keys.previous_id().expect("a former key");
+    assert_eq!(previous.to_string(), "18");
+    assert!(!format!("{config:?}").contains(&FORMER[..8]));
+    for (value, why) in [
+        (KEY, "the two are the same key"),
+        (&KEY.to_uppercase(), "the two are the same key"),
+        (&FORMER[..62], "64 hexadecimal characters"),
+        (&"0".repeat(64), "an example or a repeated pattern"),
+    ] {
+        set(former, Some(value));
+        let said = refusal(value);
+        assert!(said.contains(former) && said.contains(why), "{said}");
+        assert!(!said.contains(&value[..8]), "the value is quoted: {said}");
+    }
+    set(former, None);
 
     // The variable it replaces does not stand in for it.
     set("PWNFORGE_FLAG_KEY", None);

@@ -75,6 +75,12 @@ fn consent(yes: bool, found: &Found, terminal: bool) -> anyhow::Result<Consent> 
     }
 }
 
+/// Whether the operator can be asked: the prompt is written to stderr and
+/// answered on stdin.
+pub fn on_terminal() -> bool {
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
 impl TargetArgs {
     /// Shows the account and asks whether to go on, `question` being what is
     /// about to happen to it. `None` when the operator declines.
@@ -105,9 +111,7 @@ impl TargetArgs {
             }])
         );
 
-        // The prompt is written to stderr and answered on stdin.
-        let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-        if consent(self.yes, &found, terminal)? == Consent::Ask
+        if consent(self.yes, &found, on_terminal())? == Consent::Ask
             && !Confirm::new()
                 .with_prompt(format!("{} Continue?", question(user)))
                 .default(false)

@@ -104,6 +104,8 @@ pub enum AuditAction {
     TeamCaptaincyTransferred,
     /// A member became Captain because the Captain's account was deleted.
     TeamCaptainPromoted,
+    /// The flags encrypted with a lost key were erased.
+    FlagsForgotten,
 }
 
 impl AuditAction {
@@ -129,6 +131,7 @@ impl AuditAction {
             Self::AlertDeleted => "alert.deleted",
             Self::TeamCaptaincyTransferred => "team.captaincy_transferred",
             Self::TeamCaptainPromoted => "team.captain_promoted",
+            Self::FlagsForgotten => "flags.forgotten",
         }
     }
 }

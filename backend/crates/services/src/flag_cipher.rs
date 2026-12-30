@@ -33,6 +33,7 @@
 //! the format: if it stops opening, the code is wrong, not the blob.
 
 use std::fmt;
+use std::str::FromStr;
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
 use aws_lc_rs::hkdf::{HKDF_SHA256, KeyType, Salt};
@@ -74,6 +75,21 @@ impl KeyId {
 impl fmt::Display for KeyId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:02x}", self.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a key id is two hexadecimal digits, like b8")]
+pub struct InvalidKeyId;
+
+/// As `Display` writes it, for the command line.
+impl FromStr for KeyId {
+    type Err = InvalidKeyId;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let mut id = [0u8; ID_BYTES];
+        hex::decode_to_slice(text, &mut id).map_err(|_| InvalidKeyId)?;
+        Ok(Self(id[0]))
     }
 }
 
@@ -634,5 +650,17 @@ mod tests {
             )
         );
         assert_eq!(KeyId(0x0a).to_string(), "0a");
+    }
+
+    /// As the messages write it, and as an operator types it back.
+    #[test]
+    fn a_key_id_reads_as_it_is_written() {
+        for byte in 0..=u8::MAX {
+            let id = KeyId::from_byte(byte);
+            assert_eq!(id.to_string().parse(), Ok(id));
+        }
+        for text in ["", "b", "b8b8", "0xb8", " b8", "g8"] {
+            assert_eq!(text.parse::<KeyId>(), Err(InvalidKeyId), "{text:?}");
+        }
     }
 }

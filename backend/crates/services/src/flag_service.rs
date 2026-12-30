@@ -1,24 +1,29 @@
 // backend/crates/services/src/flag_service.rs
 
 //! What reads the flags stored in the database: the reveal, which is the only
-//! way one comes out, and the startup check of the key they are encrypted with.
-//! `flag_cipher` seals and opens one; `challenge_service` writes them.
+//! way one comes out, the startup check of the key they are encrypted with,
+//! their passage from a former key to the current one, and the erasure of those
+//! whose key is lost. `flag_cipher` seals and opens one; `challenge_service`
+//! writes them.
 
 use chrono::{DateTime, Duration, Utc};
 use domain::dto::team::TeamRole;
 use domain::entities::{challenges, flag_reveals, workspaces};
 use domain::flag::Flag;
+use domain::types::AuditAction;
 use sea_orm::prelude::IpNetwork;
-use sea_orm::sea_query::{Expr, ExprTrait, Func};
+use sea_orm::sea_query::{Expr, ExprTrait, Func, LockType};
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseConnection, DbErr, EntityTrait,
-    QueryFilter, QueryOrder, QuerySelect, TransactionTrait,
+    ActiveModelTrait, ActiveValue::Set, ActiveValue::Unchanged, ColumnTrait, ConnectionTrait,
+    DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryOrder, QuerySelect, QueryTrait,
+    TransactionTrait,
 };
 use uuid::Uuid;
 
+use crate::audit_service::{self, AuditContext, AuditError, AuditTarget};
 use crate::background::Shutdown;
 use crate::challenge_service::{ChallengeError, challenge_by_slug};
-use crate::flag_cipher::{FlagKeys, KeyId};
+use crate::flag_cipher::{CipherError, FlagKeys, KeyId};
 use crate::log_error::brief;
 use crate::workspace_service;
 
@@ -166,10 +171,8 @@ pub(crate) async fn forget_addresses<C: ConnectionTrait>(
     Ok(())
 }
 
-/// How many of a key's flags the startup check tries before it says that the
-/// key opens none. One is enough to prove a key; trying several keeps a
-/// damaged row from stopping the instance.
-const SAMPLE: u64 = 20;
+/// How many flags are looked at together, by what goes through all of them.
+const PAGE: u64 = 100;
 
 /// How much of the database one key encrypts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,24 +191,44 @@ pub enum KeyCheckError {
 
     #[error(
         "{} flag(s) in this database are encrypted with the key {}, and PWNFORGE_FLAG_KEY is \
-         the key {current}. {HOW_TO_RECOVER}",
+         the key {current}{}. {}",
         used.flags,
-        used.id
+        used.id,
+        match previous {
+            Some(previous) => format!(", PWNFORGE_FLAG_KEY_PREVIOUS the key {previous}"),
+            None => String::new(),
+        },
+        how_to_recover(used.id)
     )]
-    NotConfigured { used: KeyUse, current: KeyId },
+    NotConfigured {
+        used: KeyUse,
+        current: KeyId,
+        previous: Option<KeyId>,
+    },
 
     /// Another key of the same id, one in 256, or a database changed by hand.
     #[error(
         "{} flag(s) in this database are encrypted with a key of the id {}, and the key of that \
-         id given here opens none of them: it is not the same one. {HOW_TO_RECOVER}",
+         id given here opens none of them: it is not the same one. {}",
         used.flags,
-        used.id
+        used.id,
+        how_to_recover(used.id)
     )]
     OpensNothing { used: KeyUse },
 }
 
-const HOW_TO_RECOVER: &str = "After restoring a backup, set PWNFORGE_FLAG_KEY to the key in use \
-     when it was taken. See \"The flag key\" in README.md.";
+/// What the operator does about flags under a key the instance does not have.
+/// `README.md` gives the same command: the CLI runs in a container of its own,
+/// since the backend's does not start.
+fn how_to_recover(id: KeyId) -> String {
+    format!(
+        "After restoring a backup, set PWNFORGE_FLAG_KEY to the key in use when it was taken. \
+         When changing keys, put the former one in PWNFORGE_FLAG_KEY_PREVIOUS. If that key is \
+         lost, so are these flags; to erase them for good and start: docker compose run --rm \
+         --entrypoint pwnforge-admin backend flags forget {id}. See \"The flag key\" in \
+         README.md."
+    )
+}
 
 /// The first byte of a stored flag, as Postgres reads it. The position is a
 /// constant in the statement, not a parameter: the expression is also grouped
@@ -267,6 +290,7 @@ pub async fn check_keys<C: ConnectionTrait>(
             return Err(KeyCheckError::NotConfigured {
                 used,
                 current: keys.current_id(),
+                previous: keys.previous_id(),
             });
         }
         if !opens_one(conn, keys, used.id).await? {
@@ -276,25 +300,257 @@ pub async fn check_keys<C: ConnectionTrait>(
     Ok(())
 }
 
-/// Whether one of the latest flags under the key `id` opens.
-async fn opens_one<C: ConnectionTrait>(
+/// Whether a flag under the key `id` opens, the latest first. The first one
+/// that does answers: they are all read only when the key is not the right one,
+/// and a run of damaged rows does not pass for a wrong key.
+pub async fn opens_one<C: ConnectionTrait>(
     conn: &C,
     keys: &FlagKeys,
     id: KeyId,
 ) -> Result<bool, DbErr> {
-    let sample = challenges::Entity::find()
-        .find_also_related(workspaces::Entity)
+    if !keys.knows(id) {
+        return Ok(false);
+    }
+    let mut before = None;
+    loop {
+        let page = challenges::Entity::find()
+            .find_also_related(workspaces::Entity)
+            .filter(challenges::Column::FlagEncrypted.is_not_null())
+            .filter(key_byte().eq(i32::from(id.byte())))
+            .apply_if(before, |query, before: Uuid| {
+                query.filter(challenges::Column::Id.lt(before))
+            })
+            .order_by_desc(challenges::Column::Id)
+            .limit(PAGE)
+            .all(conn)
+            .await?;
+        let Some((last, _)) = page.last() else {
+            return Ok(false);
+        };
+        before = Some(last.id);
+
+        let opens = page.iter().any(|(challenge, workspace)| {
+            let (Some(workspace), Some(blob)) = (workspace, &challenge.flag_encrypted) else {
+                return false;
+            };
+            keys.open(workspace, challenge, blob).is_ok()
+        });
+        if opens {
+            return Ok(true);
+        }
+    }
+}
+
+/// What one pass did about the flags the current key did not encrypt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Resealed {
+    /// Now under the current key.
+    pub resealed: u64,
+    /// Left as they are, since they do not open. Each is logged.
+    pub unreadable: u64,
+    /// Still under another key once the pass ended: the unreadable ones, and
+    /// those a shutdown left for the next pass.
+    pub remaining: u64,
+}
+
+/// Encrypts again, with the current key, the flags the former one encrypted.
+/// `None` without a former key: there is nothing to do. Run by the cleanup
+/// task, whose first pass follows the startup; a shutdown stops it between two
+/// flags, and the next pass goes on with what is left.
+///
+/// A flag is readable at every moment: both keys open, and each flag passes
+/// from one to the other in a transaction of its own. Neither `updated_at` nor
+/// the feed says anything, since nothing anyone typed changed.
+pub async fn reseal(
+    db: &DatabaseConnection,
+    keys: &FlagKeys,
+    shutdown: &Shutdown,
+) -> Result<Option<Resealed>, DbErr> {
+    if keys.previous_id().is_none() {
+        return Ok(None);
+    }
+    let not_current = || {
+        challenges::Entity::find()
+            .select_only()
+            .column(challenges::Column::Id)
+            .filter(challenges::Column::FlagEncrypted.is_not_null())
+            .filter(key_byte().ne(i32::from(keys.current_id().byte())))
+    };
+
+    let mut pass = Resealed::default();
+    let mut after = None;
+    'pass: loop {
+        let ids: Vec<Uuid> = not_current()
+            .apply_if(after, |query, after: Uuid| {
+                query.filter(challenges::Column::Id.gt(after))
+            })
+            .order_by_asc(challenges::Column::Id)
+            .limit(PAGE)
+            .into_tuple()
+            .all(db)
+            .await?;
+        let Some(last) = ids.last() else { break };
+        after = Some(*last);
+
+        for id in ids {
+            if shutdown.requested() {
+                break 'pass;
+            }
+            match reseal_one(db, keys, id).await? {
+                Some(Ok(())) => pass.resealed += 1,
+                Some(Err(error)) => {
+                    tracing::error!(challenge = %id, error = %brief(&error), "a flag stays under its former key");
+                    pass.unreadable += 1;
+                }
+                None => {}
+            }
+        }
+    }
+
+    // Counted rather than deduced: it is what allows the former key to go.
+    pass.remaining = keys_in_use(db)
+        .await?
+        .iter()
+        .filter(|used| used.id != keys.current_id())
+        .map(|used| used.flags)
+        .sum();
+    Ok(Some(pass))
+}
+
+/// One flag, on its row locked as every write on a challenge locks it, and read
+/// again under that lock: a correction, an unsolve or a deletion that came
+/// first is not undone, and one that comes next waits. It takes no other lock.
+///
+/// `None` when there is nothing left to do.
+async fn reseal_one(
+    db: &DatabaseConnection,
+    keys: &FlagKeys,
+    id: Uuid,
+) -> Result<Option<Result<(), CipherError>>, DbErr> {
+    let txn = db.begin().await?;
+    let Some(challenge) = challenges::Entity::find_by_id(id)
+        .lock(LockType::NoKeyUpdate)
+        .one(&txn)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let Some(blob) = &challenge.flag_encrypted else {
+        return Ok(None);
+    };
+    if KeyId::of(blob) == Some(keys.current_id()) {
+        return Ok(None);
+    }
+    // Not locked: its salt never changes, and it cannot go while the
+    // challenge is held.
+    let Some(workspace) = workspaces::Entity::find_by_id(challenge.workspace_id)
+        .one(&txn)
+        .await?
+    else {
+        return Ok(None);
+    };
+
+    let sealed = keys
+        .open(&workspace, &challenge, blob)
+        .and_then(|flag| keys.seal(&workspace, &challenge, &flag));
+    let sealed = match sealed {
+        Ok(sealed) => sealed,
+        Err(error) => return Ok(Some(Err(error))),
+    };
+    challenges::ActiveModel {
+        id: Unchanged(id),
+        flag_encrypted: Set(Some(sealed)),
+        ..Default::default()
+    }
+    .update(&txn)
+    .await?;
+    txn.commit().await?;
+    Ok(Some(Ok(())))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ForgetError {
+    #[error(transparent)]
+    Db(#[from] DbErr),
+    #[error(transparent)]
+    Audit(#[from] AuditError),
+    #[error("no flag in this database is encrypted with the key {0}")]
+    NoFlag(KeyId),
+    #[error(
+        "the key {0} is configured and opens its flags: nothing is lost, and nothing was erased"
+    )]
+    StillOpens(KeyId),
+}
+
+/// Erases for good every flag encrypted with the key `id`, once that key is
+/// lost. Refused while the key is configured and opens one of them. The
+/// challenges stay solved, and the audit log keeps how many flags went.
+pub async fn forget(
+    db: &DatabaseConnection,
+    keys: &FlagKeys,
+    id: KeyId,
+    ctx: &AuditContext,
+) -> Result<KeyUse, ForgetError> {
+    let txn = db.begin().await?;
+    // Locked before anything is decided, and erased by id: a flag written
+    // meanwhile is not one of them, whatever its key.
+    let rows: Vec<(Uuid, Uuid)> = challenges::Entity::find()
+        .select_only()
+        .column(challenges::Column::Id)
+        .column(challenges::Column::WorkspaceId)
         .filter(challenges::Column::FlagEncrypted.is_not_null())
         .filter(key_byte().eq(i32::from(id.byte())))
-        .order_by_desc(challenges::Column::Id)
-        .limit(SAMPLE)
-        .all(conn)
+        .order_by_asc(challenges::Column::Id)
+        .lock(LockType::NoKeyUpdate)
+        .into_tuple()
+        .all(&txn)
         .await?;
+    if rows.is_empty() {
+        return Err(ForgetError::NoFlag(id));
+    }
+    if opens_one(&txn, keys, id).await? {
+        return Err(ForgetError::StillOpens(id));
+    }
 
-    Ok(sample.iter().any(|(challenge, workspace)| {
-        let (Some(workspace), Some(blob)) = (workspace, &challenge.flag_encrypted) else {
-            return false;
-        };
-        keys.open(workspace, challenge, blob).is_ok()
-    }))
+    let now = Utc::now();
+    let mut erased = 0;
+    for batch in rows.chunks(BATCH_SIZE as usize) {
+        let result = challenges::Entity::update_many()
+            .set(challenges::ActiveModel {
+                flag_encrypted: Set(None),
+                updated_at: Set(now.into()),
+                ..Default::default()
+            })
+            .filter(challenges::Column::Id.is_in(batch.iter().map(|(id, _)| *id)))
+            .exec(&txn)
+            .await?;
+        erased += result.rows_affected;
+    }
+    let workspaces: std::collections::BTreeSet<Uuid> =
+        rows.iter().map(|(_, workspace)| *workspace).collect();
+    let used = KeyUse {
+        id,
+        flags: erased,
+        workspaces: workspaces.len() as u64,
+    };
+
+    audit_service::record(
+        &txn,
+        AuditAction::FlagsForgotten,
+        ctx,
+        AuditTarget {
+            user_id: None,
+            team_id: None,
+            workspace_id: None,
+        },
+        None,
+        serde_json::json!({
+            "key": id.to_string(),
+            "flags": used.flags,
+            "workspaces": used.workspaces,
+        }),
+    )
+    .await?;
+    txn.commit().await?;
+    Ok(used)
 }

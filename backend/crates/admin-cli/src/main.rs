@@ -11,7 +11,7 @@ use clap::{Parser, Subcommand};
 use sea_orm::DatabaseConnection;
 use services::{ConnectionManager, config::Config};
 
-use commands::{alerts, audit, email, stats, team, user};
+use commands::{alerts, audit, email, flags, stats, team, user};
 use uuid::Uuid;
 
 use crate::lookup::find_user;
@@ -37,6 +37,8 @@ enum Commands {
     Team(team::TeamArgs),
     /// Read-only access to the instance audit log
     Audit(audit::AuditArgs),
+    /// The flags stored: their key, who revealed them
+    Flags(flags::FlagsArgs),
     /// Manage blocked email domains
     Email(email::EmailArgs),
     /// Instance-wide statistics
@@ -69,6 +71,7 @@ async fn main() -> anyhow::Result<()> {
         Commands::User(args) => user::handle(&ctx, args).await,
         Commands::Team(args) => team::handle(&ctx, args).await,
         Commands::Audit(args) => audit::handle(&ctx, args).await,
+        Commands::Flags(args) => flags::handle(&ctx, args).await,
         Commands::Email(args) => email::handle(&ctx, args).await,
         Commands::Stats(args) => stats::handle(&ctx, args).await,
         Commands::Alerts(args) => alerts::handle(&ctx, args).await,

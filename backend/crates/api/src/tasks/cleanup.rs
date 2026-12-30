@@ -6,7 +6,8 @@ use sea_orm::{
 };
 use services::admin_service::{self, PurgeOutcome};
 use services::background::Shutdown;
-use services::flag_service;
+use services::flag_cipher::FlagKeys;
+use services::flag_service::{self, Resealed};
 use services::jwt_service;
 use services::log_error::brief;
 use services::object_purge_service::{self, RetryOutcome};
@@ -34,7 +35,12 @@ const BATCH_SIZE: u64 = 1000;
 /// a pass under way starts no new batch once it is requested, and the batch
 /// in progress, one statement or one account's transaction, ends as it
 /// would have.
-pub async fn run(db: DatabaseConnection, storage: Arc<ObjectStore>, mut shutdown: Shutdown) {
+pub async fn run(
+    db: DatabaseConnection,
+    storage: Arc<ObjectStore>,
+    keys: FlagKeys,
+    mut shutdown: Shutdown,
+) {
     let mut ticker = tokio::time::interval(Duration::from_secs(3600));
     loop {
         tokio::select! {
@@ -44,14 +50,26 @@ pub async fn run(db: DatabaseConnection, storage: Arc<ObjectStore>, mut shutdown
             () = shutdown.wait() => return,
             _ = ticker.tick() => {}
         }
-        run_once(&db, &storage, &shutdown).await;
+        run_once(&db, &storage, &keys, &shutdown).await;
     }
 }
 
 /// Each table is cleaned independently: a failure on one must not skip the
 /// other. Errors are logged and retried on the next tick, never propagated:
 /// cleanup must not take the server down.
-async fn run_once(db: &DatabaseConnection, storage: &ObjectStore, shutdown: &Shutdown) {
+async fn run_once(
+    db: &DatabaseConnection,
+    storage: &ObjectStore,
+    keys: &FlagKeys,
+    shutdown: &Shutdown,
+) {
+    // First: an operator changing the flag key waits for its last line.
+    match flag_service::reseal(db, keys, shutdown).await {
+        Ok(None) => {}
+        Ok(Some(pass)) => report_reseal(keys, pass),
+        Err(err) => tracing::error!(error = %brief(&err), "flags not all moved to the new key"),
+    }
+
     match clean_refresh_tokens(db, shutdown).await {
         Ok(n) if n > 0 => tracing::info!(deleted = n, "refresh tokens cleaned"),
         Ok(_) => {}
@@ -124,6 +142,31 @@ async fn run_once(db: &DatabaseConnection, storage: &ObjectStore, shutdown: &Shu
             tracing::info!(purged, failed, "queued object purges retried")
         }
         Err(err) => tracing::error!(error = %brief(&err), "queued object purge retry failed"),
+    }
+}
+
+/// Said at every pass while a former key is configured, not only at the one
+/// that moved something: it is what the operator waits for, and a reminder once
+/// the key can go.
+fn report_reseal(keys: &FlagKeys, pass: Resealed) {
+    let current = keys.current_id();
+    let Resealed {
+        resealed,
+        unreadable,
+        remaining,
+    } = pass;
+    if remaining == 0 {
+        tracing::info!(
+            resealed,
+            "every flag now uses the key {current}: PWNFORGE_FLAG_KEY_PREVIOUS can be removed"
+        );
+    } else {
+        tracing::warn!(
+            resealed,
+            unreadable,
+            remaining,
+            "flags are not all under the key {current} yet: keep PWNFORGE_FLAG_KEY_PREVIOUS"
+        );
     }
 }
 
@@ -259,7 +302,7 @@ async fn clean_team_invitations(
 mod tests {
     use super::*;
     use crate::test_support::{
-        create_team, create_team_workspace, create_user, in_scratch_database, store,
+        create_team, create_team_workspace, create_user, flag_keys, in_scratch_database, store,
     };
     use domain::dto::team::TeamRole;
     use domain::dto::workspace::InvitationStatus;
@@ -513,18 +556,18 @@ mod tests {
     async fn a_pass_after_the_shutdown_deletes_nothing() {
         in_scratch_database(|db| async move {
             let accounts = one_of_each(&db).await;
-            let storage = store();
+            let (storage, keys) = (store(), flag_keys());
             let (trigger, shutdown) = Shutdown::channel();
             trigger.trigger();
 
-            run_once(&db, &storage, &shutdown).await;
+            run_once(&db, &storage, &keys, &shutdown).await;
             assert_eq!(
                 left(&db, &accounts).await,
                 [1, 1, 1, 1, 2, 1, 2, 2],
                 "nothing is deleted or closed"
             );
 
-            run_once(&db, &storage, &Shutdown::never()).await;
+            run_once(&db, &storage, &keys, &Shutdown::never()).await;
             // The expired invitation stays, as history.
             assert_eq!(
                 left(&db, &accounts).await,
@@ -539,7 +582,7 @@ mod tests {
     async fn the_cleanup_loop_ends_once_the_shutdown_is_requested() {
         in_scratch_database(|db| async move {
             let (trigger, shutdown) = Shutdown::channel();
-            let task = tokio::spawn(run(db, Arc::new(store()), shutdown));
+            let task = tokio::spawn(run(db, Arc::new(store()), flag_keys(), shutdown));
             // Past the first pass, which starts at once, into the wait for
             // the next tick.
             tokio::time::sleep(Duration::from_millis(500)).await;
