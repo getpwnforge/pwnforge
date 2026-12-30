@@ -154,19 +154,21 @@ docker compose logs --tail 20 frontend
 
 Each line starts with the client's address and ends with `peer=` and the address the connection came from. The first must be the phone's public address, and the second your proxy's. If the first is a private address, one of Cloudflare's or your proxy's, a proxy is missing from the chain: every visitor then shares one set of rate limits. At startup, the same log has a `trusted-proxies:` line with what is trusted.
 
-### If the frontend does not start
+### If the frontend or the backend does not start
 
-An error naming `net.ipv4.tcp_rmem` or `tcp_wmem` means the host does not let a container set them: kernels before 4.15, or a container on the host's network. Add this to `docker-compose.override.yml`:
+An error naming `net.ipv4.tcp_rmem` or `tcp_wmem` means the host does not let a container set them: kernels before 4.15, or a container on the host's network. Both services set them. Add this to `docker-compose.override.yml`:
 
 ```yaml
 services:
   frontend:
     sysctls: !reset {}
+  backend:
+    sysctls: !reset {}
 ```
 
-The site works the same. What is lost is the bound on the kernel's buffers: many slow clients at once can then push the container past its memory limit and restart it.
+The site works the same. What is lost is the bound on the kernel's buffers: many slow clients, or many files sent and downloaded at once, can then push a container past its memory limit and restart it.
 
-A line starting with `trusted-proxies:` means `HTTP_BIND` and `TRUSTED_PROXIES` are refused as they are. It gives both values and what to change: see [Where the proxy runs](#where-the-proxy-runs).
+In the frontend's log, a line starting with `trusted-proxies:` means `HTTP_BIND` and `TRUSTED_PROXIES` are refused as they are. It gives both values and what to change: see [Where the proxy runs](#where-the-proxy-runs).
 
 ### Enable Turnstile (optional)
 
@@ -238,11 +240,49 @@ Each time a member reveals a flag, the database keeps who, which challenge, from
 docker compose exec backend pwnforge-admin flags reveals --workspace <workspace id>
 ```
 
+### The files attached to challenges
+
+A member can attach files of up to 50 MiB to a challenge. They are kept as they are sent, in the object store, and every download checks that the member still has access.
+
+**They may be malware.** Challenges often are. PwnForge does not look inside them, and only ever serves them as downloads. If an antivirus runs on the host, exclude Garage's data directory (`/data/pwnforge/garage/data`) from it: a file it moves or cleans is lost to PwnForge. What members download is for their own antivirus.
+
+#### Disk space
+
+Three limits in `.env` bound what the files take: how many on a challenge (50), and how many bytes for a workspace (5 GiB) and for the whole instance (20 GiB). Lowering one deletes nothing.
+
+**Leave a margin on the disk.** In the default setup the files are on the same disk as PostgreSQL, which stops when it is full, and the site with it. Besides the 20 GiB, count the database, the avatars, the images and your backups. A deleted file also takes a while to leave the disk, as Garage reclaims the space later. If the disk is small, lower `PWNFORGE_ATTACHMENTS_INSTANCE_BYTES` before you open the instance.
+
+A quota set on the Garage bucket itself is optional. Keep it above the instance's limit, with room to spare: reached first, it refuses files the instance still counts as fitting.
+
+#### Slow uploads through your proxy
+
+A slow connection can take minutes to send 50 MiB. PwnForge allows for it; your proxy may not. Traefik v3 gives a request 60 seconds, body included, which cuts a 50 MiB file sent at less than 7 Mbit/s. Raise the limit on its HTTPS entry point, here named `websecure`:
+
+```yaml
+entryPoints:
+  websecure:
+    transport:
+      respondingTimeouts:
+        readTimeout: 15m
+```
+
+#### Files and database out of step
+
+The two agree by themselves, crashes included. They part when one is changed without the other: a backup restored on one side, rows deleted by hand, a file removed by an antivirus. To compare them:
+
+```bash
+docker compose exec backend pwnforge-admin storage orphans
+```
+
+It lists the objects no attachment names, and the attachments whose file is gone. It changes nothing. With `--delete`, it deletes the former for good, after asking, and never the latter.
+
+**Do not use `--delete` after restoring an old database backup.** Every file sent since that backup looks like an orphan. Restore the matching files, or a more recent database, instead. Back up both one right after the other, and restore the pair: only what was sent or deleted in between is then out of step.
+
 ### Stop, update and restart
 
-`docker compose stop`, `docker compose down` and the recreation `docker compose up -d` does after a `docker compose pull` all send the backend SIGTERM. It then stops accepting connections, answers the requests already under way, and waits for the work they left running: the verification and password reset mails sent after the answer, and the cleanup pass if one is running, which finishes its current batch and starts no other. It gives all of it `SHUTDOWN_GRACE_SECS` (25 seconds by default, see `.env.example`), then exits anyway and logs how many tasks it abandoned. Docker waits 30 seconds (`stop_grace_period` in `docker-compose.yml`) before it kills the process, so keep `SHUTDOWN_GRACE_SECS` below that. The logs show each step: the signal received, the number of tasks waited for, and `shutdown complete`.
+`docker compose stop`, `docker compose down` and the recreation `docker compose up -d` does after a `docker compose pull` all send the backend SIGTERM. It then stops accepting connections, answers the requests already under way, and waits for the work they left running: the verification and password reset mails sent after the answer, the files being sent or downloaded, and the cleanup pass if one is running, which finishes its current batch and starts no other. It gives all of it `SHUTDOWN_GRACE_SECS` (25 seconds by default, see `.env.example`), then exits anyway and logs how many tasks it abandoned. Docker waits 30 seconds (`stop_grace_period` in `docker-compose.yml`) before it kills the process, so keep `SHUTDOWN_GRACE_SECS` below that. The logs show each step: the signal received, the number of tasks waited for, and `shutdown complete`.
 
-A stop with no notice is not covered: a crash, `docker kill`, the kernel's out-of-memory killer or a power loss end the process at once. The database stays consistent, as Postgres rolls back any transaction left open, but a mail under way is not sent: whoever was waiting for it asks for a new link.
+A stop with no notice is not covered: a crash, `docker kill`, the kernel's out-of-memory killer or a power loss end the process at once. The database stays consistent, as Postgres rolls back any transaction left open, but a mail under way is not sent: whoever was waiting for it asks for a new link. A file under way is to be sent again, and what had arrived of it is cleaned up within two hours.
 
 > **Important**: `docker-compose.yml` is the **production** configuration. It pulls pre-built images from GHCR and does not reflect local source changes. If you're contributing code or want hot-reload, use `docker-compose.dev.yml` instead (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 

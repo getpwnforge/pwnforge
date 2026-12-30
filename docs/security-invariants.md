@@ -174,8 +174,9 @@ A rate limit counts requests over time, not what they hold at once, and a
 `spawn_blocking` task outlives the request that started it. Anything that takes
 megabytes per request goes through a `services::work_slots::WorkSlots`, one per
 kind of work for the whole process: `HASHES` for every Argon2 computation,
-`UPLOADS` for the avatar bodies, `RENDERS` for the avatar renders. Their counts
-come from one budget, written in that module, and it is that budget a new kind
+`UPLOADS` for the avatar bodies, `RENDERS` for the avatar renders. The files
+sent and received have theirs in `services::transfer_slots`. Their counts
+come from one budget, written in `work_slots`, and it is that budget a new kind
 of work, or a larger count, has to fit in.
 
 - The slot moves into the blocking closure, so it is held for as long as the
@@ -189,8 +190,25 @@ of work, or a larger count, has to fit in.
   costs the same Argon2 computation (`password_service::NO_ACCOUNT_HASH`). A
   refusal counts as no failed attempt.
 
+A transfer of a file lasts minutes, so its slot has rules of its own:
+
+- **It goes with the transfer, not with the request.** The body of a download
+  outlives its handler, and an upload has to clean up after a client that left:
+  each runs in a task of `BackgroundTasks`, which holds the slot. Dropping it is
+  the only way to give it back, whether the transfer ends, is cut, fails, is
+  stopped or panics.
+- **An account has two uploads and four downloads at most**, refused at once
+  with `429 too_many_transfers`: a single one would otherwise take every place.
+- **Only the transfer leaves the 80 requests of `app.rs`.** What comes before
+  it, the session, the role and the first transaction, uses the database pool
+  those 80 are sized for. `middleware::transfer::Opening` holds the place until
+  then.
+- **Every wait is bounded** (`transfer::Pace`), on the client's side and on the
+  store's: a silent one gives its place back after 30 seconds.
+
 nginx, in front, holds no slot but has a budget too. The bodies it is receiving
-sit in a sized `/tmp`, and what each connection costs, in nginx and in the
+sit in a sized `/tmp`, those of attachments aside, which it passes on as they
+come, and what each connection costs, in nginx and in the
 kernel, is multiplied by a fixed number of connections: `worker_processes` times
 `worker_connections` in `frontend/nginx.main.conf`, those to the backend
 included, and the `tcp_rmem` and `tcp_wmem` of `docker-compose.yml`. Raising any
@@ -213,7 +231,7 @@ deciding question is whether anything else bounds abuse of that route:
 | --- | --- | --- |
 | A password or an opaque token the caller must already hold | Fail **open** | `login`, `refresh`, `password/reset`, `email/verify`, `email/resend` |
 | Nothing | Fail **closed** (`503`) | `register`, `password/forgot`, `contact`, `setup` |
-| A session any account can open, and nothing bounding the work | Fail **closed** (`503`) | avatar upload, password change |
+| A session any account can open, and nothing bounding the work | Fail **closed** (`503`) | avatar upload, attachment upload, password change |
 | A session on any team, and a mail to an address the caller names | Fail **closed** (`503`) | team and workspace invitations, by username or by address |
 
 The last three rows are the ones that matter. The routes in the second are
@@ -221,7 +239,8 @@ reachable by anyone and most of them send mail to an address the caller never
 proved they own, so an unlimited one is a free mailer, and for `register`,
 unbounded account creation and an Argon2 CPU sink as well. The avatar upload
 needs a session, but any account will do, and it hands attacker-chosen bytes
-to an image decoder: an unmetered one is a CPU sink. A password change has a
+to an image decoder: an unmetered one is a CPU sink. An attachment is written to
+a disk shared with the database, sixty an hour for an account. A password change has a
 password underneath, but behind a session: whoever holds a stolen one could
 otherwise guess the current password as fast as the server runs Argon2, and
 make it run Argon2 as often. An invitation needs no more than a team of one's
@@ -465,6 +484,10 @@ shipped, kept and read by more people than the database.
 - **An address with no account** is logged as `address_pseudonym`, a keyed
   digest: repeated attempts can be told, but a guess cannot be checked against
   the logs, as it could against a plain hash.
+- **The name of a file is the client's text too.** It comes in a header,
+  `X-Filename`, never in the URL, which nginx logs. It goes to the database and
+  to the members who list the files, and nowhere else: not in the feed, the logs
+  or an error.
 - **A body that carries a secret has no `Debug`.** The list in
   `domain/src/dto/mod.rs` does not compile otherwise; add a new one to it.
 
@@ -540,8 +563,8 @@ gave.
 
 Two transactions that take the same locks in opposite orders wait for each other
 until PostgreSQL kills one, and somebody gets a 500. A write on a challenge, on
-its notes or on the tags of its workspace takes what it needs of these, in this
-order, and nothing after the last:
+its notes, its files or on the tags of its workspace takes what it needs of
+these, in this order, and nothing after the last:
 
 1. **the workspace's row**, `FOR SHARE` (`workspace_service::lock_for_member`):
    an archive or a move of `ends_at` cannot land before the commit;
@@ -558,9 +581,15 @@ order, and nothing after the last:
    (`tag_service::lock_usable_tags`), `FOR UPDATE` to delete one;
 4. **the challenge's row**, `FOR NO KEY UPDATE`
    (`challenge_service::locked_challenge`). It is also the lock of everything
-   that hangs off the challenge, its notes included: their quota, their
-   revisions and the refusal of a write on a deleted challenge all rest on it.
-   Nothing locks a note's own row, so never write one without it.
+   that hangs off the challenge, its notes and files included: their quota,
+   their revisions and the refusal of a write on a deleted challenge all rest on
+   it. Nothing locks a note's own row, nor an attachment's, so never write one
+   without it;
+5. **the attachments' quota**, an advisory lock on the whole instance
+   (`attachment_service::begin_upload`), for the start of an upload alone. The
+   quotas are sums, and two uploads that read them at once would both fit.
+   Every upload of the instance waits for it: hold it for the sums and the
+   reservation, never for a transfer.
 
 Moving a flag to a new key (`flag_service::reseal`) takes the last one alone, a
 challenge at a time, so it keeps to the order. It reads the flag again under that
@@ -579,6 +608,43 @@ asked for again. Closing it would mean ordering by hand what two cascades do.
 An operation takes its instant after its last lock, which dates the row and its
 line in the feed. This is the one place that states the order; the services refer
 to it.
+
+## A file is announced before it is stored, and is never opened by a browser
+
+An attachment is whatever a member sends, malware included: that is what the
+feature is for. Nothing here looks inside one, and nothing may run it.
+
+- **It only ever comes out as a download.** `application/octet-stream`,
+  `Content-Disposition: attachment`, `nosniff`, and a CSP of `default-src
+  'none'; sandbox`. An HTML page shown on our origin would act as whoever opens
+  it. Never serve one inline, by its own type, or by a public or presigned URL.
+- **Access is checked on every download,** and the file is looked up by its id,
+  its challenge and its workspace in one query. An id from elsewhere is a `404`.
+- **`Filename` is the only way in for a name.** It replaces separators, control
+  characters and those that reorder text, so that `photo<RLO>gnp.exe` cannot
+  pass for an image. The header of a download is written from it
+  (`Filename::content_disposition`), never from the raw text.
+- **The object is queued for deletion before its first byte is sent,** due an
+  hour later, in the transaction that reserves its size. A crash at any point
+  leaves a row that names it. That row leaves the queue in the transaction that
+  records the attachment, and only if it is not about to come due.
+- **When the outcome of that transaction is unknown, nothing is deleted.** The
+  cleanup starts by updating the row: gone, the attachment was recorded, and its
+  object must stay.
+- **The role is read again once the file has come.** Fourteen minutes are enough
+  to be removed from the workspace, or for the challenge to be deleted.
+- **A quota is a sum, never a counter:** the files recorded plus the sizes
+  reserved, in a single statement. In two, a file passing from one to the other
+  could be in neither. Too many files on a challenge is a `422`; too many bytes,
+  a `507`.
+- **What deletes a challenge or a workspace queues its prefix** before the
+  commit. The rows go by cascade, and with them the only trace of the objects.
+
+`pwnforge-admin storage orphans --delete` trusts the database over the bucket.
+Over a database restored from an old backup, that would delete every file sent
+since. It refuses when no object matches, keeps what is less than 24 hours old,
+looks each object up again before it deletes it, and past 10% of the objects asks
+for their number to be typed: `--yes` does not do.
 
 ## Flag encryption covers the flag field, and nothing people type
 

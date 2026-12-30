@@ -3,12 +3,14 @@
 - **Status**: accepted
 - **Date**: 2026-09-22
 - **Scope**: `services::storage_service`, `services::avatar_service`,
-  `api::routes::avatars`, `ops/garage/bootstrap.py`
+  `api::routes::avatars`, `ops/garage/bootstrap.py`; since 2026-12-30,
+  `services::attachment_service`, `services::transfer`,
+  `api::routes::attachments`
 
 ## Context
 
-PwnForge stores two families of files: challenge attachments (Phase 4, not yet
-implemented) and avatars for users, teams and workspaces. S3 is the only
+PwnForge stores two families of files: challenge attachments and avatars for
+users, teams and workspaces. S3 is the only
 runtime backend. There is no local filesystem mode, and therefore no
 `PWNFORGE_STORAGE_BACKEND` variable. Garage is bundled in the Compose stack by
 default, but AWS S3, Cloudflare R2 and Scaleway must all work without forking
@@ -51,10 +53,12 @@ objects, so the size has to appear somewhere. As a suffix it keeps both
 renditions under the same version prefix, which is what lets the previous
 version be deleted with a single prefix scan.
 
-There is **no** data migration. No attachment exists today and no slug-shaped
-key was ever written. The scheme is set down now so that the bucket the
-bootstrap provisions has a documented keyspace, and so the slug-based scheme is
-not reinvented when the feature lands.
+There is **no** data migration: no slug-shaped key was ever written.
+
+The three ids of an attachment key also put a listing of the bucket in the same
+order as the rows sorted by `(workspace_id, challenge_id, id)`. `pwnforge-admin
+storage orphans` walks both at once on the strength of that, and refuses to go
+on with a store that does not list in order.
 
 ## 2. Avatars follow a different regime from attachments
 
@@ -150,10 +154,10 @@ The 404/403 rule from [docs/security-invariants.md](../security-invariants.md#a-
 applies: a non-member gets `404`, because a `403` would confirm the team or
 workspace exists, and a member whose role is insufficient gets `403`.
 
-## 4. Design constraint: attachments must be streamed
+## 4. Attachments are streamed
 
-**Recorded now, before the code exists, because this is the only moment at
-which it costs nothing.**
+The constraint below was recorded before the code existed. What was built, and
+what the trials taught, follows it.
 
 `ObjectStore::put` takes a `Vec<u8>` and `aws_sdk_s3::put_object` turns it into
 a single PUT. S3 accepts a single PUT up to 5 GB, so "a 50 MB attachment goes
@@ -166,12 +170,7 @@ concurrent 50 MB uploads are 500 MB of buffers, plus the rest of the process. A
 single authenticated account is enough to cause an OOM, with no exploit
 involved, simply by opening requests in parallel.
 
-Exposure is low today: only avatars exist, capped at 5 MB, and a dedicated rate
-limit bounds their frequency. But the Phase 4 attachment path **will inherit
-this buffered `put_object`** unless something prevents it, because it is the
-path that already exists and it will appear to work.
-
-So, as a constraint and not a TODO:
+So, as a constraint:
 
 1. **Attachments must never be buffered in memory.** Their upload goes through
    a multipart, or through a body streamed directly to S3 (a `ByteStream` fed
@@ -187,7 +186,7 @@ So, as a constraint and not a TODO:
    and their five-second wait are not for transfers that last minutes.
 3. **Reads have the same problem.** `ObjectStore::get` collects the whole body
    in memory, bounded by an explicit `limit` precisely so that nobody uses it
-   without thinking about it. Serving an attachment will mean handing the
+   without thinking about it. Serving an attachment means handing the
    `ByteStream` to the response body rather than collecting it.
 4. **nginx must not hold them either.** It reads a whole body before it passes
    it on, in a 56 MB tmpfs counted in a 128 MB container: two attachments do
@@ -202,6 +201,41 @@ So, as a constraint and not a TODO:
 
 Avatars stay buffered, 5 MB each: a body limit at the same value, the slots
 above and a dedicated rate limit bound them.
+
+### What was built
+
+One `PutObject` whose body is the client's, chunk by chunk
+(`ObjectStore::put_stream`), and one `GetObject` read the same way
+(`get_stream`). No multipart upload: it holds 5 MiB per part, and leaves parts
+behind when it is cut. The client sends the file as the raw body, so its size
+is known before the first byte and the quotas are checked against it.
+
+- **The upload is not signed chunk by chunk.** By default the SDK adds a
+  checksum at the end of a streamed body and signs each chunk
+  (`STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER`), which Garage 2.4.1 refuses.
+  This one call sets `request_checksum_calculation(WhenRequired)`. The store
+  then checks nothing of what it receives.
+- **So the SHA-256 is checked on the way out.** It is computed on what the
+  client sends, recorded, and computed again on what the store returns. The last
+  chunk leaves only once both agree. Otherwise the connection is cut before the
+  announced size, and the log names the attachment: a damaged file is an
+  interrupted download, never one that looks whole.
+- **The SDK's stall protection is off for both.** It gave up on a store frozen
+  for 8 seconds, where waiting would do. `transfer::Pace` replaces it: 30
+  seconds without a byte, and a total of 30 seconds plus the size at 64 KiB/s,
+  which is 14 minutes for 50 MiB.
+- **A streamed body is never sent twice**, so the SDK cannot retry. A store
+  that restarts during an upload is a `503`, and the client starts again.
+- **The memory is in the kernel.** The process holds 1 to 2 MiB per transfer,
+  but the socket buffers of its two connections count in the container's limit
+  and grow to 6 MB received and 4 MB sent. The `sysctls` of the `backend`
+  service stop them at 256 KiB each. The budget is in `work_slots.rs`.
+- **A refusal reads what is left of the body**, for 10 seconds at most
+  (`middleware::transfer`). A connection closed on a client that is still
+  sending can lose the answer: without this, nginx turned 2 refusals of 80 into
+  a `502` in one trial, and 14 of 20 in another.
+- **No ranges.** Resuming 50 MiB saves little, and each range would be one more
+  request and one more slot. Adding them later breaks no client.
 
 ## 5. Accepted limitations
 
