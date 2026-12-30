@@ -325,6 +325,11 @@ impl Upload {
         recorded
     }
 
+    /// Gives the room back: nobody is there any more to send the file.
+    pub async fn give_up(self, db: &DatabaseConnection, store: &ObjectStore) {
+        self.reservation.release(db, store).await;
+    }
+
     /// The access is checked anew: the member may have been excluded, the
     /// workspace archived or the challenge deleted while the bytes came.
     async fn record(
@@ -508,9 +513,13 @@ pub async fn readable_attachment(
 }
 
 impl Readable {
-    /// The header that names the download.
-    pub fn content_disposition(&self) -> Result<String, AttachmentError> {
-        Ok(Filename::parse(&self.0.filename)?.content_disposition())
+    /// The header that names the download. A name this code would not have
+    /// recorded is left out, and the file still given.
+    pub fn content_disposition(&self) -> String {
+        Filename::parse(&self.0.filename).map_or_else(
+            |_| "attachment".to_owned(),
+            |name| name.content_disposition(),
+        )
     }
 
     /// Opens the object. Returns the body of the response, and what feeds it,

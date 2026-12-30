@@ -1,15 +1,21 @@
 // crates/api/src/app.rs
-use crate::{middleware::tracing::request_id_middleware, routes, state::AppState};
+use crate::{
+    middleware::tracing::request_id_middleware,
+    middleware::transfer::{OpeningBounds, count_opening, finish_reading},
+    routes,
+    state::AppState,
+};
 use axum::{
     Router,
     extract::DefaultBodyLimit,
     http::{
-        Method, StatusCode,
+        HeaderName, Method, StatusCode,
         header::{AUTHORIZATION, CONTENT_TYPE},
     },
     middleware,
 };
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
+use tokio::sync::Semaphore;
 use tower::limit::GlobalConcurrencyLimitLayer;
 use tower_http::{
     cors::{AllowOrigin, CorsLayer},
@@ -70,15 +76,40 @@ pub fn build_router(state: AppState) -> Router {
             Method::DELETE,
             Method::OPTIONS,
         ])
-        .allow_headers([CONTENT_TYPE, AUTHORIZATION])
+        .allow_headers([
+            CONTENT_TYPE,
+            AUTHORIZATION,
+            HeaderName::from_static(routes::attachments::FILENAME_HEADER),
+        ])
         .max_age(Duration::from_secs(3600));
 
     let max_concurrent_requests =
         state.config.database_max_connections as usize * REQUESTS_PER_DB_CONNECTION;
 
+    let in_flight = Arc::new(Semaphore::new(max_concurrent_requests));
+
+    // Outside the two layers below, which count and time a request until its
+    // answer: a file may take minutes to come, and would hold one of these
+    // places all along. `count_opening` applies both to what comes before the
+    // first byte: the session, the rights, the quotas. A download needs none of
+    // this, since its answer starts before its body.
+    let uploads = routes::attachments::upload_router()
+        .layer(middleware::from_fn_with_state(
+            OpeningBounds {
+                in_flight: in_flight.clone(),
+                timeout: REQUEST_TIMEOUT,
+            },
+            count_opening,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.background.clone(),
+            finish_reading,
+        ));
+
     let api_v1 = Router::new()
         .merge(routes::health::router())
         .merge(routes::alerts::router())
+        .merge(routes::attachments::router())
         .merge(routes::avatars::router())
         .merge(routes::contact::router())
         .merge(routes::teams::router())
@@ -102,7 +133,7 @@ pub fn build_router(state: AppState) -> Router {
         // latter builds a fresh semaphore on every `layer()` call, and axum
         // calls it once per route, which would hand each route its own
         // independent allowance instead of bounding the instance as a whole.
-        .layer(GlobalConcurrencyLimitLayer::new(max_concurrent_requests))
+        .layer(GlobalConcurrencyLimitLayer::with_semaphore(in_flight))
         // Answers with a bare 408, outside the `AppError` envelope every other
         // response uses: the layer sits above the handlers and never reaches
         // `IntoResponse`. Acceptable for now because a client that timed out
@@ -112,6 +143,7 @@ pub fn build_router(state: AppState) -> Router {
             StatusCode::REQUEST_TIMEOUT,
             REQUEST_TIMEOUT,
         ))
+        .merge(Router::new().nest("/api/v1", uploads))
         .layer(cors)
         .layer(middleware::from_fn(request_id_middleware))
         .with_state(state)

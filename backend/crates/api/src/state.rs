@@ -6,6 +6,7 @@ use services::background::BackgroundTasks;
 use services::config::Config;
 use services::setup_service::BootToken;
 use services::storage_service::ObjectStore;
+use services::transfer_slots::TransferSlots;
 use services::work_slots::WorkSlots;
 use std::sync::Arc;
 
@@ -23,6 +24,10 @@ pub struct AppState {
     /// the process, `avatar_service::UPLOADS`; here so that a test can fill
     /// one of its own.
     pub avatar_uploads: &'static WorkSlots,
+    /// The files on their way in, and out: `transfer_slots::UPLOADS` and
+    /// `DOWNLOADS`, here for the same reason.
+    pub uploads: &'static TransferSlots,
+    pub downloads: &'static TransferSlots,
     /// The work a request leaves running after its answer, tracked so that a
     /// shutdown waits for it (see `shutdown`).
     pub background: BackgroundTasks,

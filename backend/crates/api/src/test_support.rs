@@ -20,6 +20,7 @@ use services::setup_service::BootToken;
 use services::storage_service::{
     AvatarKind, AvatarSize, Bucket, ObjectStore, S3Store, StorageError, avatar_key,
 };
+use services::transfer_slots::TransferSlots;
 use services::work_slots::WorkSlots;
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
@@ -225,6 +226,7 @@ pub(crate) async fn app_with_background(
         background,
         BootToken::default(),
         &avatar_service::UPLOADS,
+        TransferSlotsPair::default(),
     )
     .await
 }
@@ -240,6 +242,7 @@ pub(crate) async fn app_with_setup_token(
         BackgroundTasks::new(),
         BootToken::new(token.to_owned()),
         &avatar_service::UPLOADS,
+        TransferSlotsPair::default(),
     )
     .await
 }
@@ -256,6 +259,46 @@ pub(crate) async fn app_with_avatar_uploads(
         BackgroundTasks::new(),
         BootToken::default(),
         slots,
+        TransferSlotsPair::default(),
+    )
+    .await
+}
+
+/// The transfer slots of one router. Its own by default, as many as in
+/// production: the tests that run side by side would refuse each other.
+#[derive(Clone, Copy)]
+pub(crate) struct TransferSlotsPair {
+    pub(crate) uploads: &'static TransferSlots,
+    pub(crate) downloads: &'static TransferSlots,
+}
+
+impl Default for TransferSlotsPair {
+    fn default() -> Self {
+        let slots = |process, account| {
+            let wait = std::time::Duration::from_millis(50);
+            &*Box::leak(Box::new(TransferSlots::new(process, account, wait)))
+        };
+        Self {
+            uploads: slots(8, 2),
+            downloads: slots(16, 4),
+        }
+    }
+}
+
+/// `app_with_background`, with transfer slots the test can look at.
+pub(crate) async fn app_with_transfers(
+    db: &sea_orm::DatabaseConnection,
+    config: Config,
+    background: BackgroundTasks,
+    transfers: TransferSlotsPair,
+) -> axum::Router {
+    build_app(
+        db,
+        config,
+        background,
+        BootToken::default(),
+        &avatar_service::UPLOADS,
+        transfers,
     )
     .await
 }
@@ -266,6 +309,7 @@ async fn build_app(
     background: BackgroundTasks,
     setup_token: BootToken,
     avatar_uploads: &'static WorkSlots,
+    transfers: TransferSlotsPair,
 ) -> axum::Router {
     let db = db.clone();
 
@@ -304,6 +348,8 @@ async fn build_app(
         setup_token,
         storage: Arc::new(storage),
         avatar_uploads,
+        uploads: transfers.uploads,
+        downloads: transfers.downloads,
         background,
     })
 }
@@ -604,40 +650,57 @@ where
 
 // ---- Logs -----------------------------------------------------------------
 
-/// What this thread logs while it is held, every level included. For the
+thread_local! {
+    /// What this thread logged since it captures; `None` when it does not.
+    static LOGGED: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What this thread logs while it is held, `debug` included. For the
 /// tests of what must not be in the logs: `#[tokio::test]` runs its tasks on
 /// the thread of the test, so theirs are in it too.
-pub(crate) struct Logs {
-    written: Arc<std::sync::Mutex<Vec<u8>>>,
-    _guard: tracing::subscriber::DefaultGuard,
-}
+///
+/// One subscriber for the whole test binary, which keeps only what a capturing
+/// thread logs. One set for a single thread would miss lines: `tracing`
+/// remembers, per call site and for every thread, that nobody listened when
+/// the first one came by.
+pub(crate) struct Logs(());
 
 impl Logs {
     pub(crate) fn capture() -> Self {
-        let written = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let writer = LogWriter(Arc::clone(&written));
-        let subscriber = tracing_subscriber::fmt()
-            .with_env_filter("debug,hyper=info")
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish();
-        Self {
-            written,
-            _guard: tracing::subscriber::set_default(subscriber),
-        }
+        static INSTALLED: std::sync::Once = std::sync::Once::new();
+        INSTALLED.call_once(|| {
+            tracing_subscriber::fmt()
+                .with_env_filter("debug,hyper=info")
+                .with_ansi(false)
+                .with_writer(|| LogWriter)
+                .init();
+        });
+        LOGGED.set(Some(Vec::new()));
+        Self(())
     }
 
     pub(crate) fn text(&self) -> String {
-        String::from_utf8_lossy(&self.written.lock().expect("the log lock")).into_owned()
+        LOGGED.with_borrow(|logged| {
+            String::from_utf8_lossy(logged.as_deref().expect("this thread captures")).into_owned()
+        })
     }
 }
 
-#[derive(Clone)]
-struct LogWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+impl Drop for Logs {
+    fn drop(&mut self) {
+        LOGGED.set(None);
+    }
+}
+
+struct LogWriter;
 
 impl std::io::Write for LogWriter {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("the log lock").extend(bytes);
+        LOGGED.with_borrow_mut(|logged| {
+            if let Some(logged) = logged {
+                logged.extend(bytes);
+            }
+        });
         Ok(bytes.len())
     }
 

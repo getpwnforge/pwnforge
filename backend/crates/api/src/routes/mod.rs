@@ -1,4 +1,5 @@
 pub mod alerts;
+pub mod attachments;
 pub mod auth;
 pub mod avatars;
 pub mod contact;

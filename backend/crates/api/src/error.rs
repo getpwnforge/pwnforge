@@ -8,14 +8,15 @@ use axum::{
 use serde_json::json;
 use services::log_error::brief;
 use services::{
-    alert_service::AlertError, auth_service::AuthError, auth_token_service::AuthTokenError,
-    avatar_service::AvatarError, blocked_email_service::BlockedEmailError,
+    alert_service::AlertError, attachment_service::AttachmentError, auth_service::AuthError,
+    auth_token_service::AuthTokenError, avatar_service::AvatarError,
+    blocked_email_service::BlockedEmailError, challenge_service::ChallengeError,
     contact_service::ContactError, email_service::EmailError, instance_service::InstanceError,
     legal_service::LegalError, password_service::PasswordError,
     permissions_service::PermissionsError, session_service::SessionError,
     setup_service::SetupError, slug_service, storage_service::StorageError,
-    team_service::TeamError, workspace_invitation_service::WorkspaceInvitationError,
-    workspace_service::WorkspaceError,
+    team_service::TeamError, transfer::TransferError, transfer_slots::TransferSlotError,
+    workspace_invitation_service::WorkspaceInvitationError, workspace_service::WorkspaceError,
 };
 use std::collections::HashMap;
 
@@ -74,6 +75,20 @@ pub enum AppError {
 
     #[error(transparent)]
     Avatar(#[from] AvatarError),
+
+    #[error(transparent)]
+    Attachment(#[from] AttachmentError),
+
+    #[error(transparent)]
+    TransferSlot(#[from] TransferSlotError),
+
+    /// No `Content-Length` on a route that has to know the size first.
+    #[error("length required")]
+    LengthRequired,
+
+    /// A task of ours did not end, for a reason that is in the logs.
+    #[error("internal error")]
+    Internal,
 
     #[error(transparent)]
     Permissions(#[from] PermissionsError),
@@ -151,6 +166,30 @@ impl IntoResponse for AppError {
             }
 
             AppError::Avatar(err) => avatar_response(&err),
+            AppError::Attachment(err) => attachment_response(err),
+
+            // No Retry-After: it is the caller's own transfers that have to
+            // end, which only they know about.
+            AppError::TransferSlot(TransferSlotError::AccountFull) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({ "error": "too_many_transfers" })),
+            )
+                .into_response(),
+            AppError::TransferSlot(TransferSlotError::Busy(_)) => {
+                AppError::ServiceUnavailable.into_response()
+            }
+
+            AppError::LengthRequired => (
+                StatusCode::LENGTH_REQUIRED,
+                Json(json!({ "error": "length_required" })),
+            )
+                .into_response(),
+
+            AppError::Internal => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "internal_error" })),
+            )
+                .into_response(),
 
             AppError::Permissions(err) => {
                 tracing::error!(error = %brief(&err), "permission resolution failed");
@@ -423,57 +462,10 @@ fn avatar_response(err: &AvatarError) -> Response {
             (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
         }
 
-        AvatarError::Storage(storage) => match storage {
-            // The row named a version the bucket does not hold.
-            // Already logged as an inconsistency by the service.
-            StorageError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
-
-            // 507 rather than 503: the store is answering fine and
-            // retrying will never help. Someone has to raise the
-            // quota or delete objects, and the operator needs to
-            // be able to tell this apart from an outage at a
-            // glance - which is the whole reason this is not
-            // folded into `Backend`.
-            StorageError::QuotaExceeded { .. } => {
-                tracing::error!(error = %brief(err), "object storage quota reached");
-                (StatusCode::INSUFFICIENT_STORAGE, "storage_quota_exceeded")
-            }
-
-            // The provider refused our credential. The caller did
-            // nothing wrong and can do nothing about it: this is
-            // our own grant or policy being incomplete, so it is a
-            // 500 with a log line that names the likely cause,
-            // not a 503 that suggests waiting.
-            StorageError::AccessDenied { .. } => {
-                tracing::error!(
-                    error = %brief(err),
-                    "object storage refused our credential; check the key's \
-                     grants on both buckets"
-                );
-                (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
-            }
-
-            StorageError::BucketUnavailable { .. } | StorageError::Backend(_) => {
-                tracing::error!(error = %brief(err), "object storage unavailable");
-                (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable")
-            }
-            // Both come from a streamed object only, which no avatar is.
-            StorageError::Interrupted | StorageError::UnexpectedSize { .. } => {
-                tracing::error!(error = %brief(err), "an avatar was streamed");
-                (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
-            }
-            StorageError::TooLarge { .. } => {
-                tracing::error!(error = %brief(err), "stored avatar is past the read limit");
-                (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
-            }
-            // A prefix our own code built wrong, refused before any request
-            // went out. No avatar route deletes by prefix itself (the purge
-            // does, and never fails the request), so this is a bug if seen.
-            StorageError::UnsafePrefix { .. } => {
-                tracing::error!(error = %brief(err), "refused to delete under an unsafe prefix");
-                (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
-            }
-        },
+        // The row named a version the bucket does not hold. Already logged as
+        // an inconsistency by the service.
+        AvatarError::Storage(StorageError::NotFound) => (StatusCode::NOT_FOUND, "not_found"),
+        AvatarError::Storage(storage) => storage_failure(storage),
 
         AvatarError::Db(_) => {
             tracing::error!(error = %brief(err), "avatar store failure");
@@ -481,6 +473,118 @@ fn avatar_response(err: &AvatarError) -> Response {
         }
     };
 
+    (status, Json(json!({ "error": code }))).into_response()
+}
+
+/// What a failure of the object store is to a client, logged for the operator.
+fn storage_failure(err: &StorageError) -> (StatusCode, &'static str) {
+    match err {
+        // 507 rather than 503: the store is answering fine and retrying will
+        // never help. Someone has to raise the quota or delete objects, and the
+        // operator needs to be able to tell this apart from an outage at a
+        // glance - which is the whole reason this is not folded into `Backend`.
+        StorageError::QuotaExceeded { .. } => {
+            tracing::error!(error = %brief(err), "object storage quota reached");
+            (StatusCode::INSUFFICIENT_STORAGE, "storage_quota_exceeded")
+        }
+
+        // The provider refused our credential. The caller did nothing wrong and
+        // can do nothing about it: this is our own grant or policy being
+        // incomplete, so it is a 500 with a log line that names the likely
+        // cause, not a 503 that suggests waiting.
+        StorageError::AccessDenied { .. } => {
+            tracing::error!(
+                error = %brief(err),
+                "object storage refused our credential; check the key's \
+                 grants on both buckets"
+            );
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
+        }
+
+        StorageError::BucketUnavailable { .. }
+        | StorageError::Backend(_)
+        | StorageError::Interrupted => {
+            tracing::error!(error = %brief(err), "object storage unavailable");
+            (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable")
+        }
+
+        // An object that is not what was stored, or a prefix our own code built
+        // wrong, refused before any request went out. The services answer for
+        // a missing object themselves.
+        StorageError::NotFound
+        | StorageError::TooLarge { .. }
+        | StorageError::UnexpectedSize { .. }
+        | StorageError::UnsafePrefix { .. } => {
+            tracing::error!(error = %brief(err), "unexpected state of the object storage");
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
+        }
+    }
+}
+
+fn attachment_response(err: AttachmentError) -> Response {
+    let (status, code) = match err {
+        AttachmentError::Challenge(err) => return challenge_response(err),
+        AttachmentError::Db(err) => return AppError::Db(err).into_response(),
+
+        AttachmentError::AttachmentNotFound => (StatusCode::NOT_FOUND, "attachment_not_found"),
+        AttachmentError::InvalidFilename(_) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "invalid_filename")
+        }
+        AttachmentError::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "attachment_too_large"),
+
+        // Two families, as `storage_quota_exceeded`: a number of things of
+        // one challenge is the client's to change, a disk is not.
+        AttachmentError::LimitReached => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "attachment_limit_reached")
+        }
+        AttachmentError::WorkspaceFull => {
+            (StatusCode::INSUFFICIENT_STORAGE, "workspace_quota_exceeded")
+        }
+        AttachmentError::InstanceFull => {
+            (StatusCode::INSUFFICIENT_STORAGE, "instance_quota_exceeded")
+        }
+
+        AttachmentError::Transfer(err) => match err {
+            // Nobody is left to read the answer to a client that went away.
+            TransferError::SizeMismatch | TransferError::ClientGone => {
+                (StatusCode::BAD_REQUEST, "size_mismatch")
+            }
+            TransferError::ClientStalled => (StatusCode::REQUEST_TIMEOUT, "upload_stalled"),
+            TransferError::Store(err) => storage_failure(&err),
+            TransferError::StoreStalled => {
+                tracing::error!("the object storage stopped answering during a transfer");
+                (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable")
+            }
+            TransferError::Altered => {
+                tracing::error!(error = %brief(&err), "a stored attachment was altered");
+                (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
+            }
+        },
+
+        AttachmentError::Expired => {
+            tracing::error!(error = %brief(&err), "an upload lost its reservation");
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
+        }
+        // Logged by the service, with the id.
+        AttachmentError::ObjectLost(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
+    };
+    (status, Json(json!({ "error": code }))).into_response()
+}
+
+/// Only what the routes under a challenge can meet. The rest belongs to the
+/// routes of Phase 4.6, which bring their codes.
+fn challenge_response(err: ChallengeError) -> Response {
+    let (status, code) = match err {
+        ChallengeError::Db(err) => return AppError::Db(err).into_response(),
+        ChallengeError::Workspace(err) => return workspace_response(err),
+        ChallengeError::Permissions(err) => return AppError::Permissions(err).into_response(),
+        ChallengeError::ChallengeNotFound => (StatusCode::NOT_FOUND, "challenge_not_found"),
+        ChallengeError::InsufficientRole => (StatusCode::FORBIDDEN, "insufficient_role"),
+        err => {
+            tracing::error!(error = %brief(&err), "unexpected challenge error");
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
+        }
+    };
     (status, Json(json!({ "error": code }))).into_response()
 }
 

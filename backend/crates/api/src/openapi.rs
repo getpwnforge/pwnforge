@@ -79,6 +79,8 @@ impl Modify for SecurityAddon {
         crate::routes::teams::accept_invitation_by_id,
         crate::routes::teams::reject_invitation_by_id,
         crate::routes::teams::preview_invitation,
+        crate::routes::attachments::upload_attachment,
+        crate::routes::attachments::download_attachment,
         crate::routes::avatars::read_avatar,
         crate::routes::avatars::upload_avatar,
         crate::routes::avatars::delete_avatar,
@@ -253,6 +255,7 @@ mod tests {
             }
             let uri = path
                 .replace("{slug}", "a%00b")
+                .replace("{challenge_slug}", "chall")
                 .replace("{id}", &Uuid::now_v7().to_string())
                 .replace("{user_id}", &Uuid::now_v7().to_string());
             assert!(

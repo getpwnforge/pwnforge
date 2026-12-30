@@ -14,13 +14,14 @@
 //! No error holds a byte of the file.
 
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http_body::{Body, Frame, SizeHint};
+pub use http_body::Frame;
+use http_body::{Body, SizeHint};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout, timeout_at};
@@ -165,6 +166,70 @@ impl Body for ChannelBody {
     fn size_hint(&self) -> SizeHint {
         SizeHint::with_exact(self.left)
     }
+}
+
+/// A body on loan to whoever handles the request. It comes back when they drop
+/// it, read to its end or not.
+pub struct Lent<B> {
+    body: Option<B>,
+    back: Arc<Mutex<Option<B>>>,
+}
+
+/// Where a `Lent` body comes back.
+pub struct Loan<B>(Arc<Mutex<Option<B>>>);
+
+pub fn lend<B: Body + Unpin>(body: B) -> (Lent<B>, Loan<B>) {
+    let back = Arc::default();
+    let loan = Loan(Arc::clone(&back));
+    let body = Some(body);
+    (Lent { body, back }, loan)
+}
+
+impl<B> Drop for Lent<B> {
+    fn drop(&mut self) {
+        *self.back.lock().unwrap_or_else(PoisonError::into_inner) = self.body.take();
+    }
+}
+
+impl<B: Body + Unpin> Body for Lent<B> {
+    type Data = B::Data;
+    type Error = B::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<B::Data>, B::Error>>> {
+        match &mut self.body {
+            Some(body) => Pin::new(body).poll_frame(cx),
+            None => Poll::Ready(None),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.as_ref().is_none_or(Body::is_end_stream)
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.as_ref().map(Body::size_hint).unwrap_or_default()
+    }
+}
+
+impl<B: Body + Unpin> Loan<B> {
+    /// The body, once dropped, if there is still something to read in it.
+    pub fn unread(self) -> Option<B> {
+        let mut back = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        back.take().filter(|body| !body.is_end_stream())
+    }
+}
+
+/// Reads what is left of a body, for `during` at most, and keeps none of it.
+pub async fn read_out<B: Body + Unpin>(mut body: B, during: Duration) {
+    let reading = async {
+        while let Some(Ok(_)) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await
+        {
+        }
+    };
+    let _ = timeout(during, reading).await;
 }
 
 /// What is known of a file once all of it went through.

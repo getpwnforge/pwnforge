@@ -19,10 +19,16 @@
 //! | Avatar bodies, 5 MiB each (`avatar_service::UPLOADS`) | 4 | 20 |
 //! | Argon2, 19 MiB each (`password_service::HASHES`) | 4 | 76 |
 //! | Avatar renders, 190 MiB each (`avatar_service::RENDERS`) | 1 | 190 |
+//! | Files received, 2.5 MiB each (`transfer_slots::UPLOADS`) | 8 | 20 |
+//! | Files sent, 2.5 MiB each (`transfer_slots::DOWNLOADS`) | 16 | 40 |
 //!
-//! That is 351 MiB. The rest is for the socket buffers and the admin CLI,
+//! That is 411 MiB. The rest is for the other connections and the admin CLI,
 //! which runs in the same container and hashes once. A second render does not
 //! fit in it.
+//!
+//! What a file takes is mostly the kernel's buffers of its two connections, to
+//! the client and to the store. The `sysctls` of `docker-compose.yml` keep them
+//! at 256 KiB each way; without those, one file may take 11.5 MiB.
 //!
 //! A slot bounds what is in use, not what the allocator keeps once it is
 //! freed. The image sets `MALLOC_MMAP_THRESHOLD_` for that (see the

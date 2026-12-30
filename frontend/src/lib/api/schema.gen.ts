@@ -831,6 +831,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Attaches a file to a challenge.
+         * @description The body is the file itself, not a multipart form. The request's
+         *     `Content-Type` is ignored, and nothing is refused for what it holds.
+         */
+        post: operations["upload_attachment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/attachments/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Downloads a file.
+         * @description Every request re-checks the caller's access: there is no link that outlives
+         *     it. The type is always `application/octet-stream`, whatever the file looks
+         *     like, and ranges are not supported.
+         */
+        get: operations["download_attachment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{slug}/exclusions": {
         parameters: {
             query?: never;
@@ -1024,6 +1067,50 @@ export interface components {
          * @enum {string}
          */
         AccentColor: "ember" | "blue" | "violet" | "teal" | "rose" | "amber";
+        /**
+         * @description A file attached to a challenge.
+         *
+         *     No `Debug`, and in the list of `dto/mod.rs`: its name says what a team
+         *     works on, and stays out of the logs.
+         */
+        AttachmentResponse: {
+            /**
+             * @description What the first bytes look like, `application/octet-stream` when they
+             *     look like nothing known. An indication: the download is served as
+             *     `application/octet-stream` whatever this says.
+             */
+            content_type: string;
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * @description As it was sent, but for the characters replaced by `_`. Two files of a
+             *     challenge may have the same.
+             */
+            filename: string;
+            /** Format: uuid */
+            id: string;
+            /** @description Lowercase hexadecimal, of the bytes the server received. */
+            sha256: string;
+            /** Format: int64 */
+            size_bytes: number;
+            uploader?: components["schemas"]["AttachmentUploader"] | null;
+        };
+        /**
+         * @description Who sent a file, shown even once they left the workspace. Same contract as
+         *     `ChallengeAssignee` for the person.
+         */
+        AttachmentUploader: {
+            /**
+             * Format: uuid
+             * @description Under `/api/v1/avatars/users/{user_id}/{avatar_version}/64.webp`.
+             */
+            avatar_version?: string | null;
+            first_name: string;
+            handle: string;
+            last_name: string;
+            /** Format: uuid */
+            user_id: string;
+        };
         /**
          * @description Why a cancelled invitation was cancelled.
          * @enum {string}
@@ -4829,6 +4916,221 @@ export interface operations {
             };
             /** @description Workspace not found, or no access to it */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+        };
+    };
+    upload_attachment: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Name of the file, percent-encoded UTF-8 as encodeURIComponent writes it; 255 characters at most once decoded */
+                "X-Filename": string;
+                /** @description Size of the file. Browsers set it */
+                "Content-Length": number;
+            };
+            path: {
+                /** @description Workspace slug */
+                slug: string;
+                /** @description Challenge slug */
+                challenge_slug: string;
+            };
+            cookie?: never;
+        };
+        /** @description The file as it is, 50 MiB at most. Not multipart; the request Content-Type is ignored. */
+        requestBody: {
+            content: {
+                "application/octet-stream": number[];
+            };
+        };
+        responses: {
+            /** @description Attached */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttachmentResponse"];
+                };
+            };
+            /** @description size_mismatch: the body does not have the size it announced */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Member of the workspace, but only as a viewer */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description No such workspace or challenge, or the caller may not know it exists */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description upload_stalled: nothing came for 30 seconds, or the file came too slowly */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description The workspace is archived */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description length_required: no Content-Length */
+            411: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description attachment_too_large: over 50 MiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description invalid_filename; attachment_limit_reached: the challenge has as many files as it may */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnprocessableErrorResponse"];
+                };
+            };
+            /** @description Rate limited; too_many_transfers: the account has two uploads under way */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description service_unavailable: too many uploads under way, or the rate limiter or the object store cannot be reached */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description workspace_quota_exceeded, instance_quota_exceeded, or storage_quota_exceeded when the object store itself is full */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+        };
+    };
+    download_attachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace slug */
+                slug: string;
+                /** @description Challenge slug */
+                challenge_slug: string;
+                /** @description Id of the attachment */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The file, always as an attachment. A connection cut before Content-Length bytes means that the file did not come whole */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description No such workspace, challenge or attachment, or the caller may not know it exists */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description too_many_transfers: the account has four downloads under way */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description internal_error: among others, the file is lost or damaged in the object store */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description service_unavailable: too many downloads under way, or the object store cannot be reached */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

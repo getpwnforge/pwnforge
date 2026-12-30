@@ -10,6 +10,7 @@ pub mod auth;
 pub mod client_ip;
 pub mod setup;
 pub mod tracing;
+pub mod transfer;
 
 pub(crate) fn session_context(headers: &HeaderMap, client_ip: Option<IpAddr>) -> SessionContext {
     let user_agent = headers

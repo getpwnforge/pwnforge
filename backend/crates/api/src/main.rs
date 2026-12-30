@@ -22,6 +22,7 @@ use services::background::{BackgroundTasks, Shutdown};
 use services::flag_service;
 use services::setup_service::{self, BootToken};
 use services::storage_service::{ObjectStore, S3Store};
+use services::transfer_slots;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -113,6 +114,8 @@ async fn main() -> anyhow::Result<()> {
         setup_token,
         storage: Arc::new(storage),
         avatar_uploads: &avatar_service::UPLOADS,
+        uploads: &transfer_slots::UPLOADS,
+        downloads: &transfer_slots::DOWNLOADS,
         background: background.clone(),
     };
 

@@ -38,6 +38,7 @@ pub mod tag_service;
 pub mod team_service;
 pub mod token_service;
 pub mod transfer;
+pub mod transfer_slots;
 pub mod turnstile_service;
 mod url;
 pub mod work_slots;
