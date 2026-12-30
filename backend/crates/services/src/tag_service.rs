@@ -19,7 +19,9 @@
 //! is worth nor what it asks.
 //!
 //! Every write here holds the workspace's catalogue lock (`lock_catalogue`),
-//! and records its line in the feed in its own transaction.
+//! and records its line in the feed in its own transaction. Where that lock
+//! stands among the others is in `docs/security-invariants.md`, "The locks of a
+//! challenge are taken in one order".
 
 use std::collections::BTreeSet;
 
@@ -192,8 +194,8 @@ async fn open_write(
 }
 
 /// Lets one change of the workspace's tags through at a time, until the end
-/// of the transaction. Taken after the workspace row, which writers share, so
-/// that alone it would let two creations count the same tags.
+/// of the transaction. The workspace row alone does not: writers share it, and
+/// two creations would count the same tags.
 ///
 /// It is what holds the quota, turns a slug taken a moment ago into
 /// `TagExists` rather than a failure of the unique index, and keeps two
@@ -429,7 +431,7 @@ pub async fn delete_tag(
 /// `FOR KEY SHARE`: a deletion waits for the link and takes it along, and one
 /// already in flight is waited for, its tag then being unknown, instead of
 /// failing the link on its foreign key. A rename goes through. In id order,
-/// and before any challenge or note is locked, whose lock is the last one.
+/// and called before the challenge is locked (see the module).
 pub(crate) async fn lock_usable_tags(
     txn: &DatabaseTransaction,
     workspace: &workspaces::Model,

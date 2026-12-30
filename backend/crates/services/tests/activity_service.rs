@@ -67,6 +67,7 @@ async fn every_event_is_admitted_and_reads_back_as_written() {
     let challenge = Uuid::now_v7();
     let user = Uuid::now_v7();
     let tag = Uuid::now_v7();
+    let note = Uuid::now_v7();
 
     let events = [
         (
@@ -151,6 +152,21 @@ async fn every_event_is_admitted_and_reads_back_as_written() {
             },
             json!({"slug": "c#", "challenges": 2}),
         ),
+        (
+            ActivityEvent::NoteAdded {
+                note_id: note,
+                challenge_id: challenge,
+            },
+            json!({"challenge_id": challenge}),
+        ),
+        (
+            ActivityEvent::NoteDeleted {
+                note_id: note,
+                challenge_id: challenge,
+                author_id: Some(user),
+            },
+            json!({"challenge_id": challenge, "author_id": user}),
+        ),
     ];
 
     // Long before the transaction: the line is dated by its caller, not by the
@@ -176,10 +192,10 @@ async fn every_event_is_admitted_and_reads_back_as_written() {
             .find(|row| row.r#type == event.kind())
             .unwrap_or_else(|| panic!("no row for {}", event.kind()));
         assert_eq!(row.actor_id, Some(actor));
-        let target = if event.kind().starts_with("tag.") {
-            ("tag", tag)
-        } else {
-            ("challenge", challenge)
+        let target = match event.kind().split('.').next() {
+            Some("tag") => ("tag", tag),
+            Some("note") => ("note", note),
+            _ => ("challenge", challenge),
         };
         assert_eq!(
             (row.target_type.as_str(), row.target_id),

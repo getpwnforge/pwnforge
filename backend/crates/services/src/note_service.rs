@@ -1,0 +1,399 @@
+// backend/crates/services/src/note_service.rs
+
+//! The notes of a challenge: listing, reading, writing, changing and deleting
+//! them.
+//!
+//! Everyone who sees the workspace reads its notes. A Member writes some, and
+//! only its author changes a note, an Admin included: there is no history, so
+//! a text rewritten by someone else would be lost without a trace. An Admin
+//! may delete one, which the feed records.
+//!
+//! Access is resolved as in `challenge_service`, whose `open_write` and
+//! `locked_challenge` every write here goes through. The lock on the challenge
+//! is what the rest leans on: writes on the notes of one challenge pass one at
+//! a time, which holds the quota and the revisions, and a deletion of the
+//! challenge in flight makes them find nothing. So nothing locks a note's own
+//! row, and nothing may write one without that lock. The order of the locks is
+//! in `docs/security-invariants.md`, "The locks of a challenge are taken in one
+//! order".
+//!
+//! Refusals come in this order: the workspace (404), the role (403), an
+//! archived workspace (409), the input (422), the challenge (404), the note
+//! (404), whose it is (403), and last its revision (409) or, for a creation,
+//! the quota (422). The end of the event refuses nothing here: notes are
+//! progress, not metadata.
+//!
+//! A title or a body goes nowhere but the row and the response: not to the
+//! feed, not to an error, not to a log line.
+
+use std::collections::{BTreeSet, HashMap};
+
+use domain::dto::note::{
+    CreateNoteInput, NoteAuthor, NoteHead, NoteResponse, NoteSummary, UpdateNoteInput,
+};
+use domain::dto::team::TeamRole;
+use domain::entities::{challenge_notes, challenges, users, workspaces};
+use domain::text::normalize_display_name;
+use sea_orm::sea_query::{Expr, Func};
+use sea_orm::{
+    ActiveModelTrait, ActiveValue::Set, ActiveValue::Unchanged, ColumnTrait, ConnectionTrait,
+    DatabaseConnection, DbErr, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
+    TransactionTrait,
+};
+use uuid::Uuid;
+
+use crate::activity_service::{self, ActivityEvent};
+use crate::challenge_service::{self, ChallengeError, Scope};
+use crate::revision::{self, RevisionError};
+use crate::workspace_service;
+
+/// The notes one challenge may have.
+pub const MAX_NOTES_PER_CHALLENGE: u64 = 200;
+
+// The bounds of the `ck_challenge_notes_*` checks, in characters. Checked here
+// too, so that a caller that skipped the route's validation gets a 422.
+const TITLE_MAX_CHARS: usize = 200;
+const BODY_MAX_CHARS: usize = 100_000;
+
+/// The HTTP answer each variant is meant for is noted on it; the routes of
+/// Phase 4.7 do the mapping. None holds anything of the note's text.
+#[derive(Debug, thiserror::Error)]
+pub enum NoteError {
+    /// 500, as `AppError::Db` answers it: the driver's message is logged,
+    /// through `log_error::brief`, never returned.
+    #[error(transparent)]
+    Db(#[from] DbErr),
+
+    /// As the challenge routes answer it: the workspace (404, 409), the role
+    /// (403) and the challenge (404).
+    #[error(transparent)]
+    Challenge(#[from] ChallengeError),
+
+    /// 404: no note of that id on this challenge. The same for a note of
+    /// another challenge, of another workspace, and for an unknown id.
+    #[error("note not found")]
+    NoteNotFound,
+
+    /// 403, as `not_note_author` rather than `insufficient_role`: no role
+    /// would allow it.
+    #[error("only the author changes a note")]
+    NotAuthor,
+
+    /// 409, both variants; see `RevisionError`.
+    #[error(transparent)]
+    Revision(#[from] RevisionError),
+
+    /// 422, as `invalid_note_title`: no visible character, a control or a
+    /// bidirectional control, or past 200 characters.
+    #[error("title has no visible character, holds a control character, or is too long")]
+    InvalidTitle,
+
+    /// 422, as `note_body_too_long`.
+    #[error("body is longer than 100000 characters")]
+    BodyTooLong,
+
+    /// 422, as `invalid_note_body`: U+0000, which Postgres text cannot hold.
+    #[error("body holds a NUL character")]
+    InvalidBody,
+
+    /// 422, as `note_quota_reached`: waiting does not help, deleting does.
+    #[error("the challenge has as many notes as it may")]
+    NoteQuotaReached,
+
+    /// 500: a stored kind this code does not know.
+    #[error("note {0} has an unrecognized kind")]
+    DataIntegrity(Uuid),
+}
+
+fn title_of(raw: &str) -> Result<String, NoteError> {
+    normalize_display_name(raw, TITLE_MAX_CHARS).ok_or(NoteError::InvalidTitle)
+}
+
+/// Markdown, stored as written: neither trimmed nor its line ends converted,
+/// and empty when it is. Only U+0000 is refused in it. Terminal escapes,
+/// bidirectional controls and HTML go through, so whoever renders a body
+/// sanitises it.
+fn body_of(raw: String) -> Result<String, NoteError> {
+    if raw.chars().count() > BODY_MAX_CHARS {
+        return Err(NoteError::BodyTooLong);
+    }
+    if raw.contains('\0') {
+        return Err(NoteError::InvalidBody);
+    }
+    Ok(raw)
+}
+
+/// The authors of these notes, by id. One whose account is gone is absent.
+async fn load_authors<C: ConnectionTrait>(
+    conn: &C,
+    author_ids: impl IntoIterator<Item = Option<Uuid>>,
+) -> Result<HashMap<Uuid, NoteAuthor>, DbErr> {
+    let ids: BTreeSet<Uuid> = author_ids.into_iter().flatten().collect();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    Ok(users::Entity::find()
+        .filter(users::Column::Id.is_in(ids))
+        .all(conn)
+        .await?
+        .into_iter()
+        .map(|user| (user.id, user.into()))
+        .collect())
+}
+
+/// The response of one note. In a write, built before the commit: one that
+/// cannot be shown is then not written either.
+async fn respond<C: ConnectionTrait>(
+    conn: &C,
+    note: challenge_notes::Model,
+    challenge: &challenges::Model,
+    workspace: &workspaces::Model,
+) -> Result<NoteResponse, NoteError> {
+    let id = note.id;
+    let authors = load_authors(conn, [note.author_id]).await?;
+    NoteResponse::try_from_model(note, challenge, workspace, &authors)
+        .ok_or(NoteError::DataIntegrity(id))
+}
+
+/// The note of that id on `challenge`. Asked for in one query with both, so
+/// that a note of anything else is no different from an unknown one.
+async fn note_of<C: ConnectionTrait>(
+    conn: &C,
+    challenge: &challenges::Model,
+    note_id: Uuid,
+) -> Result<challenge_notes::Model, NoteError> {
+    challenge_notes::Entity::find_by_id(note_id)
+        .filter(challenge_notes::Column::ChallengeId.eq(challenge.id))
+        .one(conn)
+        .await?
+        .ok_or(NoteError::NoteNotFound)
+}
+
+/// The challenge of that slug, for any member of the workspace, archived or
+/// not.
+async fn readable_challenge(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor_id: Uuid,
+    slug: &str,
+) -> Result<(workspaces::Model, challenges::Model), ChallengeError> {
+    let (workspace, _) =
+        workspace_service::get_workspace_for_member_by_id(db, workspace_id, actor_id).await?;
+    let challenge = challenge_service::challenge_by_slug(workspace_id, slug)?
+        .one(db)
+        .await?
+        .ok_or(ChallengeError::ChallengeNotFound)?;
+    Ok((workspace, challenge))
+}
+
+/// Every note of a challenge, newest first, with the start of its body only:
+/// 200 whole bodies would be some 100 MB. Any member. Not paged, since
+/// `MAX_NOTES_PER_CHALLENGE` bounds it.
+pub async fn list_notes(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor_id: Uuid,
+    slug: &str,
+) -> Result<Vec<NoteSummary>, NoteError> {
+    use challenge_notes::Column;
+
+    let (workspace, challenge) = readable_challenge(db, workspace_id, actor_id, slug).await?;
+    let heads = challenge_notes::Entity::find()
+        .select_only()
+        .columns([
+            Column::Id,
+            Column::ChallengeId,
+            Column::AuthorId,
+            Column::Kind,
+            Column::Title,
+            Column::Revision,
+            Column::CreatedAt,
+            Column::UpdatedAt,
+        ])
+        .expr_as(
+            Func::cust("left")
+                .arg(Expr::col(Column::Body))
+                .arg(NoteSummary::START_CHARS),
+            "start",
+        )
+        .filter(Column::ChallengeId.eq(challenge.id))
+        .order_by_desc(Column::CreatedAt)
+        .order_by_desc(Column::Id)
+        .into_model::<NoteHead>()
+        .all(db)
+        .await?;
+
+    let authors = load_authors(db, heads.iter().map(|head| head.author_id)).await?;
+    heads
+        .into_iter()
+        .map(|head| {
+            let id = head.id;
+            NoteSummary::try_from_head(head, &challenge, &workspace, &authors)
+                .ok_or(NoteError::DataIntegrity(id))
+        })
+        .collect()
+}
+
+/// One note, whole. Any member.
+pub async fn get_note(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor_id: Uuid,
+    slug: &str,
+    note_id: Uuid,
+) -> Result<NoteResponse, NoteError> {
+    let (workspace, challenge) = readable_challenge(db, workspace_id, actor_id, slug).await?;
+    let note = note_of(db, &challenge, note_id).await?;
+    respond(db, note, &challenge, &workspace).await
+}
+
+/// Writes a note on a challenge, at revision 1, by `actor_id`. Member and up,
+/// after the event too.
+pub async fn create_note(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor_id: Uuid,
+    slug: &str,
+    input: CreateNoteInput,
+) -> Result<NoteResponse, NoteError> {
+    let txn = db.begin().await?;
+    let writer = challenge_service::open_write(&txn, workspace_id, actor_id).await?;
+    let title = title_of(&input.title)?;
+    let body = body_of(input.body)?;
+    let (challenge, now) =
+        challenge_service::locked_challenge(&txn, &writer.workspace, slug, Scope::Progress).await?;
+
+    // Under the challenge's lock: a creation in flight has committed or gone.
+    let count = challenge_notes::Entity::find()
+        .filter(challenge_notes::Column::ChallengeId.eq(challenge.id))
+        .count(&txn)
+        .await?;
+    if count >= MAX_NOTES_PER_CHALLENGE {
+        return Err(NoteError::NoteQuotaReached);
+    }
+
+    let created = challenge_notes::ActiveModel {
+        challenge_id: Set(challenge.id),
+        author_id: Set(Some(actor_id)),
+        kind: Set(input.kind.as_str().to_owned()),
+        title: Set(title),
+        body: Set(body),
+        created_at: Set(now.into()),
+        updated_at: Set(now.into()),
+        ..Default::default()
+    }
+    .insert(&txn)
+    .await?;
+    activity_service::record(
+        &txn,
+        workspace_id,
+        actor_id,
+        now,
+        &ActivityEvent::NoteAdded {
+            note_id: created.id,
+            challenge_id: challenge.id,
+        },
+    )
+    .await?;
+
+    let response = respond(&txn, created, &challenge, &writer.workspace).await?;
+    txn.commit().await?;
+    Ok(response)
+}
+
+/// Changes the title, the kind or the body of a note, from the revision the
+/// caller read. Its author only, still a Member. The feed gets no line.
+///
+/// A change that is already what the note holds writes nothing and succeeds,
+/// even from an older revision: there is nothing to erase, and a request sent
+/// again after a lost answer is not a conflict. Any other change from another
+/// revision than the current one is refused, and writes nothing.
+pub async fn update_note(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor_id: Uuid,
+    slug: &str,
+    note_id: Uuid,
+    input: UpdateNoteInput,
+) -> Result<NoteResponse, NoteError> {
+    let txn = db.begin().await?;
+    let writer = challenge_service::open_write(&txn, workspace_id, actor_id).await?;
+    let title = input.title.as_deref().map(title_of).transpose()?;
+    let body = input.body.map(body_of).transpose()?;
+    let kind = input.kind.map(|kind| kind.as_str().to_owned());
+    let (challenge, now) =
+        challenge_service::locked_challenge(&txn, &writer.workspace, slug, Scope::Progress).await?;
+
+    // Read under the challenge's lock, as `revision` asks.
+    let current = note_of(&txn, &challenge, note_id).await?;
+    if current.author_id != Some(actor_id) {
+        return Err(NoteError::NotAuthor);
+    }
+
+    let title = title.filter(|title| *title != current.title);
+    let body = body.filter(|body| *body != current.body);
+    let kind = kind.filter(|kind| *kind != current.kind);
+    let note = if title.is_none() && body.is_none() && kind.is_none() {
+        current
+    } else {
+        let mut patch = challenge_notes::ActiveModel {
+            id: Unchanged(current.id),
+            revision: Set(revision::next(current.revision, input.revision)?),
+            updated_at: Set(now.into()),
+            ..Default::default()
+        };
+        if let Some(title) = title {
+            patch.title = Set(title);
+        }
+        if let Some(body) = body {
+            patch.body = Set(body);
+        }
+        if let Some(kind) = kind {
+            patch.kind = Set(kind);
+        }
+        patch.update(&txn).await?
+    };
+
+    let response = respond(&txn, note, &challenge, &writer.workspace).await?;
+    txn.commit().await?;
+    Ok(response)
+}
+
+/// Deletes a note, which the feed records whoever does it. Its author, still a
+/// Member, or an Admin and up; with the author's account gone, only the
+/// latter.
+pub async fn delete_note(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor_id: Uuid,
+    slug: &str,
+    note_id: Uuid,
+) -> Result<(), NoteError> {
+    let txn = db.begin().await?;
+    let writer = challenge_service::open_write(&txn, workspace_id, actor_id).await?;
+    let (challenge, now) =
+        challenge_service::locked_challenge(&txn, &writer.workspace, slug, Scope::Progress).await?;
+    let note = note_of(&txn, &challenge, note_id).await?;
+    if !writer.membership.satisfies(TeamRole::Admin) && note.author_id != Some(actor_id) {
+        return Err(ChallengeError::InsufficientRole.into());
+    }
+
+    challenge_notes::Entity::delete_by_id(note.id)
+        .exec(&txn)
+        .await?;
+    activity_service::record(
+        &txn,
+        workspace_id,
+        actor_id,
+        now,
+        &ActivityEvent::NoteDeleted {
+            note_id: note.id,
+            challenge_id: challenge.id,
+            author_id: note.author_id,
+        },
+    )
+    .await?;
+
+    txn.commit().await?;
+    Ok(())
+}

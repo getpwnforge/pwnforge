@@ -535,9 +535,55 @@ gave.
 - **System tags belong to nobody.** Any workspace uses them, none renames or
   deletes them, Captain included.
 
-The locks are taken in one order: workspace, catalogue, tags by id, then
-challenge. A write to a workspace's tags holds its catalogue lock
-(`lock_catalogue`), without which the quota can be passed and two deletions can
-deadlock with two sets of tags: `two_deletions_and_two_sets_do_not_deadlock`
-builds that case. Upgrading the workspace's own lock instead would deadlock two
-writers.
+## The locks of a challenge are taken in one order
+
+Two transactions that take the same locks in opposite orders wait for each other
+until PostgreSQL kills one, and somebody gets a 500. A write on a challenge, on
+its notes or on the tags of its workspace takes what it needs of these, in this
+order, and nothing after the last:
+
+1. **the workspace's row**, `FOR SHARE` (`workspace_service::lock_for_member`):
+   an archive or a move of `ends_at` cannot land before the commit;
+2. **the workspace's catalogue** (`tag_service::lock_catalogue`), for a write to
+   the tags themselves. Without it the quota can be passed, and two deletions
+   can deadlock with two sets of tags:
+   `two_deletions_and_two_sets_do_not_deadlock` builds that case. A stronger
+   lock on the workspace's row would not do: two writers already sharing it
+   would each wait for the other;
+3. **the tags**, by id: `FOR KEY SHARE` to put them on something
+   (`tag_service::lock_usable_tags`), `FOR UPDATE` to delete one;
+4. **the challenge's row**, `FOR NO KEY UPDATE`
+   (`challenge_service::locked_challenge`). It is also the lock of everything
+   that hangs off the challenge, its notes included: their quota, their
+   revisions and the refusal of a write on a deleted challenge all rest on it.
+   Nothing locks a note's own row, so never write one without it.
+
+The operation takes its instant after the last one, which dates the row and its
+line in the feed. This is the one place that states the order; the services refer
+to it.
+
+## Flag encryption covers the flag field, and nothing people type
+
+`challenges.flag_encrypted` is the only place meant for an encrypted flag, with a
+key derived from the instance's master key and the workspace's `key_salt`. Until
+the lot that writes it lands (4.2b), nothing stores a flag there. **That lot has
+to review this section**: what it says of the encryption is the plan, not yet
+the code.
+
+- **What it covers:** a flag entered in that field, against someone who holds
+  the database without the master key: a dump, a backup, a leaked replica.
+- **What it does not cover:** a flag typed anywhere else. Notes, their titles
+  and excerpts, descriptions and connection info are stored in clear, and stay
+  in every backup taken while they existed, even once deleted.
+- **Nor who reads it:** every member of the workspace reads its notes, viewers
+  and guests included. A flag read in a note leaves no trace, where revealing
+  the field will.
+- **Nor the server itself:** whoever runs the instance holds the master key.
+
+Nothing detects a flag in a text: the format changes with every event, and a
+filter that misses some would promise what it cannot keep. What the code does
+hold is that neither the title nor the body of a note, nor its excerpt, goes to
+the feed, to an error or to the logs. The types that carry them have no `Debug`,
+`note.added` and `note.deleted` hold ids alone, and
+`a_note_s_text_stays_out_of_the_logs_the_feed_and_the_errors` reads the logs of a
+creation and of its refusals.

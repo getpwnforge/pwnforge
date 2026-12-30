@@ -7,6 +7,7 @@ pub mod health;
 pub mod instance;
 pub mod invitation;
 pub mod legal;
+pub mod note;
 pub mod setup;
 pub mod tag;
 pub mod team;
@@ -14,8 +15,8 @@ pub mod workspace;
 
 #[cfg(test)]
 mod tests {
-    /// Does not compile once one of the types has a `Debug`: a request that
-    /// carries a password, a token or a message could then be logged whole by
+    /// Does not compile once one of the types has a `Debug`: what carries a
+    /// password, a token, a message or a note could then be logged whole by
     /// one `?payload`.
     macro_rules! has_no_debug {
         ($($request:ty),+ $(,)?) => {$(
@@ -44,6 +45,11 @@ mod tests {
         super::auth::EmailResendRequest,
         super::contact::ContactRequest,
         super::invitation::InvitationTokenRequest,
+        super::note::CreateNoteInput,
+        super::note::UpdateNoteInput,
+        super::note::NoteHead,
+        super::note::NoteSummary,
+        super::note::NoteResponse,
         super::setup::SetupRequest,
         super::setup::ValidateAdminRequest,
         super::team::JoinTeamRequest,

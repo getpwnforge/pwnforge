@@ -12,8 +12,12 @@
 //! payload is a struct with fixed keys. `ck_activity_log_no_flag` is the
 //! database's tripwire behind this, not the guarantee.
 //!
-//! The events of challenges and tags exist here; `note.added`,
-//! `attachment.added` and `member.joined` come with the lots that write them.
+//! A line outlives what it is about. So those about a note hold ids alone, and
+//! not its title: a flag typed there would stay in the feed once the note is
+//! deleted, with no way to take it out.
+//!
+//! The events of challenges, tags and notes exist here; `attachment.added` and
+//! `member.joined` come with the lots that write them.
 
 use std::collections::BTreeSet;
 
@@ -39,8 +43,8 @@ pub enum ChallengeField {
     Tags,
 }
 
-/// One line of a workspace's feed. The id of the challenge or of the tag
-/// becomes the row's `target_id`, not part of the payload.
+/// One line of a workspace's feed. The id of the challenge, of the tag or of
+/// the note becomes the row's `target_id`, not part of the payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActivityEvent {
     /// The name and category the challenge had then, so the line stays
@@ -101,6 +105,19 @@ pub enum ActivityEvent {
         slug: String,
         challenges: u64,
     },
+    /// No event for a change: only its author changes a note, and a line for
+    /// each save would bury the rest.
+    NoteAdded {
+        note_id: Uuid,
+        challenge_id: Uuid,
+    },
+    /// Whose note it was, since the row is gone and an Admin may delete
+    /// anyone's; `None` once that account is gone.
+    NoteDeleted {
+        note_id: Uuid,
+        challenge_id: Uuid,
+        author_id: Option<Uuid>,
+    },
 }
 
 #[derive(Serialize)]
@@ -152,6 +169,17 @@ struct DeletedTag<'a> {
     challenges: u64,
 }
 
+#[derive(Serialize)]
+struct OnChallenge {
+    challenge_id: Uuid,
+}
+
+#[derive(Serialize)]
+struct DeletedNote {
+    challenge_id: Uuid,
+    author_id: Option<Uuid>,
+}
+
 impl ActivityEvent {
     /// The `type` column, one of those `ck_activity_log_type` admits.
     pub fn kind(&self) -> &'static str {
@@ -167,6 +195,8 @@ impl ActivityEvent {
             ActivityEvent::TagCreated { .. } => "tag.created",
             ActivityEvent::TagRenamed { .. } => "tag.renamed",
             ActivityEvent::TagDeleted { .. } => "tag.deleted",
+            ActivityEvent::NoteAdded { .. } => "note.added",
+            ActivityEvent::NoteDeleted { .. } => "note.deleted",
         }
     }
 
@@ -185,6 +215,8 @@ impl ActivityEvent {
             ActivityEvent::TagCreated { tag_id, .. }
             | ActivityEvent::TagRenamed { tag_id, .. }
             | ActivityEvent::TagDeleted { tag_id, .. } => ("tag", *tag_id),
+            ActivityEvent::NoteAdded { note_id, .. }
+            | ActivityEvent::NoteDeleted { note_id, .. } => ("note", *note_id),
         }
     }
 
@@ -223,6 +255,17 @@ impl ActivityEvent {
             } => serde_json::to_value(DeletedTag {
                 slug,
                 challenges: *challenges,
+            }),
+            ActivityEvent::NoteAdded { challenge_id, .. } => serde_json::to_value(OnChallenge {
+                challenge_id: *challenge_id,
+            }),
+            ActivityEvent::NoteDeleted {
+                challenge_id,
+                author_id,
+                ..
+            } => serde_json::to_value(DeletedNote {
+                challenge_id: *challenge_id,
+                author_id: *author_id,
             }),
         };
         value.expect("a payload of strings, numbers and ids always serializes")
@@ -275,6 +318,7 @@ mod tests {
     fn every_event() -> Vec<(ActivityEvent, &'static str, serde_json::Value)> {
         let id = Uuid::nil();
         let user = Uuid::from_u128(7);
+        let challenge = Uuid::from_u128(9);
         vec![
             (
                 ActivityEvent::ChallengeCreated {
@@ -374,6 +418,23 @@ mod tests {
                 },
                 "tag.deleted",
                 json!({"slug": "rop", "challenges": 3}),
+            ),
+            (
+                ActivityEvent::NoteAdded {
+                    note_id: id,
+                    challenge_id: challenge,
+                },
+                "note.added",
+                json!({"challenge_id": challenge}),
+            ),
+            (
+                ActivityEvent::NoteDeleted {
+                    note_id: id,
+                    challenge_id: challenge,
+                    author_id: None,
+                },
+                "note.deleted",
+                json!({"challenge_id": challenge, "author_id": null}),
             ),
         ]
     }

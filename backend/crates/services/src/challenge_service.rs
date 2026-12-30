@@ -30,6 +30,9 @@
 //! challenge's, or the workspace's for a creation): the end-of-event lock is
 //! judged on it, and the row and its line in the feed are dated by it. Of two
 //! writes on one challenge, the one that waited is thus dated after the other.
+//!
+//! The locks come in the order `docs/security-invariants.md` gives, "The locks
+//! of a challenge are taken in one order".
 
 use std::collections::BTreeSet;
 
@@ -176,22 +179,23 @@ pub enum ChallengeError {
 }
 
 /// What a write may change: metadata is frozen once the event has ended on a
-/// workspace that locks it, progress (status, solve, assignment, tags) is not.
+/// workspace that locks it, progress (status, solve, assignment, tags, notes) is
+/// not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scope {
+pub(crate) enum Scope {
     Metadata,
     Progress,
 }
 
 /// What every write reads first, in its own transaction.
-struct Writer {
-    workspace: workspaces::Model,
-    membership: Membership,
+pub(crate) struct Writer {
+    pub(crate) workspace: workspaces::Model,
+    pub(crate) membership: Membership,
 }
 
 /// The checks every write makes first, in the documented order, on the
 /// workspace row locked `FOR SHARE` for the rest of the transaction.
-async fn open_write(
+pub(crate) async fn open_write(
     txn: &DatabaseTransaction,
     workspace_id: Uuid,
     actor_id: Uuid,
@@ -246,7 +250,7 @@ fn ensure_unlocked(
 /// from another one is not found here. A slug holding U+0000 is refused
 /// before the query: no stored slug holds one, and Postgres would answer an
 /// error rather than nothing.
-fn challenge_by_slug(
+pub(crate) fn challenge_by_slug(
     workspace_id: Uuid,
     slug: &str,
 ) -> Result<Select<challenges::Entity>, ChallengeError> {
@@ -260,14 +264,14 @@ fn challenge_by_slug(
 
 /// The challenge of that slug in `workspace`, its row locked for the rest of
 /// the transaction, and the instant of the operation. Every write on an
-/// existing challenge goes through it, assignments included: a deletion in
-/// flight then makes them wait and find nothing, instead of failing on the
-/// foreign key.
+/// existing challenge goes through it, assignments and notes included: a
+/// deletion in flight then makes them wait and find nothing, instead of failing
+/// on the foreign key.
 ///
 /// The instant is taken here, after the wait, so that no caller can date an
 /// operation before the one it waited for. A metadata write is checked
 /// against the end-of-event lock at that same instant.
-async fn locked_challenge(
+pub(crate) async fn locked_challenge(
     txn: &DatabaseTransaction,
     workspace: &workspaces::Model,
     slug: &str,
