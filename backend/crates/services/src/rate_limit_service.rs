@@ -112,6 +112,21 @@ const ATTACHMENT_UPLOAD_WINDOW_SECS: i64 = 60 * 60;
 const WORKSPACE_CREATION_LIMIT: isize = 20;
 const WORKSPACE_CREATION_WINDOW_SECS: i64 = 60 * 60;
 
+// Per account, as above, and each under the quota of what holds them. A list
+// of challenges typed in at the start of an event, or tags and notes written
+// all day, stay far below.
+const CHALLENGE_CREATION_LIMIT: isize = 300;
+const TAG_CREATION_LIMIT: isize = 100;
+const CONTENT_CREATION_WINDOW_SECS: i64 = 60 * 60;
+
+// Every write under a workspace, whatever it is and in whichever workspace.
+// Each one adds a line to a feed that nothing else bounds: a status switched
+// back and forth creates nothing a quota could count.
+const WORKSPACE_WRITE_BURST_LIMIT: isize = 120;
+const WORKSPACE_WRITE_BURST_WINDOW_SECS: i64 = 60;
+const WORKSPACE_WRITE_HOURLY_LIMIT: isize = 2_000;
+const WORKSPACE_WRITE_HOURLY_WINDOW_SECS: i64 = 60 * 60;
+
 // --- Targeted invitations (teams and workspaces) ---
 // Two windows per flow: one on the author, so one account cannot spray
 // invitations, one on the team or the workspace, so several of its members
@@ -558,6 +573,60 @@ pub async fn check_workspace_creation(
     .await
 }
 
+/// A challenge created, per account. The caller fails closed.
+pub async fn check_challenge_creation(
+    redis: &mut ConnectionManager,
+    user_id: Uuid,
+) -> Result<RateLimitDecision, redis::RedisError> {
+    check_window(
+        redis,
+        &challenge_creation_key(user_id),
+        CHALLENGE_CREATION_LIMIT,
+        CONTENT_CREATION_WINDOW_SECS,
+    )
+    .await
+}
+
+/// A tag created, per account. The caller fails closed.
+pub async fn check_tag_creation(
+    redis: &mut ConnectionManager,
+    user_id: Uuid,
+) -> Result<RateLimitDecision, redis::RedisError> {
+    check_window(
+        redis,
+        &tag_creation_key(user_id),
+        TAG_CREATION_LIMIT,
+        CONTENT_CREATION_WINDOW_SECS,
+    )
+    .await
+}
+
+/// Any write under a workspace, per account. Alone of the limits on an
+/// account's writes, the caller lets it through when Redis is out of reach: a
+/// solve is recorded during an outage, the quotas and the closed limits on what
+/// creates rows still stand, and each write is in the feed under its author's
+/// name.
+pub async fn check_workspace_write(
+    redis: &mut ConnectionManager,
+    user_id: Uuid,
+) -> Result<RateLimitDecision, redis::RedisError> {
+    let burst = check_window(
+        redis,
+        &workspace_write_burst_key(user_id),
+        WORKSPACE_WRITE_BURST_LIMIT,
+        WORKSPACE_WRITE_BURST_WINDOW_SECS,
+    )
+    .await?;
+    let hourly = check_window(
+        redis,
+        &workspace_write_hourly_key(user_id),
+        WORKSPACE_WRITE_HOURLY_LIMIT,
+        WORKSPACE_WRITE_HOURLY_WINDOW_SECS,
+    )
+    .await?;
+    Ok(most_restrictive(burst, hourly))
+}
+
 /// Team invitation by username. Both windows are always incremented, as
 /// `check_login_attempt` does. The caller fails closed: a member of any team
 /// could otherwise send unmetered invitations.
@@ -836,6 +905,22 @@ fn avatar_upload_hourly_key(user_id: Uuid) -> String {
 
 fn workspace_creation_key(user_id: Uuid) -> String {
     format!("ratelimit:workspace:create:user:{user_id}")
+}
+
+fn challenge_creation_key(user_id: Uuid) -> String {
+    format!("ratelimit:challenge:create:user:{user_id}")
+}
+
+fn tag_creation_key(user_id: Uuid) -> String {
+    format!("ratelimit:tag:create:user:{user_id}")
+}
+
+fn workspace_write_burst_key(user_id: Uuid) -> String {
+    format!("ratelimit:workspace:write:burst:user:{user_id}")
+}
+
+fn workspace_write_hourly_key(user_id: Uuid) -> String {
+    format!("ratelimit:workspace:write:hourly:user:{user_id}")
 }
 
 fn attachment_upload_key(user_id: Uuid) -> String {

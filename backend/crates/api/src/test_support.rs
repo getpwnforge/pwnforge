@@ -350,6 +350,7 @@ async fn build_app(
         avatar_uploads,
         uploads: transfers.uploads,
         downloads: transfers.downloads,
+        uncounted_writes: Arc::default(),
         background,
     })
 }

@@ -1,5 +1,7 @@
 // crates/api/src/main.rs
 mod app;
+#[cfg(test)]
+mod content_matrix;
 mod error;
 mod healthcheck;
 mod middleware;
@@ -118,6 +120,7 @@ async fn main() -> anyhow::Result<()> {
         avatar_uploads: &avatar_service::UPLOADS,
         uploads: &transfer_slots::UPLOADS,
         downloads: &transfer_slots::DOWNLOADS,
+        uncounted_writes: Arc::default(),
         background: background.clone(),
     };
 

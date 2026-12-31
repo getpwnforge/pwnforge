@@ -203,6 +203,9 @@ async fn open_write(
 /// reason: it goes through the links of the challenge's notes as the deletion
 /// of a tag does, in another order.
 ///
+/// `challenge_service::create_challenge` takes it for a quota too, that of the
+/// workspace's challenges.
+///
 /// Not the workspace row in a stronger mode: two writers already sharing it
 /// would each wait for the other to let go.
 ///

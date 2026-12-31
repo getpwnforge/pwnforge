@@ -42,8 +42,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, SubsecRound, Utc};
 use domain::dto::challenge::{
-    ChallengeAssignee, ChallengeResponse, ChallengeStatus, CreateChallengeInput, OpenStatus,
-    UpdateChallengeInput,
+    CategoryResponse, ChallengeAssignee, ChallengeResponse, ChallengeStatus, CreateChallengeInput,
+    OpenStatus, UpdateChallengeInput,
 };
 use domain::dto::person::Person;
 use domain::dto::team::TeamRole;
@@ -56,8 +56,8 @@ use domain::text::{holds_unsafe_control, normalize_display_name};
 use sea_orm::sea_query::{LockType, OnConflict};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ActiveValue::Unchanged, ColumnTrait, ConnectionTrait,
-    DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait, QueryFilter, QueryOrder,
-    QuerySelect, Select, TransactionTrait,
+    DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait, PaginatorTrait, QueryFilter,
+    QueryOrder, QuerySelect, Select, TransactionTrait,
 };
 use uuid::Uuid;
 
@@ -67,7 +67,7 @@ use crate::flag_cipher::{CipherError, FlagKeys};
 use crate::note_service;
 use crate::object_purge_service::{self, ObjectsToPurge};
 use crate::people;
-use crate::quotas::MAX_TAGS_PER_CHALLENGE;
+use crate::quotas::{MAX_CHALLENGES_PER_WORKSPACE, MAX_TAGS_PER_CHALLENGE};
 use crate::storage_service::ObjectStore;
 use crate::tag_service::{self, TagSetError};
 use crate::workspace_service::{self, WorkspaceError};
@@ -182,6 +182,10 @@ pub enum ChallengeError {
     /// 422.
     #[error("unknown category")]
     UnknownCategory,
+
+    /// 422, as `challenge_quota_reached`.
+    #[error("the workspace has as many challenges as it may")]
+    QuotaReached,
 
     /// 409.
     #[error("challenge is already solved")]
@@ -526,6 +530,19 @@ async fn category_of<C: ConnectionTrait>(conn: &C, raw: &str) -> Result<String, 
         .ok_or(ChallengeError::UnknownCategory)
 }
 
+/// The categories a challenge may have, in the order they are shown. The same
+/// for every workspace, and about none.
+pub async fn list_categories(
+    db: &DatabaseConnection,
+) -> Result<Vec<CategoryResponse>, ChallengeError> {
+    let categories = categories::Entity::find()
+        .order_by_asc(categories::Column::DisplayOrder)
+        .order_by_asc(categories::Column::Slug)
+        .all(db)
+        .await?;
+    Ok(categories.into_iter().map(Into::into).collect())
+}
+
 /// Creates a challenge in `todo`, created by `actor_id`, with a slug unique
 /// in the workspace. Member and up; refused on an archived workspace and,
 /// once the event has ended, on one that locks metadata.
@@ -546,6 +563,15 @@ pub async fn create_challenge(
     let connection_info = connection_info_of(input.connection_info)?;
     let external_url = external_url_of(input.external_url)?;
     let category = category_of(&txn, &input.category).await?;
+
+    tag_service::lock_catalogue(&txn, workspace_id).await?;
+    let count = challenges::Entity::find()
+        .filter(challenges::Column::WorkspaceId.eq(workspace_id))
+        .count(&txn)
+        .await?;
+    if count >= MAX_CHALLENGES_PER_WORKSPACE {
+        return Err(ChallengeError::QuotaReached);
+    }
 
     let conn = &txn;
     let slug = slug_service::generate_unique_slug_within(

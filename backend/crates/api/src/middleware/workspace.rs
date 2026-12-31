@@ -1,6 +1,8 @@
 // crates/api/src/middleware/workspace.rs
 use std::collections::HashMap;
 use std::marker::PhantomData;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use axum::extract::{FromRequestParts, Path};
 use axum::http::request::Parts;
@@ -8,6 +10,7 @@ use domain::dto::team::TeamRole;
 use domain::dto::workspace::Membership;
 use domain::entities::workspaces;
 use services::log_error::brief;
+use services::rate_limit_service::{self, RateLimitDecision};
 use services::workspace_service::{self, WorkspaceError};
 use uuid::Uuid;
 
@@ -51,7 +54,7 @@ pub mod role {
 }
 
 /// An authenticated caller admitted to the workspace in the path with at
-/// least `R::MIN`.
+/// least `R::MIN`, and within the rate of writes an account may make.
 ///
 /// The private `_role` field means only this extractor can build one, so a
 /// value of this type is proof the check ran. Handlers taking it must not also
@@ -80,6 +83,11 @@ impl<R: RequiredRole> FromRequestParts<AppState> for WorkspaceMember<R> {
         if !membership.satisfies(R::MIN) {
             return Err(AppError::Forbidden);
         }
+        // Last, so that a stranger is told nothing by it. Here and not on the
+        // routes, so that a route added later is counted without a thought.
+        if !parts.method.is_safe() {
+            count_write(state, user.id).await?;
+        }
 
         Ok(Self {
             user_id: user.id,
@@ -87,6 +95,61 @@ impl<R: RequiredRole> FromRequestParts<AppState> for WorkspaceMember<R> {
             membership,
             _role: PhantomData,
         })
+    }
+}
+
+/// Counts one write against the account. Lets it through when the limiter
+/// cannot answer, alone among the limits on an account: see
+/// docs/security-invariants.md.
+async fn count_write(state: &AppState, user_id: Uuid) -> Result<(), AppError> {
+    let mut redis = state.redis.clone();
+    match rate_limit_service::check_workspace_write(&mut redis, user_id).await {
+        Ok(RateLimitDecision::Allowed) => Ok(()),
+        Ok(RateLimitDecision::Limited { retry_after_secs }) => {
+            Err(AppError::RateLimited { retry_after_secs })
+        }
+        Err(error) => {
+            if let Some(uncounted) = state.uncounted_writes.one_more(Instant::now()) {
+                tracing::error!(
+                    limiter = "workspace writes",
+                    uncounted,
+                    error = %brief(&error),
+                    "rate limiter unavailable, writes go uncounted"
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The writes let through without a count, said once a minute at most: while
+/// Redis is out, one line for each would fill the disk at the pace of the
+/// writes nothing bounds any more.
+#[derive(Debug, Default)]
+pub struct UncountedWrites(Mutex<Uncounted>);
+
+#[derive(Debug, Default)]
+struct Uncounted {
+    said_at: Option<Instant>,
+    since: u64,
+}
+
+impl UncountedWrites {
+    const EVERY: Duration = Duration::from_secs(60);
+
+    /// Adds one. Returns how many there were since the last line, this one
+    /// included, when another is due.
+    fn one_more(&self, now: Instant) -> Option<u64> {
+        let mut uncounted = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        uncounted.since += 1;
+        let quiet = uncounted
+            .said_at
+            .is_some_and(|said| now.saturating_duration_since(said) < Self::EVERY);
+        if quiet {
+            return None;
+        }
+        uncounted.said_at = Some(now);
+        Some(std::mem::take(&mut uncounted.since))
     }
 }
 
@@ -114,4 +177,24 @@ async fn extract_slug(parts: &mut Parts, state: &AppState) -> Result<String, App
         .clone();
 
     Ok(slug)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uncounted_writes_are_said_once_a_minute() {
+        let writes = UncountedWrites::default();
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+
+        assert_eq!(writes.one_more(at(0)), Some(1));
+        for secs in 0..60 {
+            assert_eq!(writes.one_more(at(secs)), None, "{secs} s");
+        }
+        // The sixty kept quiet, and this one.
+        assert_eq!(writes.one_more(at(60)), Some(61));
+        assert_eq!(writes.one_more(at(61)), None);
+    }
 }

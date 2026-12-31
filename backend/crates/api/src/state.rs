@@ -10,6 +10,8 @@ use services::transfer_slots::TransferSlots;
 use services::work_slots::WorkSlots;
 use std::sync::Arc;
 
+use crate::middleware::workspace::UncountedWrites;
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: DatabaseConnection,
@@ -28,6 +30,8 @@ pub struct AppState {
     /// `DOWNLOADS`, here for the same reason.
     pub uploads: &'static TransferSlots,
     pub downloads: &'static TransferSlots,
+    /// The writes that went through while Redis could not count them.
+    pub uncounted_writes: Arc<UncountedWrites>,
     /// The work a request leaves running after its answer, tracked so that a
     /// shutdown waits for it (see `shutdown`).
     pub background: BackgroundTasks,

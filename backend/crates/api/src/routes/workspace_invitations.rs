@@ -181,6 +181,7 @@ async fn list_invitations(
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it. invitation_not_found: unknown here, or neither the caller's own nor theirs to see (the Captain and the Admins see them all)", body = SimpleErrorResponse),
         (status = 409, description = "workspace_is_solo, or invitation_not_pending: already accepted, declined, cancelled or expired", body = SimpleErrorResponse),
+        (status = 429, description = "Rate limited: 120 writes a minute and 2,000 an hour under workspaces", body = SimpleErrorResponse),
     )
 )]
 async fn cancel_invitation(

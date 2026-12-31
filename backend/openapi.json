@@ -1178,6 +1178,44 @@
         ]
       }
     },
+    "/api/v1/categories": {
+      "get": {
+        "tags": [
+          "Challenges"
+        ],
+        "operationId": "list_categories",
+        "responses": {
+          "200": {
+            "description": "The categories a challenge may have, in the order to show them",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CategoryResponse"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      }
+    },
     "/api/v1/contact": {
       "post": {
         "tags": [
@@ -3827,6 +3865,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3951,6 +3999,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4010,6 +4068,674 @@
           },
           "404": {
             "description": "Workspace not found, or no access to it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/workspaces/{slug}/challenges": {
+      "post": {
+        "tags": [
+          "Challenges"
+        ],
+        "operationId": "create_challenge",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateChallengeInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Challenge created, as todo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChallengeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "malformed_json or invalid_body: the body is not JSON, or could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: a viewer of the workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "workspace_archived; challenge_locked: the event has ended, and the workspace locks its challenges then",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "unsupported_media_type: Content-Type is not application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_body, invalid_challenge_name, challenge_name_not_sluggable, challenge_name_reserved, unknown_category, invalid_points, description_too_long, invalid_description, connection_info_too_long, invalid_connection_info, invalid_external_url, or challenge_quota_reached: the workspace has 2,000 challenges",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 300 challenges an hour, 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "service_unavailable: the rate limiter cannot be reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}": {
+      "get": {
+        "tags": [
+          "Challenges"
+        ],
+        "operationId": "get_challenge",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The challenge",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChallengeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Challenges"
+        ],
+        "operationId": "delete_challenge",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Challenge deleted, with its notes and its files"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: neither who created it nor an Admin. For its creator: challenge_has_others_notes, challenge_has_others_attachments, or challenge_solved_by_other",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "workspace_archived; challenge_locked: the event has ended, and the workspace locks its challenges then",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "Challenges"
+        ],
+        "operationId": "update_challenge",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateChallengeInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Challenge updated. Its slug never changes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChallengeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "malformed_json or invalid_body: the body is not JSON, or could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: a viewer of the workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "workspace_archived; challenge_locked: the event has ended, and the workspace locks its challenges then",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "unsupported_media_type: Content-Type is not application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_body, invalid_challenge_name, unknown_category, invalid_points, description_too_long, invalid_description, connection_info_too_long, invalid_connection_info, invalid_external_url",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/assignees/{user_id}": {
+      "post": {
+        "tags": [
+          "Challenges"
+        ],
+        "operationId": "assign",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "path",
+            "description": "Id of the member",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Member assigned; idempotent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChallengeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: a viewer of the workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found; member_not_found: not someone with access to the workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "workspace_archived",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "assignee_read_only: a viewer cannot be assigned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Challenges"
+        ],
+        "operationId": "unassign",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "path",
+            "description": "Id of the member",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Member no longer assigned; idempotent, whoever the id is",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChallengeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: a viewer of the workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "workspace_archived",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
             "content": {
               "application/json": {
                 "schema": {
@@ -4341,6 +5067,296 @@
         ]
       }
     },
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/status": {
+      "patch": {
+        "tags": [
+          "Challenges"
+        ],
+        "operationId": "set_status",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetStatusInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Status changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChallengeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "malformed_json or invalid_body: the body is not JSON, or could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: a viewer of the workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "workspace_archived; solved_status_locked: a solved challenge leaves solved only when its solve is cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "unsupported_media_type: Content-Type is not application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_body: solved among others, which only a solve reaches",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/tags": {
+      "patch": {
+        "tags": [
+          "Challenges"
+        ],
+        "operationId": "set_challenge_tags",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetTagsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The tags given replace the ones it had",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChallengeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "malformed_json or invalid_body: the body is not JSON, or could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: a viewer of the workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "workspace_archived",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "unsupported_media_type: Content-Type is not application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_body, unknown_tag, or too_many_tags: over 20",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      }
+    },
     "/api/v1/workspaces/{slug}/exclusions": {
       "get": {
         "tags": [
@@ -4461,6 +5477,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4501,6 +5527,16 @@
           },
           "404": {
             "description": "Workspace not found, or no access to it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
             "content": {
               "application/json": {
                 "schema": {
@@ -4580,6 +5616,16 @@
           },
           "409": {
             "description": "workspace_is_solo, or target_already_in_team: a team member, excluded rather than removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
             "content": {
               "application/json": {
                 "schema": {
@@ -4899,6 +5945,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4951,6 +6007,16 @@
           },
           "409": {
             "description": "workspace_is_solo, or captain_must_transfer: the Captain holds every workspace of the team and cannot leave one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
             "content": {
               "application/json": {
                 "schema": {
@@ -5166,6 +6232,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -5255,6 +6331,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -5339,6 +6425,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UnprocessableErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
                 }
               }
             }
@@ -5431,6 +6527,452 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/workspaces/{slug}/tags": {
+      "get": {
+        "tags": [
+          "Tags"
+        ],
+        "operationId": "list_tags",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tags of the workspace and the system ones, by slug; at most 200 of its own",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TagResponse"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Tags"
+        ],
+        "operationId": "create_tag",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TagInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Tag created. Its slug is the name, normalised",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "malformed_json or invalid_body: the body is not JSON, or could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: a viewer of the workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "workspace_archived; tag_exists: the workspace or the system has it already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "unsupported_media_type: Content-Type is not application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_body, invalid_tag_name, or tag_quota_reached: the workspace has 200 tags",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 100 tags an hour, 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "service_unavailable: the rate limiter cannot be reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/workspaces/{slug}/tags/{id}": {
+      "delete": {
+        "tags": [
+          "Tags"
+        ],
+        "operationId": "delete_tag",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the tag",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Tag deleted, and taken off whatever carried it"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: below Admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; tag_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "workspace_archived; system_tag",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "Tags"
+        ],
+        "operationId": "rename_tag",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the tag",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TagInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Tag renamed, wherever it is used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "malformed_json or invalid_body: the body is not JSON, or could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: below Admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; tag_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "workspace_archived; system_tag: shared by every workspace, and read-only; tag_exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "unsupported_media_type: Content-Type is not application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_body or invalid_tag_name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -5490,6 +7032,16 @@
           },
           "404": {
             "description": "Workspace not found, or no access to it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
             "content": {
               "application/json": {
                 "schema": {
@@ -5578,6 +7130,220 @@
           "workspace_archived"
         ]
       },
+      "CategoryResponse": {
+        "type": "object",
+        "description": "A category a challenge may have. The instance seeds them, nobody edits them.",
+        "required": [
+          "slug",
+          "color"
+        ],
+        "properties": {
+          "color": {
+            "type": "string",
+            "description": "The name of a colour of the interface, not a CSS value."
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "ChallengeAssignee": {
+        "type": "object",
+        "description": "Someone assigned to a challenge, who still has access to its workspace.\nSame contract as `EffectiveMember` for the person.",
+        "required": [
+          "user_id",
+          "handle",
+          "first_name",
+          "last_name",
+          "assigned_at"
+        ],
+        "properties": {
+          "assigned_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "avatar_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Under `/api/v1/avatars/users/{user_id}/{avatar_version}/64.webp`."
+          },
+          "first_name": {
+            "type": "string"
+          },
+          "handle": {
+            "type": "string"
+          },
+          "last_name": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "ChallengeResponse": {
+        "type": "object",
+        "description": "One challenge as every operation returns it.\n\nNever carries the flag, encrypted or not: `try_from_model` destructures\nthe row field by field and keeps only whether there is one.",
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "category",
+          "points",
+          "status",
+          "is_upsolve",
+          "has_flag",
+          "assignees",
+          "tags",
+          "note_count",
+          "attachment_count",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "assignees": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChallengeAssignee"
+            },
+            "description": "In the order they were assigned. Whoever lost their access is left out,\nand comes back with it."
+          },
+          "attachment_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many files are attached to it.",
+            "minimum": 0
+          },
+          "category": {
+            "type": "string"
+          },
+          "connection_info": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Person",
+                "description": "`null` once the creator's account is gone."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "difficulty": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Difficulty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "external_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_flag": {
+            "type": "boolean",
+            "description": "Whether a flag was kept with the solve. Reading it is another request,\nwhich leaves a trace."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_upsolve": {
+            "type": "boolean",
+            "description": "Solved at or after the end of the workspace's event, so outside its\nstatistics. Derived, never stored: a corrected `ends_at` reclassifies."
+          },
+          "name": {
+            "type": "string"
+          },
+          "note_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many notes it has.",
+            "minimum": 0
+          },
+          "points": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "solved_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "solved_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Person",
+                "description": "`null` until solved, and once the solver's account is gone."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ChallengeStatus"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TagResponse"
+            },
+            "description": "By slug."
+          },
+          "time_to_solve_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Whole seconds from creation to solve, rounded as the generated column\n`challenges.time_to_solve_secs` rounds them. `null` when unsolved, and\nwhen negative: an import may date a solve before the row."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ChallengeStatus": {
+        "type": "string",
+        "description": "Where a challenge stands. `solved` is reached only by solving it, which\nrecords who and when; see `OpenStatus` for the others.",
+        "enum": [
+          "todo",
+          "in_progress",
+          "solved",
+          "blocked"
+        ]
+      },
       "ChangeMemberRoleRequest": {
         "type": "object",
         "required": [
@@ -5627,6 +7393,60 @@
           },
           "turnstile_token": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateChallengeInput": {
+        "type": "object",
+        "description": "Payload for creating a challenge. It always starts as `todo`.\n\nNo flag field, and unknown fields refused: a `flag` sent here is an error,\nnot something silently dropped. The service checks every bound again,\nsince it may be called without this validation.",
+        "required": [
+          "name",
+          "category"
+        ],
+        "properties": {
+          "category": {
+            "type": "string",
+            "description": "A category slug, matched without regard to case (422\n`unknown_category`)."
+          },
+          "connection_info": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Trimmed, CRLF turned into LF; blank reads as none. Refused with a\ncontrol character other than a newline or a tab, or a bidirectional\ncontrol (422 `invalid_connection_info`)."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown, stored as written; blank reads as none. U+0000 is refused\n(422 `invalid_description`)."
+          },
+          "difficulty": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Difficulty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "external_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An absolute http(s) URL, normalised (422 `invalid_external_url`);\nblank reads as none."
+          },
+          "name": {
+            "type": "string",
+            "description": "Trimmed, and refused without a visible character (422\n`invalid_challenge_name`)."
+          },
+          "points": {
+            "type": "integer",
+            "format": "int32"
           }
         },
         "additionalProperties": false
@@ -5807,6 +7627,15 @@
           }
         ],
         "description": "A generic link with its token (TeamLinkResponse), or a targeted invitation without one (TeamInvitationResponse)"
+      },
+      "Difficulty": {
+        "type": "string",
+        "enum": [
+          "easy",
+          "medium",
+          "hard",
+          "insane"
+        ]
       },
       "EffectiveMember": {
         "type": "object",
@@ -6259,6 +8088,15 @@
           "viewer"
         ]
       },
+      "OpenStatus": {
+        "type": "string",
+        "description": "The statuses a challenge can be moved to freely. Not `solved`: a type\nwithout it is what keeps a status change from claiming a solve.",
+        "enum": [
+          "todo",
+          "in_progress",
+          "blocked"
+        ]
+      },
       "PasswordChangeRequest": {
         "type": "object",
         "required": [
@@ -6494,6 +8332,37 @@
         },
         "additionalProperties": false
       },
+      "SetStatusInput": {
+        "type": "object",
+        "description": "Payload for moving a challenge to another status. Never to `solved`, which\nis an unknown value here: solving is an operation of its own.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/OpenStatus"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SetTagsInput": {
+        "type": "object",
+        "description": "Payload for setting the tags of a challenge or of a note: the whole set,\nwhich replaces the one it has. An empty list takes them all off, and a body without the\nfield is refused, so that forgetting it never does.",
+        "required": [
+          "tag_ids"
+        ],
+        "properties": {
+          "tag_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Order and repeats do not matter, but repeats count towards the bound.\nOne that is neither the workspace's nor a system tag refuses them all\n(422 `unknown_tag`)."
+          }
+        },
+        "additionalProperties": false
+      },
       "SetupRequest": {
         "type": "object",
         "required": [
@@ -6553,6 +8422,42 @@
           "error": {
             "type": "string",
             "description": "Stable machine-readable code, never a human sentence."
+          }
+        }
+      },
+      "TagInput": {
+        "type": "object",
+        "description": "Payload for creating or renaming a tag. A tag is its slug: what is sent\nhere is normalised into one, and only the slug is stored.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Refused when it makes no slug of 1 to 32 characters (422\n`invalid_tag_name`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "TagResponse": {
+        "type": "object",
+        "description": "A tag as a workspace sees it. Named by its id wherever a request needs\none: the slug changes with a rename.",
+        "required": [
+          "id",
+          "slug",
+          "is_system"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_system": {
+            "type": "boolean",
+            "description": "Shared by every workspace of the instance, and read-only."
+          },
+          "slug": {
+            "type": "string"
           }
         }
       },
@@ -6934,6 +8839,62 @@
             "description": "Field name to the list of validator codes it failed. Only with\n`validation_failed`."
           }
         }
+      },
+      "UpdateChallengeInput": {
+        "type": "object",
+        "description": "Payload for changing a challenge's metadata. Absent leaves a field\nunchanged, null clears a nullable one, a value replaces it. Status, solve\nand assignment have operations of their own; the flag is not here.",
+        "properties": {
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "connection_info": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Same rules as in a creation; blank clears it."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown, stored as written; blank clears it. Refused as in a creation."
+          },
+          "difficulty": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Difficulty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "external_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "points": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
       },
       "UpdateWorkspaceInput": {
         "type": "object",
@@ -7516,6 +9477,18 @@
     {
       "name": "Teams",
       "description": "Team management: membership, roles, and invitations"
+    },
+    {
+      "name": "Challenges",
+      "description": "Challenges of a workspace: status, assignees, tags"
+    },
+    {
+      "name": "Attachments",
+      "description": "Files attached to a challenge"
+    },
+    {
+      "name": "Tags",
+      "description": "Tags of a workspace, and the system ones"
     },
     {
       "name": "Workspaces",

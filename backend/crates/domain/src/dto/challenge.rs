@@ -10,7 +10,7 @@ use validator::Validate;
 
 use crate::dto::person::Person;
 use crate::dto::tag::TagResponse;
-use crate::entities::{challenges, tags, workspaces};
+use crate::entities::{categories, challenges, tags, workspaces};
 use crate::flag::FlagInput;
 use crate::serde_helpers::{deserialize_some, deserialize_some_trimmed};
 
@@ -164,6 +164,14 @@ pub struct UpdateChallengeInput {
     pub external_url: Option<Option<String>>,
 }
 
+/// Payload for moving a challenge to another status. Never to `solved`, which
+/// is an unknown value here: solving is an operation of its own.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetStatusInput {
+    pub status: OpenStatus,
+}
+
 /// Payload for solving a challenge. The flag is optional: absent, null and
 /// blank all solve without one.
 ///
@@ -187,6 +195,26 @@ pub struct SetFlagInput {
     #[serde(deserialize_with = "Option::deserialize")]
     #[schema(value_type = Option<String>, required = true)]
     pub flag: Option<FlagInput>,
+}
+
+/// A category a challenge may have. The instance seeds them, nobody edits them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct CategoryResponse {
+    pub slug: String,
+    /// The name of a colour of the interface, not a CSS value.
+    pub color: String,
+}
+
+impl From<categories::Model> for CategoryResponse {
+    fn from(model: categories::Model) -> Self {
+        // Their order is the one they come in.
+        let categories::Model {
+            slug,
+            color,
+            display_order: _,
+        } = model;
+        Self { slug, color }
+    }
 }
 
 /// Someone assigned to a challenge, who still has access to its workspace.

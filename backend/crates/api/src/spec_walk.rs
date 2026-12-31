@@ -21,7 +21,7 @@ use uuid::Uuid;
 use crate::openapi::ApiDoc;
 use crate::test_support::{
     add_team_member, app, cookie_for, create_challenge, create_team, create_team_workspace,
-    create_user, db, suspend,
+    create_user, db, set_window, suspend,
 };
 
 const WORKSPACES: &str = "/api/v1/workspaces";
@@ -44,6 +44,8 @@ struct Route {
     body: Option<Value>,
     /// The parameters that are ids.
     ids: Vec<String>,
+    /// The codes the spec says it answers.
+    codes: Vec<String>,
 }
 
 impl Route {
@@ -84,6 +86,11 @@ fn accepted(route: &str, schema: &str) -> Value {
         "CreateWorkspaceInput" => {
             json!({ "name": "Walk", "color": "ember", "type": "event", "mode": "solo" })
         }
+        "CreateChallengeInput" => json!({ "name": "Walk", "category": "pwn" }),
+        "UpdateChallengeInput" => json!({}),
+        "SetStatusInput" => json!({ "status": "in_progress" }),
+        "SetTagsInput" => json!({ "tag_ids": [] }),
+        "TagInput" => json!({ "name": format!("walk-{}", &id.simple().to_string()[20..]) }),
         other => panic!("{route}: add a valid {other} here"),
     }
 }
@@ -123,6 +130,10 @@ fn routes(wanted: impl Fn(&str) -> bool) -> Vec<Route> {
                 path: path.clone(),
                 body,
                 ids,
+                codes: operation["responses"]
+                    .as_object()
+                    .map(|codes| codes.keys().cloned().collect())
+                    .unwrap_or_default(),
             });
         }
     }
@@ -409,4 +420,55 @@ fn balanced(call: &str) -> &str {
         }
     }
     panic!("a call that does not close: {call}");
+}
+
+/// The POST that only read: they do not count as writes, and have a limit of
+/// their own.
+const READS_BY_POST: [&str; 0] = [];
+
+/// Every write under a workspace counts against its author, on every route
+/// there is, and no read does.
+#[tokio::test]
+async fn every_write_under_a_workspace_is_counted() {
+    let db = db().await;
+    let app = app(&db).await;
+    let w = world(&db).await;
+    let id = Uuid::now_v7().to_string();
+    let burst = format!("ratelimit:workspace:write:burst:user:{}", w.captain);
+    let hourly = format!("ratelimit:workspace:write:hourly:user:{}", w.captain);
+    let mut exempt = READS_BY_POST.to_vec();
+    let mut counted = 0;
+
+    for route in routes(|path| path.starts_with("/api/v1/workspaces/{slug}")) {
+        let name = route.name();
+        let uri = route.uri(&w.workspace, &w.challenge, &id);
+        let reads = route.method == Method::GET || READS_BY_POST.contains(&route.path.as_str());
+        exempt.retain(|path| *path != route.path);
+        for (key, full, other) in [(&burst, "120", &hourly), (&hourly, "2000", &burst)] {
+            set_window(key, full).await;
+            set_window(other, "0").await;
+            let body = route.body.as_ref().map(Value::to_string);
+            let answer = ask(&app, &route.method, &uri, Some(w.captain), body).await;
+            if reads {
+                assert_ne!(
+                    answer.status,
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "{name} is a read"
+                );
+            } else {
+                assert!(
+                    answer.status == StatusCode::TOO_MANY_REQUESTS
+                        && answer.body.contains("\"rate_limited\""),
+                    "{name}, with {key} full: {answer:?}"
+                );
+                assert!(
+                    route.codes.iter().any(|code| code == "429"),
+                    "{name}: say so"
+                );
+                counted += 1;
+            }
+        }
+    }
+    assert!(counted >= 40, "only {counted} writes were tried");
+    assert!(exempt.is_empty(), "gone from the spec: {exempt:?}");
 }

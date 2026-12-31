@@ -100,6 +100,7 @@ async fn list_exclusions(
         (status = 413, description = "body_too_large: over 64 KiB", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "invalid_body (captain or an unknown role), or guest_role_above_member", body = UnprocessableErrorResponse),
+        (status = 429, description = "Rate limited: 120 writes a minute and 2,000 an hour under workspaces", body = SimpleErrorResponse),
     )
 )]
 async fn set_role(
@@ -133,6 +134,7 @@ async fn set_role(
         (status = 404, description = "Workspace not found, or no access to it. member_not_found: neither on the team nor a guest", body = SimpleErrorResponse),
         (status = 409, description = "workspace_is_solo or workspace_archived", body = SimpleErrorResponse),
         (status = 422, description = "target_not_in_team: a guest, who has no team role to go back to", body = UnprocessableErrorResponse),
+        (status = 429, description = "Rate limited: 120 writes a minute and 2,000 an hour under workspaces", body = SimpleErrorResponse),
     )
 )]
 async fn clear_role_override(
@@ -159,6 +161,7 @@ async fn clear_role_override(
         (status = 404, description = "Workspace not found, or no access to it. member_not_found: neither on the team nor a guest", body = SimpleErrorResponse),
         (status = 409, description = "workspace_is_solo", body = SimpleErrorResponse),
         (status = 422, description = "target_not_in_team: a guest, who is removed rather than excluded", body = UnprocessableErrorResponse),
+        (status = 429, description = "Rate limited: 120 writes a minute and 2,000 an hour under workspaces", body = SimpleErrorResponse),
     )
 )]
 async fn exclude(
@@ -185,6 +188,7 @@ async fn exclude(
         (status = 404, description = "Workspace not found, or no access to it. member_not_found: neither on the team nor a guest", body = SimpleErrorResponse),
         (status = 409, description = "workspace_is_solo or workspace_archived", body = SimpleErrorResponse),
         (status = 422, description = "target_not_in_team: a guest", body = UnprocessableErrorResponse),
+        (status = 429, description = "Rate limited: 120 writes a minute and 2,000 an hour under workspaces", body = SimpleErrorResponse),
     )
 )]
 async fn lift_exclusion(
@@ -210,6 +214,7 @@ async fn lift_exclusion(
         (status = 403, description = "insufficient_role: below Admin. target_is_self", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it. member_not_found: neither on the team nor a guest", body = SimpleErrorResponse),
         (status = 409, description = "workspace_is_solo, or target_already_in_team: a team member, excluded rather than removed", body = SimpleErrorResponse),
+        (status = 429, description = "Rate limited: 120 writes a minute and 2,000 an hour under workspaces", body = SimpleErrorResponse),
     )
 )]
 async fn remove_guest(
@@ -231,6 +236,7 @@ async fn remove_guest(
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it", body = SimpleErrorResponse),
         (status = 409, description = "workspace_is_solo, or captain_must_transfer: the Captain holds every workspace of the team and cannot leave one", body = SimpleErrorResponse),
+        (status = 429, description = "Rate limited: 120 writes a minute and 2,000 an hour under workspaces", body = SimpleErrorResponse),
     )
 )]
 async fn leave(

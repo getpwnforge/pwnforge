@@ -28,6 +28,10 @@ pub const MAX_SOLO_WORKSPACES_PER_USER: u64 = 100;
 /// them: a workspace does not say who did. Locked on the team's row.
 pub const MAX_WORKSPACES_PER_TEAM: u64 = 500;
 
+/// The challenges one workspace may have, solved ones counted. A whole training
+/// platform fits in it. Locked by `tag_service::lock_catalogue`.
+pub const MAX_CHALLENGES_PER_WORKSPACE: u64 = 2_000;
+
 /// The notes one challenge may have. Locked on the challenge's row.
 pub const MAX_NOTES_PER_CHALLENGE: u64 = 200;
 

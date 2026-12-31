@@ -84,6 +84,7 @@
     "invalid_connection_info": "Les informations de connexion contiennent un caractère invisible non autorisé",
     "invalid_external_url": "Adresse invalide : une URL complète en http:// ou https://, sans identifiants.",
     "unknown_category": "Cette catégorie n'existe pas",
+    "challenge_quota_reached": "Ce workspace a atteint son nombre maximal de challenges",
     "assignee_read_only": "Un Viewer ne peut pas être assigné à un challenge",
     "challenge_locked": "L'événement est terminé : ce challenge n'est plus modifiable",
     "challenge_already_solved": "Ce challenge est déjà résolu",

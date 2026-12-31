@@ -145,6 +145,7 @@ async fn get_workspace(
         (status = 413, description = "body_too_large: over 64 KiB", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed, invalid_body, invalid_event_url, or ends_before_start", body = UnprocessableErrorResponse),
+        (status = 429, description = "Rate limited: 120 writes a minute and 2,000 an hour under workspaces", body = SimpleErrorResponse),
     )
 )]
 async fn update_workspace(
@@ -169,6 +170,7 @@ async fn update_workspace(
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 403, description = "Captain only, or the owner of a solo workspace", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it", body = SimpleErrorResponse),
+        (status = 429, description = "Rate limited: 120 writes a minute and 2,000 an hour under workspaces", body = SimpleErrorResponse),
     )
 )]
 async fn delete_workspace(
@@ -190,6 +192,7 @@ async fn delete_workspace(
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 403, description = "Captain only, or the owner of a solo workspace", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it", body = SimpleErrorResponse),
+        (status = 429, description = "Rate limited: 120 writes a minute and 2,000 an hour under workspaces", body = SimpleErrorResponse),
     )
 )]
 async fn archive_workspace(
@@ -211,6 +214,7 @@ async fn archive_workspace(
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 403, description = "Captain only, or the owner of a solo workspace", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it", body = SimpleErrorResponse),
+        (status = 429, description = "Rate limited: 120 writes a minute and 2,000 an hour under workspaces", body = SimpleErrorResponse),
     )
 )]
 async fn unarchive_workspace(
@@ -231,6 +235,7 @@ async fn unarchive_workspace(
         (status = 204, description = "Marked as a favourite; idempotent"),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it", body = SimpleErrorResponse),
+        (status = 429, description = "Rate limited: 120 writes a minute and 2,000 an hour under workspaces", body = SimpleErrorResponse),
     )
 )]
 async fn add_favorite(
@@ -251,6 +256,7 @@ async fn add_favorite(
         (status = 204, description = "No longer a favourite; idempotent"),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it", body = SimpleErrorResponse),
+        (status = 429, description = "Rate limited: 120 writes a minute and 2,000 an hour under workspaces", body = SimpleErrorResponse),
     )
 )]
 async fn remove_favorite(

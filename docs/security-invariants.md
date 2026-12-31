@@ -569,8 +569,9 @@ these, in this order, and nothing after the last:
 1. **the workspace's row**, `FOR SHARE` (`workspace_service::lock_for_member`):
    an archive or a move of `ends_at` cannot land before the commit;
 2. **the workspace's catalogue** (`tag_service::lock_catalogue`), for a write to
-   the tags themselves and for the deletion of a challenge. Without it the quota
-   can be passed, and two operations that delete the same links in different
+   the tags themselves and for the creation or the deletion of a challenge.
+   Without it the quotas can be passed, of tags and of challenges, and two
+   operations that delete the same links in different
    orders can deadlock: two deletions of tags with two sets of them
    (`two_deletions_and_two_sets_do_not_deadlock`), or the deletion of a tag with
    that of a challenge two notes of which carry it

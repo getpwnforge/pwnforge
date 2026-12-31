@@ -667,6 +667,9 @@ fn challenge_response(err: ChallengeError) -> Response {
             (StatusCode::UNPROCESSABLE_ENTITY, "invalid_external_url")
         }
         ChallengeError::UnknownCategory => (StatusCode::UNPROCESSABLE_ENTITY, "unknown_category"),
+        ChallengeError::QuotaReached => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "challenge_quota_reached")
+        }
         ChallengeError::AssigneeReadOnly => {
             (StatusCode::UNPROCESSABLE_ENTITY, "assignee_read_only")
         }
@@ -1299,6 +1302,11 @@ mod tests {
                 ChallengeError::UnknownCategory.into(),
                 422,
                 "unknown_category",
+            ),
+            (
+                ChallengeError::QuotaReached.into(),
+                422,
+                "challenge_quota_reached",
             ),
             (
                 ChallengeError::AssigneeReadOnly.into(),

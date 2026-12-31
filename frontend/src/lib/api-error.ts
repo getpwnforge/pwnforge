@@ -98,6 +98,7 @@ export const API_ERROR_CODES = [
   "invalid_connection_info",
   "invalid_external_url",
   "unknown_category",
+  "challenge_quota_reached",
   "assignee_read_only",
   "challenge_locked",
   "challenge_already_solved",
