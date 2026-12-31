@@ -1,7 +1,7 @@
 // crates/services/src/rate_limit_service.rs
 use crate::redis_link::RedisLink;
 use crate::token_service::hash_opaque_token;
-use redis::{AsyncCommands, ExistenceCheck, SetExpiry, SetOptions};
+use redis::{ExistenceCheck, SetExpiry, SetOptions};
 use std::net::{IpAddr, Ipv6Addr};
 use uuid::Uuid;
 
@@ -533,23 +533,22 @@ pub async fn check_avatar_upload(
     redis: &mut RedisLink,
     user_id: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
-    let burst = check_window(
+    check_windows(
         redis,
-        &avatar_upload_burst_key(user_id),
-        AVATAR_UPLOAD_BURST_LIMIT,
-        AVATAR_UPLOAD_BURST_WINDOW_SECS,
+        [
+            (
+                &avatar_upload_burst_key(user_id),
+                AVATAR_UPLOAD_BURST_LIMIT,
+                AVATAR_UPLOAD_BURST_WINDOW_SECS,
+            ),
+            (
+                &avatar_upload_hourly_key(user_id),
+                AVATAR_UPLOAD_HOURLY_LIMIT,
+                AVATAR_UPLOAD_HOURLY_WINDOW_SECS,
+            ),
+        ],
     )
-    .await?;
-
-    let hourly = check_window(
-        redis,
-        &avatar_upload_hourly_key(user_id),
-        AVATAR_UPLOAD_HOURLY_LIMIT,
-        AVATAR_UPLOAD_HOURLY_WINDOW_SECS,
-    )
-    .await?;
-
-    Ok(most_restrictive(burst, hourly))
+    .await
 }
 
 /// A file sent to a challenge, per account. The caller fails closed.
@@ -628,21 +627,22 @@ pub async fn check_flag_reveal(
     redis: &mut RedisLink,
     user_id: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
-    let burst = check_window(
+    check_windows(
         redis,
-        &flag_reveal_burst_key(user_id),
-        FLAG_REVEAL_BURST_LIMIT,
-        FLAG_REVEAL_BURST_WINDOW_SECS,
+        [
+            (
+                &flag_reveal_burst_key(user_id),
+                FLAG_REVEAL_BURST_LIMIT,
+                FLAG_REVEAL_BURST_WINDOW_SECS,
+            ),
+            (
+                &flag_reveal_hourly_key(user_id),
+                FLAG_REVEAL_HOURLY_LIMIT,
+                FLAG_REVEAL_HOURLY_WINDOW_SECS,
+            ),
+        ],
     )
-    .await?;
-    let hourly = check_window(
-        redis,
-        &flag_reveal_hourly_key(user_id),
-        FLAG_REVEAL_HOURLY_LIMIT,
-        FLAG_REVEAL_HOURLY_WINDOW_SECS,
-    )
-    .await?;
-    Ok(most_restrictive(burst, hourly))
+    .await
 }
 
 /// Any write under a workspace, per account. Alone of the limits on an
@@ -654,21 +654,22 @@ pub async fn check_workspace_write(
     redis: &mut RedisLink,
     user_id: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
-    let burst = check_window(
+    check_windows(
         redis,
-        &workspace_write_burst_key(user_id),
-        WORKSPACE_WRITE_BURST_LIMIT,
-        WORKSPACE_WRITE_BURST_WINDOW_SECS,
+        [
+            (
+                &workspace_write_burst_key(user_id),
+                WORKSPACE_WRITE_BURST_LIMIT,
+                WORKSPACE_WRITE_BURST_WINDOW_SECS,
+            ),
+            (
+                &workspace_write_hourly_key(user_id),
+                WORKSPACE_WRITE_HOURLY_LIMIT,
+                WORKSPACE_WRITE_HOURLY_WINDOW_SECS,
+            ),
+        ],
     )
-    .await?;
-    let hourly = check_window(
-        redis,
-        &workspace_write_hourly_key(user_id),
-        WORKSPACE_WRITE_HOURLY_LIMIT,
-        WORKSPACE_WRITE_HOURLY_WINDOW_SECS,
-    )
-    .await?;
-    Ok(most_restrictive(burst, hourly))
+    .await
 }
 
 /// Team invitation by username. Both windows are always incremented, as
@@ -798,33 +799,14 @@ async fn check_invitation_windows(
     author_limit: isize,
     scope_limit: isize,
 ) -> Result<RateLimitDecision, redis::RedisError> {
-    let by_author = check_window(redis, author_key, author_limit, INVITE_WINDOW_SECS).await?;
-    let by_scope = check_window(redis, scope_key, scope_limit, INVITE_WINDOW_SECS).await?;
-    Ok(most_restrictive(by_author, by_scope))
-}
-
-/// Returns the blocking decision when either window tripped, keeping the
-/// longest wait so a client that retries at the returned delay is not refused
-/// again by the other window.
-fn most_restrictive(a: RateLimitDecision, b: RateLimitDecision) -> RateLimitDecision {
-    use RateLimitDecision::*;
-
-    match (a, b) {
-        (
-            Limited {
-                retry_after_secs: x,
-            },
-            Limited {
-                retry_after_secs: y,
-            },
-        ) => Limited {
-            retry_after_secs: x.max(y),
-        },
-        (Limited { retry_after_secs }, _) | (_, Limited { retry_after_secs }) => {
-            Limited { retry_after_secs }
-        }
-        _ => Allowed,
-    }
+    check_windows(
+        redis,
+        [
+            (author_key, author_limit, INVITE_WINDOW_SECS),
+            (scope_key, scope_limit, INVITE_WINDOW_SECS),
+        ],
+    )
+    .await
 }
 
 /// How a client's address appears in every per-IP key, and the only way one
@@ -1054,45 +1036,72 @@ fn canonical_mailbox(email: &str) -> Option<String> {
     })
 }
 
-/// Increments a single fixed window and reports whether it is over `limit`.
-///
-/// A plain INCR followed by an EXPIRE set only on the first request of the
-/// window. INCR is atomic, so the count itself is always correct under
-/// concurrent requests; the one known gap is a crash between the INCR and the
-/// EXPIRE call, which would leave that key without a TTL. That is an
-/// acceptable, self-healing risk here and not worth a Lua script for.
+/// Counts a request on one window, and says whether it is over `limit`.
 async fn check_window(
     redis: &mut RedisLink,
     key: &str,
     limit: isize,
     window_secs: i64,
 ) -> Result<RateLimitDecision, redis::RedisError> {
-    // In one transaction, so that no count is left without an expiry when the
-    // caller stops waiting halfway: it would refuse for good once full.
-    let opening = SetOptions::default()
-        .conditional_set(ExistenceCheck::NX)
-        .with_expiration(SetExpiry::EX(window_secs.unsigned_abs()));
-    let (count,): (isize,) = redis::pipe()
-        .atomic()
-        .set_options(key, 0, opening)
-        .ignore()
-        .incr(key, 1)
-        .query_async(redis)
-        .await?;
+    check_windows(redis, [(key, limit, window_secs)]).await
+}
 
-    if count > limit {
-        let ttl: i64 = redis.ttl(key).await?;
-        return Ok(RateLimitDecision::Limited {
-            retry_after_secs: ttl.max(0) as u64,
-        });
+/// Counts a request on every window, each a key, its limit and its length, and
+/// refuses it when one is over, with the longest delay.
+///
+/// In one transaction, and so in one answer. No count is left without an
+/// expiry, which would refuse for good once full; and a refusal is never lost
+/// to a Redis that goes between the count and the delay, or between two
+/// windows, where a limit that fails open would then let the request through.
+async fn check_windows<const N: usize>(
+    redis: &mut RedisLink,
+    windows: [(&str, isize, i64); N],
+) -> Result<RateLimitDecision, redis::RedisError> {
+    let mut counting = redis::pipe();
+    counting.atomic();
+    for (key, _, window_secs) in windows {
+        let opening = SetOptions::default()
+            .conditional_set(ExistenceCheck::NX)
+            .with_expiration(SetExpiry::EX(window_secs.unsigned_abs()));
+        counting
+            .set_options(key, 0, opening)
+            .ignore()
+            .incr(key, 1)
+            .ttl(key);
+    }
+    let counted: Vec<(isize, i64)> = counting.query_async(redis).await?;
+    if counted.len() != N {
+        return Err((
+            redis::ErrorKind::UnexpectedReturnType,
+            "a count is missing from the answer",
+        )
+            .into());
     }
 
-    Ok(RateLimitDecision::Allowed)
+    let longest = windows
+        .iter()
+        .zip(counted)
+        .filter(|((_, limit, _), (count, _))| count > limit)
+        .map(|((_, _, window_secs), (_, ttl))| delay(ttl, *window_secs))
+        .max();
+    Ok(
+        longest.map_or(RateLimitDecision::Allowed, |retry_after_secs| {
+            RateLimitDecision::Limited { retry_after_secs }
+        }),
+    )
+}
+
+/// How long a refused client waits: what is left of the window or, when Redis
+/// does not say, the whole of it.
+fn delay(ttl: i64, window_secs: i64) -> u64 {
+    u64::try_from(ttl).unwrap_or(window_secs.unsigned_abs())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use redis::AsyncCommands;
+    use test_env::redis_door::RedisDoor;
 
     #[test]
     fn one_mailbox_has_one_name_however_it_is_written() {
@@ -1180,5 +1189,70 @@ mod tests {
             panic!("the third of two is refused");
         };
         assert!((1..=30).contains(&retry_after_secs), "{retry_after_secs}");
+    }
+
+    /// Over its limit, a window refuses although Redis goes right after its
+    /// answer, and so do two of which the second alone is over.
+    #[tokio::test]
+    async fn a_refusal_is_not_lost_when_redis_goes() {
+        let ample = format!("test:window:{}", Uuid::now_v7());
+        let full = format!("test:window:{}", Uuid::now_v7());
+        let client = redis::Client::open(test_env::redis_url()).expect("a Redis URL");
+        let mut redis = RedisLink::new(client).await.expect("a Redis");
+        let _: () = redis.set_ex(&full, 5, 40).await.expect("written");
+
+        for windows in [1, 2] {
+            let door = RedisDoor::new().await;
+            let client = redis::Client::open(door.url.as_str()).expect("a Redis URL");
+            let mut link = RedisLink::new(client).await.expect("through the door");
+            door.close_after(1);
+            let decision = if windows == 1 {
+                check_window(&mut link, &full, 5, 60).await
+            } else {
+                check_windows(&mut link, [(&ample, 5, 60), (&full, 5, 60)]).await
+            };
+            let Ok(RateLimitDecision::Limited { retry_after_secs }) = decision else {
+                panic!("{windows} window(s): the refusal is lost");
+            };
+            assert!((1..=40).contains(&retry_after_secs), "{retry_after_secs}");
+            // The door did close: a second question would have had no answer.
+            assert!(check_window(&mut link, &ample, 5, 60).await.is_err());
+        }
+    }
+
+    /// A key without an end has no delay to give: the whole window, not zero.
+    #[tokio::test]
+    async fn a_refusal_without_a_delay_gives_the_whole_window() {
+        let key = format!("test:window:{}", Uuid::now_v7());
+        let client = redis::Client::open(test_env::redis_url()).expect("a Redis URL");
+        let mut redis = RedisLink::new(client).await.expect("a Redis");
+        let _: () = redis.set(&key, 5).await.expect("written");
+        let decision = check_window(&mut redis, &key, 5, 60).await;
+        let _: () = redis.del(&key).await.expect("deleted");
+        assert!(matches!(
+            decision,
+            Ok(RateLimitDecision::Limited {
+                retry_after_secs: 60
+            })
+        ));
+    }
+
+    /// Of two windows that are over, the client waits for the longer.
+    #[tokio::test]
+    async fn two_refusals_give_the_longer_delay() {
+        let [short, long] = [20, 50].map(|ttl| (format!("test:window:{}", Uuid::now_v7()), ttl));
+        let client = redis::Client::open(test_env::redis_url()).expect("a Redis URL");
+        let mut redis = RedisLink::new(client).await.expect("a Redis");
+        for (key, ttl) in [&short, &long] {
+            let _: () = redis.set_ex(key, 5, *ttl).await.expect("written");
+        }
+        for windows in [[&short, &long], [&long, &short]] {
+            let windows = windows.map(|(key, _)| (key.as_str(), 5, 60));
+            let decision = check_windows(&mut redis, windows).await;
+            let Ok(RateLimitDecision::Limited { retry_after_secs }) = decision else {
+                panic!("both are over");
+            };
+            assert!((21..=50).contains(&retry_after_secs), "{retry_after_secs}");
+        }
     }
 }

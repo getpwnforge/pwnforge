@@ -203,7 +203,7 @@ async fn extract_slug(parts: &mut Parts, state: &AppState) -> Result<String, App
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{config, create_user, db, state_through};
+    use crate::test_support::{config, create_user, db, set_window, state_through};
     use test_env::redis_door::RedisDoor;
 
     /// Redis gone, writes go on uncounted, and one line says so.
@@ -226,6 +226,31 @@ mod tests {
         assert!(waited < Duration::from_secs(2), "{waited:?}");
         assert!(said_at(&state).is_some());
         assert_eq!(state.uncounted_writes.0.lock().expect("whole").since, 2);
+    }
+
+    /// Too many writes stay too many when Redis goes right after counting them.
+    #[tokio::test]
+    async fn a_write_over_the_limit_is_refused_although_redis_goes() {
+        let db = db().await;
+        let door = RedisDoor::new().await;
+        let state = state_through(&door, &db, config()).await;
+        let user = create_user(&db).await;
+        set_window(
+            &format!("ratelimit:workspace:write:hourly:user:{user}"),
+            "2000",
+        )
+        .await;
+        door.close_after(1);
+        let refused = count_write(&state, user).await;
+        assert!(
+            matches!(
+                refused,
+                Err(AppError::RateLimited {
+                    retry_after_secs: 1..=60
+                })
+            ),
+            "{refused:?}"
+        );
     }
 
     #[test]
