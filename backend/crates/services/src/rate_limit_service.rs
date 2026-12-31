@@ -106,6 +106,12 @@ const AVATAR_UPLOAD_HOURLY_WINDOW_SECS: i64 = 60 * 60;
 const ATTACHMENT_UPLOAD_LIMIT: isize = 60;
 const ATTACHMENT_UPLOAD_WINDOW_SECS: i64 = 60 * 60;
 
+// --- Workspace creation ---
+// The quotas bound what stays: this bounds what goes through, since an account
+// may delete its workspaces and create others. Per account.
+const WORKSPACE_CREATION_LIMIT: isize = 20;
+const WORKSPACE_CREATION_WINDOW_SECS: i64 = 60 * 60;
+
 // --- Targeted invitations (teams and workspaces) ---
 // Two windows per flow: one on the author, so one account cannot spray
 // invitations, one on the team or the workspace, so several of its members
@@ -537,6 +543,21 @@ pub async fn check_attachment_upload(
     .await
 }
 
+/// A workspace created, solo or in a team, per account. The caller fails
+/// closed.
+pub async fn check_workspace_creation(
+    redis: &mut ConnectionManager,
+    user_id: Uuid,
+) -> Result<RateLimitDecision, redis::RedisError> {
+    check_window(
+        redis,
+        &workspace_creation_key(user_id),
+        WORKSPACE_CREATION_LIMIT,
+        WORKSPACE_CREATION_WINDOW_SECS,
+    )
+    .await
+}
+
 /// Team invitation by username. Both windows are always incremented, as
 /// `check_login_attempt` does. The caller fails closed: a member of any team
 /// could otherwise send unmetered invitations.
@@ -811,6 +832,10 @@ fn avatar_upload_burst_key(user_id: Uuid) -> String {
 
 fn avatar_upload_hourly_key(user_id: Uuid) -> String {
     format!("ratelimit:avatar:hourly:user:{user_id}")
+}
+
+fn workspace_creation_key(user_id: Uuid) -> String {
+    format!("ratelimit:workspace:create:user:{user_id}")
 }
 
 fn attachment_upload_key(user_id: Uuid) -> String {

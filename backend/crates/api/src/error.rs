@@ -872,6 +872,13 @@ fn workspace_response(err: WorkspaceError) -> Response {
             )
                 .into_response()
         }
+        // 422 like `team_quota_reached`. `workspace_quota_exceeded` is the disk
+        // space of a workspace.
+        WorkspaceError::LimitReached => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": "workspace_limit_reached" })),
+        )
+            .into_response(),
         WorkspaceError::InvalidOwnership => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({ "error": "invalid_ownership" })),

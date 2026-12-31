@@ -4393,13 +4393,31 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description validation_failed, invalid_body, invalid_ownership, platform_required, ends_before_start, workspace_name_not_sluggable or workspace_name_reserved */
+            /** @description validation_failed, invalid_body, invalid_ownership, platform_required, ends_before_start, workspace_name_not_sluggable, workspace_name_reserved, or workspace_limit_reached: the account owns 100 solo workspaces, or the team has 500, archived ones counted */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["UnprocessableErrorResponse"];
+                };
+            };
+            /** @description Rate limited: 20 workspaces an hour */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description service_unavailable: the rate limiter cannot be reached */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
         };

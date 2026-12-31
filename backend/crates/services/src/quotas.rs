@@ -20,6 +20,14 @@
 /// at once need.
 pub const MAX_TEAMS_PER_USER: u64 = 20;
 
+/// The solo workspaces one account may own, archived ones counted: archiving
+/// would otherwise empty the quota. Locked on the account's row.
+pub const MAX_SOLO_WORKSPACES_PER_USER: u64 = 100;
+
+/// The workspaces one team may have, archived ones counted, whoever created
+/// them: a workspace does not say who did. Locked on the team's row.
+pub const MAX_WORKSPACES_PER_TEAM: u64 = 500;
+
 /// The notes one challenge may have. Locked on the challenge's row.
 pub const MAX_NOTES_PER_CHALLENGE: u64 = 200;
 

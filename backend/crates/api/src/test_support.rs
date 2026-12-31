@@ -488,6 +488,25 @@ pub(crate) async fn create_team_workspace(
     .expect("team workspace fixture must insert")
 }
 
+/// Puts a window of the rate limiter at `count`, for a minute. A value that is
+/// no number makes the limiter answer with an error, as a Redis out of reach
+/// would.
+pub(crate) async fn set_window(key: &str, count: &str) {
+    let client = redis::Client::open(test_env::redis_url()).expect("a Redis URL");
+    let mut redis = client
+        .get_multiplexed_async_connection()
+        .await
+        .expect("the test Redis must be reachable");
+    redis::cmd("SET")
+        .arg(key)
+        .arg(count)
+        .arg("EX")
+        .arg(60)
+        .query_async::<()>(&mut redis)
+        .await
+        .expect("the key must be written");
+}
+
 /// A solo platform workspace owned by `owner_id`.
 pub(crate) async fn create_solo_workspace(
     db: &sea_orm::DatabaseConnection,

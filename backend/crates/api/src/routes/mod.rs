@@ -17,11 +17,20 @@ use services::rate_limit_service::RateLimitDecision;
 
 use crate::error::AppError;
 
-/// An invitation limiter's answer as the route's: 429 past a window, and 503
-/// when the limiter cannot answer. Fails closed: a session on any team is
-/// all an invitation route asks for, and each invitation may send a mail, so
-/// unmetered they are a mailer (see docs/security-invariants.md).
+/// An invitation limiter's answer as the route's. Fails closed, as
+/// `enforce_limit` does: a session on any team is all an invitation route asks
+/// for, and each invitation may send a mail, so unmetered they are a mailer
+/// (see docs/security-invariants.md).
 pub(crate) fn enforce_invitation_limit<E: std::error::Error + 'static>(
+    decision: Result<RateLimitDecision, E>,
+) -> Result<(), AppError> {
+    enforce_limit("invitation", decision)
+}
+
+/// A limiter's answer as the route's: 429 past a window, and 503 when the
+/// limiter cannot answer. `limiter` names it in the log line.
+pub(crate) fn enforce_limit<E: std::error::Error + 'static>(
+    limiter: &'static str,
     decision: Result<RateLimitDecision, E>,
 ) -> Result<(), AppError> {
     match decision {
@@ -30,7 +39,7 @@ pub(crate) fn enforce_invitation_limit<E: std::error::Error + 'static>(
             Err(AppError::RateLimited { retry_after_secs })
         }
         Err(error) => {
-            tracing::error!(error = %brief(&error), "invitation rate limiter unavailable");
+            tracing::error!(limiter, error = %brief(&error), "rate limiter unavailable");
             Err(AppError::ServiceUnavailable)
         }
     }

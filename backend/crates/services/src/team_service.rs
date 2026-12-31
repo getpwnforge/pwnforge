@@ -626,8 +626,8 @@ pub async fn remove_member(
     Ok(())
 }
 
-pub async fn get_user_role_in_team(
-    db: &DatabaseConnection,
+pub async fn get_user_role_in_team<C: ConnectionTrait>(
+    db: &C,
     team_id: Uuid,
     user_id: Uuid,
 ) -> Result<Option<TeamRole>, TeamError> {

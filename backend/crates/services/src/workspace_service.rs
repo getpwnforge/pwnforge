@@ -13,14 +13,18 @@ use chrono::{DateTime, Utc};
 use sea_orm::sea_query::LockType;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
-    EntityTrait, QueryFilter, QuerySelect, Set, TransactionTrait,
+    EntityTrait, PaginatorTrait, QueryFilter, QuerySelect, Set, TransactionTrait,
 };
 use std::str::FromStr;
 use uuid::Uuid;
 
 use crate::object_purge_service::{self, ObjectsToPurge};
+use crate::quotas::{MAX_SOLO_WORKSPACES_PER_USER, MAX_WORKSPACES_PER_TEAM};
 use crate::storage_service::ObjectStore;
-use crate::{permissions_service, slug_service, team_service, url, workspace_invitation_service};
+use crate::{
+    permissions_service, session_service, slug_service, team_service, url,
+    workspace_invitation_service,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum WorkspaceError {
@@ -87,6 +91,12 @@ pub enum WorkspaceError {
     #[error("a platform workspace must name its platform")]
     PlatformRequired,
 
+    /// 422, as `team_quota_reached`: waiting does not help, deleting does.
+    /// See `quotas::MAX_SOLO_WORKSPACES_PER_USER` and
+    /// `quotas::MAX_WORKSPACES_PER_TEAM`.
+    #[error("the account or the team has as many workspaces as it may")]
+    LimitReached,
+
     #[error("event_url is not an absolute http(s) URL of at most 2048 characters")]
     InvalidEventUrl,
 }
@@ -123,6 +133,9 @@ fn normalize_event_url(raw: &str) -> Result<Option<String>, WorkspaceError> {
 /// That access comes from `admit`, the decision every other route reads,
 /// rather than from what this function already knows about the creator: the
 /// rule exists once, here as elsewhere.
+///
+/// The row the quota is about, the owner's or the team's, is locked before
+/// the count: two creations cannot both take the last place.
 pub async fn create_workspace(
     db: &DatabaseConnection,
     actor_id: Uuid,
@@ -137,29 +150,60 @@ pub async fn create_workspace(
         WorkspaceMode::Solo => (None, Some(actor_id)),
     };
 
+    let txn = db.begin().await?;
+
     if let WorkspaceMode::Team = input.mode {
         let team_id =
             team_id.expect("validate_ownership guarantees team_id is Some for WorkspaceMode::Team");
         // The team, not a workspace, is what a non-member is asking about, so
         // the answer is the one the team routes give: `team_not_found`, the
         // same whether the team exists or not.
-        let role = team_service::get_user_role_in_team(db, team_id, actor_id)
+        let role = team_service::get_user_role_in_team(&txn, team_id, actor_id)
             .await?
             .ok_or(team_service::TeamError::TeamNotFound)?;
         // Read without a lock, as the role above: a creation racing with the
         // setting being turned off lands as one made just before it, which
         // turning it off leaves in place anyway.
         let team = teams::Entity::find_by_id(team_id)
-            .one(db)
+            .one(&txn)
             .await?
             .ok_or(team_service::TeamError::TeamNotFound)?;
         team_service::require_role(role, min_role_to_create_workspace(&team))?;
+
+        // Only now, so that a stranger never holds a team's row.
+        teams::Entity::find_by_id(team_id)
+            .lock(LockType::NoKeyUpdate)
+            .one(&txn)
+            .await?
+            .ok_or(team_service::TeamError::TeamNotFound)?;
+    } else {
+        session_service::lock_user(&txn, actor_id).await?;
     }
 
+    let (theirs, limit) = match (team_id, owner_id) {
+        (Some(team_id), _) => (
+            workspaces::Column::TeamId.eq(team_id),
+            MAX_WORKSPACES_PER_TEAM,
+        ),
+        (None, owner_id) => (
+            workspaces::Column::OwnerId.eq(owner_id),
+            MAX_SOLO_WORKSPACES_PER_USER,
+        ),
+    };
+    let count = workspaces::Entity::find()
+        .filter(theirs)
+        .count(&txn)
+        .await?;
+    if count >= limit {
+        return Err(WorkspaceError::LimitReached);
+    }
+
+    // On the transaction's connection, as in `team_service::create_team`.
+    let conn = &txn;
     let slug = slug_service::generate_unique_slug(&input.name, move |candidate| async move {
         Ok(workspaces::Entity::find()
             .filter(workspaces::Column::Slug.eq(candidate))
-            .one(db)
+            .one(conn)
             .await?
             .is_some())
     })
@@ -185,10 +229,12 @@ pub async fn create_workspace(
             .to_string()),
         ..Default::default()
     }
-    .insert(db)
+    .insert(&txn)
     .await?;
 
-    admit(db, workspace, actor_id).await
+    let created = admit(&txn, workspace, actor_id).await?;
+    txn.commit().await?;
+    Ok(created)
 }
 
 pub async fn get_workspace_by_slug(

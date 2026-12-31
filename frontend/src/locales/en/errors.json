@@ -58,6 +58,7 @@
     "workspace_not_found": "Workspace not found",
     "workspace_name_not_sluggable": "The name needs at least one letter or digit",
     "workspace_name_reserved": "This name is reserved",
+    "workspace_limit_reached": "No more workspaces can be created here: delete one first",
     "workspace_is_solo": "Not possible in a solo workspace",
     "workspace_archived": "This workspace is archived",
     "invalid_ownership": "A team workspace needs a team, a solo one none",

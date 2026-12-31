@@ -5,14 +5,16 @@
 //! services come from `test_env`.
 
 use domain::dto::team::CreateTeamRequest;
-use domain::entities::{teams, users};
+use domain::dto::workspace::{CreateWorkspaceInput, WorkspaceMode, WorkspaceType};
+use domain::entities::{team_members, teams, users, workspaces};
 use domain::types::AccentColor;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
     Set, TransactionTrait,
 };
-use services::quotas::MAX_TEAMS_PER_USER;
+use services::quotas::{MAX_SOLO_WORKSPACES_PER_USER, MAX_TEAMS_PER_USER, MAX_WORKSPACES_PER_TEAM};
 use services::team_service::{self, TeamError};
+use services::workspace_service::{self, WorkspaceError};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
@@ -114,6 +116,114 @@ async fn teams_created_together_stop_at_the_quota() {
     // One account's quota is no one else's.
     let other = insert_user(&db).await;
     team_service::create_team(&db, other, team())
+        .await
+        .expect("a quota of their own");
+}
+
+fn workspace(team: Option<Uuid>) -> CreateWorkspaceInput {
+    CreateWorkspaceInput {
+        name: "Race".to_owned(),
+        description: None,
+        color: AccentColor::Ember,
+        r#type: WorkspaceType::Event,
+        platform: None,
+        mode: match team {
+            Some(_) => WorkspaceMode::Team,
+            None => WorkspaceMode::Solo,
+        },
+        team_id: team,
+        starts_at: None,
+        ends_at: None,
+        lock_after_end: None,
+        default_writeup_visibility: None,
+    }
+}
+
+/// `count` workspaces, every other one archived: those count too.
+async fn insert_workspaces(
+    db: &DatabaseConnection,
+    team: Option<Uuid>,
+    owner: Option<Uuid>,
+    count: u64,
+) {
+    workspaces::Entity::insert_many((0..count).map(|n| {
+        let id = Uuid::now_v7();
+        workspaces::ActiveModel {
+            id: Set(id),
+            team_id: Set(team),
+            owner_id: Set(owner),
+            slug: Set(format!("w{}", id.simple())),
+            name: Set("Fixture".to_owned()),
+            color: Set("ember".to_owned()),
+            r#type: Set("event".to_owned()),
+            mode: Set(if team.is_some() { "team" } else { "solo" }.to_owned()),
+            default_writeup_visibility: Set("draft".to_owned()),
+            archived: Set(n.is_multiple_of(2)),
+            ..Default::default()
+        }
+    }))
+    .exec(db)
+    .await
+    .expect("the fixture workspaces must insert");
+}
+
+/// Solo, the quota is the account's; in a team, the team's, whoever creates.
+#[tokio::test]
+async fn workspaces_created_together_stop_at_the_quota() {
+    let db = connect().await;
+    let [captain, second] = [insert_user(&db).await, insert_user(&db).await];
+    let team = team_service::create_team(&db, captain, team())
+        .await
+        .expect("the fixture team")
+        .id;
+    team_members::ActiveModel {
+        team_id: Set(team),
+        user_id: Set(second),
+        role: Set("admin".to_owned()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .expect("the fixture member must insert");
+
+    for (team, limit) in [
+        (None, MAX_SOLO_WORKSPACES_PER_USER),
+        (Some(team), MAX_WORKSPACES_PER_TEAM),
+    ] {
+        let owner = team.is_none().then_some(captain);
+        insert_workspaces(&db, team, owner, limit - LEFT).await;
+        let turn = std::sync::atomic::AtomicUsize::new(0);
+        let results = together(&db, || {
+            let db = db.clone();
+            let turn = turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let actor = if team.is_some() && turn.is_multiple_of(2) {
+                second
+            } else {
+                captain
+            };
+            async move { workspace_service::create_workspace(&db, actor, workspace(team)).await }
+        })
+        .await;
+
+        let refused = results
+            .iter()
+            .filter(|r| matches!(r, Err(WorkspaceError::LimitReached)))
+            .count();
+        assert_eq!(refused, TOGETHER - LEFT as usize, "{results:?}");
+        let theirs = match team {
+            Some(team) => workspaces::Column::TeamId.eq(team),
+            None => workspaces::Column::OwnerId.eq(captain),
+        };
+        let count = workspaces::Entity::find()
+            .filter(theirs)
+            .count(&db)
+            .await
+            .expect("countable");
+        assert_eq!(count, limit);
+    }
+
+    // Someone else's quota, and the other kind's, are not touched.
+    workspace_service::create_workspace(&db, second, workspace(None))
         .await
         .expect("a quota of their own");
 }

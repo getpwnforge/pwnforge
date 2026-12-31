@@ -71,6 +71,7 @@ export const API_ERROR_CODES = [
   "workspace_not_found",
   "workspace_name_not_sluggable",
   "workspace_name_reserved",
+  "workspace_limit_reached",
   "workspace_is_solo",
   "workspace_archived",
   "invalid_ownership",

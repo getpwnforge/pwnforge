@@ -10,6 +10,7 @@ use validator::Validate;
 
 use crate::middleware::workspace::{WorkspaceMember, role};
 use crate::middleware::{auth::AuthUser, json::JsonBody};
+use crate::routes::enforce_limit;
 use crate::{error::AppError, state::AppState};
 use domain::dto::error_responses::{SimpleErrorResponse, UnprocessableErrorResponse};
 use domain::dto::invitation::InvitedByFilter;
@@ -18,6 +19,7 @@ use domain::dto::workspace::{
     WorkspaceSummary,
 };
 use domain::entities::workspaces;
+use services::rate_limit_service;
 use services::workspace_service::{self, WorkspaceError};
 
 /// Every route naming a workspace takes a `WorkspaceMember<_>`, whose marker
@@ -85,7 +87,9 @@ async fn list_workspaces(
         (status = 403, description = "insufficient_role: a team member below Admin, or below Member when the team's members_can_create_workspaces is on. A Viewer is refused either way", body = SimpleErrorResponse),
         (status = 404, description = "Team not found or not a member", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
-        (status = 422, description = "validation_failed, invalid_body, invalid_ownership, platform_required, ends_before_start, workspace_name_not_sluggable or workspace_name_reserved", body = UnprocessableErrorResponse),
+        (status = 422, description = "validation_failed, invalid_body, invalid_ownership, platform_required, ends_before_start, workspace_name_not_sluggable, workspace_name_reserved, or workspace_limit_reached: the account owns 100 solo workspaces, or the team has 500, archived ones counted", body = UnprocessableErrorResponse),
+        (status = 429, description = "Rate limited: 20 workspaces an hour", body = SimpleErrorResponse),
+        (status = 503, description = "service_unavailable: the rate limiter cannot be reached", body = SimpleErrorResponse),
     )
 )]
 async fn create_workspace(
@@ -94,6 +98,11 @@ async fn create_workspace(
     JsonBody(input): JsonBody<CreateWorkspaceInput>,
 ) -> Result<(StatusCode, Json<WorkspaceResponse>), AppError> {
     input.validate()?;
+    let mut redis = state.redis.clone();
+    enforce_limit(
+        "workspace creation",
+        rate_limit_service::check_workspace_creation(&mut redis, user.id).await,
+    )?;
     let (workspace, membership) =
         workspace_service::create_workspace(&state.db, user.id, input).await?;
     let response = to_response(workspace, membership)?;
@@ -285,7 +294,7 @@ async fn list_members(
 mod tests {
     use crate::test_support::{
         add_team_member, app, avatar_status, avatar_stored, create_solo_workspace, create_team,
-        create_team_workspace, create_user, db, request_as, unique, upload_avatar,
+        create_team_workspace, create_user, db, request_as, set_window, unique, upload_avatar,
     };
     use axum::http::StatusCode;
     use domain::dto::team::TeamRole;
@@ -295,6 +304,7 @@ mod tests {
         QueryFilter, Set,
     };
     use serde_json::{Value, json};
+    use services::quotas::MAX_WORKSPACES_PER_TEAM;
     use services::storage_service::AvatarKind;
     use services::workspace_service;
     use std::sync::Arc;
@@ -1436,6 +1446,128 @@ mod tests {
         // Solo, team memberships, team workspaces, rows, guest workspaces,
         // their teams, favourites.
         assert_eq!(costs[0], 7, "{costs:?}");
+    }
+
+    /// A team at its quota: every workspace is listed, each one time, in the
+    /// order the interface shows, whatever the caller may not see left out.
+    #[tokio::test]
+    async fn the_list_holds_a_team_at_its_quota() {
+        let db = db().await;
+        let app = app(&db).await;
+        let captain = create_user(&db).await;
+        let user = create_user(&db).await;
+        let team = create_team(&db, captain).await;
+        add_team_member(&db, team, user, TeamRole::Member).await;
+        let first = create_team_workspace(&db, team, "0000").await;
+        let rows = (1..MAX_WORKSPACES_PER_TEAM).map(|n| workspaces::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            slug: Set(unique("full")),
+            name: Set(format!("{n:04}")),
+            archived: Set(n.is_multiple_of(5)),
+            ..first.clone().into()
+        });
+        workspaces::Entity::insert_many(rows)
+            .exec(&db)
+            .await
+            .expect("the fixture workspaces must insert");
+        let named = async |name: &str| {
+            workspaces::Entity::find()
+                .filter(workspaces::Column::TeamId.eq(team))
+                .filter(workspaces::Column::Name.eq(name))
+                .one(&db)
+                .await
+                .expect("the workspaces must load")
+                .expect("it was created")
+                .id
+        };
+        workspace_service::exclude_member(&db, named("0007").await, user)
+            .await
+            .expect("the exclusion must be written");
+        workspace_service::add_favorite(&db, user, named("0498").await)
+            .await
+            .expect("the favourite must be written");
+
+        let (status, body) = request_as(&app, "GET", "/api/v1/workspaces", Some(user), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let listed: Vec<&str> = body
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|w| w["name"].as_str().expect("a name"))
+            .collect();
+        let numbers = 0..MAX_WORKSPACES_PER_TEAM;
+        let archived = |n: &u64| *n != 0 && n.is_multiple_of(5);
+        let expected: Vec<String> = std::iter::once(498)
+            .chain(
+                numbers
+                    .clone()
+                    .filter(|n| !archived(n) && *n != 7 && *n != 498),
+            )
+            .chain(numbers.filter(archived))
+            .map(|n| format!("{n:04}"))
+            .collect();
+        assert_eq!(listed, expected);
+    }
+
+    /// Counted for both kinds together, and per account.
+    #[tokio::test]
+    async fn creations_are_limited_by_the_hour() {
+        let db = db().await;
+        let app = app(&db).await;
+        let user = create_user(&db).await;
+        let create = async |caller: Uuid, team: Option<Uuid>| {
+            let body = json!({
+                "name": "Paced",
+                "color": "violet",
+                "type": "event",
+                "mode": if team.is_some() { "team" } else { "solo" },
+                "team_id": team,
+            });
+            request_as(&app, "POST", "/api/v1/workspaces", Some(caller), Some(body)).await
+        };
+        let team = create_team(&db, user).await;
+        for turn in 0..20 {
+            let (status, _) = create(user, (turn % 2 == 0).then_some(team)).await;
+            assert_eq!(status, StatusCode::CREATED, "{turn}");
+        }
+        let (status, body) = create(user, None).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(body["error"], "rate_limited");
+
+        let other = create_user(&db).await;
+        let (status, _) = create(other, None).await;
+        assert_eq!(status, StatusCode::CREATED, "another account");
+
+        let key = format!("ratelimit:workspace:create:user:{other}");
+        set_window(&key, "broken").await;
+        let (status, body) = create(other, None).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"], "service_unavailable");
+    }
+
+    /// Whoever may not create in the team is told so, not that it is full.
+    #[tokio::test]
+    async fn a_full_team_answers_422_to_those_who_may_create_in_it() {
+        let db = db().await;
+        let app = app(&db).await;
+        let f = team_fixture(&db).await;
+        let rows = (1..MAX_WORKSPACES_PER_TEAM).map(|_| workspaces::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            slug: Set(unique("full")),
+            ..f.workspace.clone().into()
+        });
+        workspaces::Entity::insert_many(rows)
+            .exec(&db)
+            .await
+            .expect("the fixture workspaces must insert");
+
+        let (status, body) = create_in_team(&app, f.captain, f.team_id).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body, json!({ "error": "workspace_limit_reached" }));
+        let (status, _) = create_in_team(&app, f.member, f.team_id).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = create_in_team(&app, create_user(&db).await, f.team_id).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     /// U+0000, which no text column holds, is refused under the field it is in,

@@ -58,8 +58,8 @@ pub(crate) async fn lock_accounts(
 ///
 /// `team_lock` is `NoKeyUpdate` for a departure and a return, which run one
 /// at a time on a team: a second return would otherwise read the departure
-/// too early, find none, and join as if nobody had left. It does not hold up
-/// what only refers to the team, a workspace being created for one. It is
+/// too early, find none, and join as if nobody had left. The creation of a
+/// workspace takes the same lock to count, and waits its turn. It is
 /// `KeyShare` for a write that only has to be ordered with the team's
 /// deletion.
 pub(crate) async fn lock_accounts_then_team(

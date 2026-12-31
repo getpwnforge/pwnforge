@@ -256,7 +256,7 @@ mod tests {
     use crate::test_support::{
         Logs, TransferSlotsPair, add_team_member, app, app_with_background, app_with_transfers,
         config, cookie_for, create_team, create_team_workspace, create_user, db, request_as,
-        suspend, unique,
+        set_window, suspend, unique,
     };
     use axum::body::{Bytes, to_bytes};
     use axum::http::{Method, Request};
@@ -729,20 +729,8 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED, "another account");
 
         // A limiter that answers with an error, here for want of a number.
-        let client = redis::Client::open(test_env::redis_url()).expect("a Redis URL");
-        let mut redis = client
-            .get_multiplexed_async_connection()
-            .await
-            .expect("the test Redis must be reachable");
         let key = format!("ratelimit:attachment:hourly:user:{}", w.captain);
-        let _: () = redis::cmd("SET")
-            .arg(&key)
-            .arg("broken")
-            .arg("EX")
-            .arg(60)
-            .query_async(&mut redis)
-            .await
-            .expect("the key must be written");
+        set_window(&key, "broken").await;
         let (status, body) = send(&app, &w, w.captain, b"x").await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body["error"], "service_unavailable");

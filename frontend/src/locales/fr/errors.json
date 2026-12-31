@@ -58,6 +58,7 @@
     "workspace_not_found": "Workspace introuvable",
     "workspace_name_not_sluggable": "Le nom doit contenir au moins une lettre ou un chiffre",
     "workspace_name_reserved": "Ce nom est réservé",
+    "workspace_limit_reached": "Impossible de créer un workspace de plus ici : supprimez-en un d'abord",
     "workspace_is_solo": "Impossible dans un workspace solo",
     "workspace_archived": "Ce workspace est archivé",
     "invalid_ownership": "Un workspace d'équipe exige une équipe, un workspace solo aucune",
