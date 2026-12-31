@@ -256,7 +256,7 @@ mod tests {
     use crate::test_support::{
         Logs, TransferSlotsPair, add_team_member, app, app_with_background, app_with_transfers,
         config, cookie_for, create_team, create_team_workspace, create_user, db, request_as,
-        unique,
+        suspend, unique,
     };
     use axum::body::{Bytes, to_bytes};
     use axum::http::{Method, Request};
@@ -746,6 +746,38 @@ mod tests {
         let (status, body) = send(&app, &w, w.captain, b"x").await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body["error"], "service_unavailable");
+    }
+
+    /// The gate let the request in minutes ago, and its cache still says that
+    /// the account may act: once the file is there, the account's row decides,
+    /// with the gate's own answer.
+    #[tokio::test]
+    async fn an_account_suspended_while_its_file_comes_gets_the_answer_of_the_gate() {
+        let db = db().await;
+        let w = world(&db).await;
+        let app = app(&db).await;
+        let (bytes, answered) = stalled_upload(&app, &w, w.member, 4).await;
+        suspend(&db, w.member, true).await;
+
+        bytes.send(Bytes::from_static(b"xyz")).await.expect("read");
+        let (status, body) = answered.await.expect("no panic");
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body, json!({ "error": "invalid_credentials" }));
+        let recorded = challenge_attachments::Entity::find()
+            .filter(challenge_attachments::Column::WorkspaceId.eq(w.workspace.id))
+            .count(&db)
+            .await
+            .expect("countable");
+        assert_eq!(recorded, 0);
+        until("the room comes back", async || {
+            reserved(&db, w.workspace.id).await == 0
+        })
+        .await;
+
+        // The control: the cache, which nothing told, still lets them in.
+        let uri = format!("/api/v1/workspaces/{}", w.workspace.slug);
+        let (status, _) = request_as(&app, "GET", &uri, Some(w.member), None).await;
+        assert_eq!(status, StatusCode::OK);
     }
 
     /// Panics on its second read, as a bug somewhere under a transfer would.

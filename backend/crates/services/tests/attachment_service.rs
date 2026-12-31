@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use services::attachment_service::{
     self, AttachmentError, MAX_BYTES, NewAttachment, Upload, begin_upload,
 };
+use services::auth_service::AuthError;
 use services::challenge_service::{self, ChallengeError};
 use services::config::AttachmentQuotas;
 use services::log_error::brief;
@@ -412,6 +413,8 @@ fn outcome<T>(result: &Result<T, AttachmentError>) -> &'static str {
         Err(E::Transfer(TransferError::ClientGone)) => "gone",
         Err(E::Transfer(TransferError::ClientStalled)) => "stalled",
         Err(E::Transfer(TransferError::Store(_) | TransferError::StoreStalled)) => "store",
+        Err(E::Account(AuthError::AccountSuspended { .. })) => "suspended",
+        Err(E::Account(AuthError::PendingDeletion)) => "leaving",
         Err(E::Expired) => "expired",
         Err(E::ObjectLost(_)) => "lost",
         Err(other) => panic!("unexpected: {other:?}"),
@@ -799,8 +802,8 @@ async fn a_failed_upload_leaves_nothing_but_a_row_to_retry() {
 
 /// What changes while the bytes come is seen before the file is recorded: the
 /// member excluded or made a viewer, the workspace archived, the challenge
-/// deleted, even with another of the same slug in its place, and a
-/// reservation about to run out.
+/// deleted, even with another of the same slug in its place, the account
+/// suspended or about to be deleted, and a reservation about to run out.
 #[tokio::test]
 async fn what_changes_during_an_upload_is_checked_again() {
     let db = connect().await;
@@ -810,6 +813,8 @@ async fn what_changes_during_an_upload_is_checked_again() {
         ("archived", "archived"),
         ("deleted", "challenge"),
         ("replaced", "challenge"),
+        ("suspended", "suspended"),
+        ("leaving", "leaving"),
         ("late", "expired"),
     ] {
         let w = world(&db).await;
@@ -822,6 +827,19 @@ async fn what_changes_during_an_upload_is_checked_again() {
                 set_override(&db, w.workspace, w.member, change, false).await;
             }
             "archived" => archive(&db, w.workspace, true).await,
+            "suspended" | "leaving" => {
+                let now = Some(chrono::Utc::now().into());
+                let mut account = users::ActiveModel {
+                    id: Unchanged(w.member),
+                    ..Default::default()
+                };
+                if change == "suspended" {
+                    account.suspended_at = Set(now);
+                } else {
+                    account.purge_scheduled_at = Set(now);
+                }
+                account.update(&db).await.expect("the account updates");
+            }
             "deleted" | "replaced" => {
                 challenges::Entity::delete_by_id(w.challenge)
                     .exec(&db)

@@ -17,8 +17,8 @@
 //!    queued for deletion (`object_purge_service::UploadReservation`), whose
 //!    row carries what the upload takes of the quotas;
 //! 2. the transfer (`transfer::receive`);
-//! 3. a second short transaction, which checks the access again, takes the row
-//!    out of the queue and records the attachment.
+//! 3. a second short transaction, which checks the access and the account
+//!    again, takes the row out of the queue and records the attachment.
 //!
 //! Whatever happens in between, a crash included, the object is either
 //! recorded or queued.
@@ -52,11 +52,13 @@ use sea_orm::{
 use uuid::Uuid;
 
 use crate::activity_service::{self, ActivityEvent};
+use crate::auth_service::AuthError;
 use crate::challenge_service::{self, ChallengeError, Scope};
 use crate::config::AttachmentQuotas;
 use crate::log_error::brief;
 use crate::object_purge_service::{self, ObjectsToPurge, UploadReservation};
 use crate::storage_service::{Bucket, ObjectStore, StorageError, attachment_key};
+use crate::suspension_cache;
 use crate::transfer::{self, ChannelBody, Pace, Received, TransferError};
 
 /// The largest file, 50 MiB: the `50m` of nginx's `client_max_body_size`.
@@ -109,6 +111,11 @@ pub enum AttachmentError {
     /// stopped, 503 or 507 when the store failed.
     #[error(transparent)]
     Transfer(#[from] TransferError),
+
+    /// 401, as the request gate answers it: the account was suspended, or its
+    /// deletion scheduled, while the file came.
+    #[error(transparent)]
+    Account(#[from] AuthError),
 
     /// 500: the upload outlasted its reservation, which `Pace` rules out.
     #[error("the upload took longer than its reservation")]
@@ -331,7 +338,9 @@ impl Upload {
     }
 
     /// The access is checked anew: the member may have been excluded, the
-    /// workspace archived or the challenge deleted while the bytes came.
+    /// workspace archived or the challenge deleted while the bytes came. So is
+    /// the account, which the request gate looked at minutes ago: on its row,
+    /// not in the gate's cache, whose entry may be as old as its TTL.
     async fn record(
         &self,
         db: &DatabaseConnection,
@@ -351,6 +360,12 @@ impl Upload {
         let id = self.reservation.attachment_id;
         if self.reservation.key != attachment_key(self.workspace_id, challenge.id, id) {
             return Err(ChallengeError::ChallengeNotFound.into());
+        }
+        let account = suspension_cache::read(&txn, self.actor_id).await?;
+        if let Some(blocked) = account.map_or(Some(AuthError::InvalidCredentials), |state| {
+            state.as_error()
+        }) {
+            return Err(blocked.into());
         }
         if !self.reservation.settle(&txn).await? {
             return Err(AttachmentError::Expired);

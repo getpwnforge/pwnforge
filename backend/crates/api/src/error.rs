@@ -524,6 +524,7 @@ fn storage_failure(err: &StorageError) -> (StatusCode, &'static str) {
 fn attachment_response(err: AttachmentError) -> Response {
     let (status, code) = match err {
         AttachmentError::Challenge(err) => return challenge_response(err),
+        AttachmentError::Account(err) => return auth_response(err),
         AttachmentError::Db(err) => return AppError::Db(err).into_response(),
 
         AttachmentError::AttachmentNotFound => (StatusCode::NOT_FOUND, "attachment_not_found"),
