@@ -34,7 +34,8 @@ cp .env.example .env
 # value. At least:
 #   - a value of its own, from `openssl rand -hex 32`, for each placeholder
 #     secret: POSTGRES_PASSWORD, REDIS_PASSWORD, JWT_SECRET, PWNFORGE_FLAG_KEY
-#     and PWNFORGE_S3_SECRET_ACCESS_KEY;
+#     and PWNFORGE_S3_SECRET_ACCESS_KEY. The first two go into a URL as they
+#     are: keep to letters and digits, as that command does;
 #   - PUBLIC_URL and CORS_ORIGIN, both the address the instance is served on,
 #     and BACKEND_ENV=production;
 #   - EMAIL_BACKEND, EMAIL_FROM and the SMTP_* or RESEND_API_KEY values they
@@ -66,6 +67,8 @@ ALTER DATABASE pwnforge SET log_error_verbosity = 'terse';
 ```
 
 By default, when PostgreSQL refuses a row, it quotes the row's values in the `DETAIL` line of its own log: `Key (email)=(someone@example.com) already exists.` Your users' addresses would then sit in a log that is often shipped elsewhere, kept longer and read by more people than the database. `terse` drops that line and keeps the message and the constraint's name. The bundled database is already set this way. PwnForge cannot do it for you: PostgreSQL refuses the setting from an ordinary role, the owner of the database included. On a managed service, look for `log_error_verbosity` in the parameters of the instance.
+
+If you bring your own Redis, point `REDIS_URL` at it in `docker-compose.override.yml`, with its password. **Keep it on a network you trust**, such as the host itself or a private network: PwnForge does not support TLS to Redis, so the password and the data cross that network in clear. An address in `rediss://` is refused at startup. A Redis user of its own, if you give it one, must be allowed to run `PING`.
 
 The account you create on the `/setup` page is the instance's administration account. Create a separate account for everyday use.
 
@@ -168,7 +171,22 @@ services:
 
 The site works the same. What is lost is the bound on the kernel's buffers: many slow clients, or many files sent and downloaded at once, can then push a container past its memory limit and restart it.
 
+If the backend says that Redis refuses the login, the password in `REDIS_URL` is missing or is not the one Redis has. The bundled Redis takes `REDIS_PASSWORD` from `.env` for both: `docker compose up -d` recreates the two containers with it.
+
 In the frontend's log, a line starting with `trusted-proxies:` means `HTTP_BIND` and `TRUSTED_PROXIES` are refused as they are. It gives both values and what to change: see [Where the proxy runs](#where-the-proxy-runs).
+
+### The passwords of an existing installation
+
+**Keep the ones you have: a password that works has nothing to change**, whatever command it came from. `.env.example` once suggested `openssl rand -base64 36` for `REDIS_PASSWORD`. About half of the passwords it gives hold a `/`, which cuts the URL they are put in, and the backend then never started. The others work.
+
+- **`REDIS_PASSWORD`**, if yours holds a `/`: replace it in `.env` with the output of `openssl rand -hex 32`, then run `docker compose up -d`. The bundled Redis reads it at each start and holds nothing to keep.
+- **`POSTGRES_PASSWORD` is read once, when the database is created.** Changed in `.env` alone, it locks the backend out. To change it, change it in the database first:
+
+  ```bash
+  docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\password"'
+  ```
+
+  Then put the same one in `.env`, and run `docker compose up -d`.
 
 ### Enable Turnstile (optional)
 

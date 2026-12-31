@@ -278,21 +278,35 @@ counted: only a proxy in front stops those.
 ## A Redis that is gone keeps nobody waiting
 
 Redis holds the rate limits and a cache of who is suspended, nothing that would
-be missed. So its absence costs a request one second at most, once, and never
-the thirty after which a request is given up. `services::redis_link` is the only
-way to it:
+be missed. So its absence costs a request about one second, not one per command,
+and never the thirty after which a request is given up. `services::redis_link` is
+the only way to it:
 
 - **One command waits, not each.** The first that has no answer within a second
   closes the link, and every other fails at once until Redis is back. A sign-in
   sends five commands one after the other: a bound on each would be a bound on
-  nothing. The `ConnectionManager` of the `redis` crate makes each of them wait
-  for its attempts to connect, 9.5 seconds with its defaults: its feature stays
-  off.
+  nothing. A request waits a second time only if Redis comes back and goes again
+  while it runs. The `ConnectionManager` of the `redis` crate makes each command
+  wait for its attempts to connect, 9.5 seconds with its defaults: its feature
+  stays off.
 - **Connecting has a longer bound, and no request waits for it.** A task of its
   own tries again until Redis answers, so a restart of Redis takes no restart of
   the backend.
-- **Slow is not gone.** A Redis that answers in 300 ms is waited for. An error it
-  answers with, about a key or a command, does not close the link.
+- **Slow is not gone, up to a second.** A Redis that answers in 300 ms is waited
+  for. A single answer that takes longer than a second closes the link for the
+  whole instance: until the next attempt to connect succeeds, at once if Redis is
+  well, the limits that let through do not count. An error it answers with, about
+  a key or a command, does not close the link.
+- **Connected is not enough.** The `redis` crate reports a success on a Redis
+  that wants a password it was not given: every command then fails, and the
+  limits that let through let everything through. So a connection is used once a
+  `PING` has passed on it, at the start as later. A refused login stops the
+  start; later, it leaves the link closed, and the logs name what to look at.
+  Redis reading its data (`LOADING`) is waited for, like one that is not there.
+- **The way to it is trusted.** The `redis` crate is built without TLS, so
+  `rediss://` is refused at the start, and with `redis://` the password and the
+  rest pass in clear. Redis stays on the host or on a private network, as in the
+  Compose files.
 - **What a failure means is the caller's to say:** a limit refuses or lets
   through by the table below, the suspension is read from the database, a mail
   that cannot be counted is not sent, and `/health` answers `503`.
