@@ -31,9 +31,11 @@ use crate::invitation_service::{self, CreatedInvitation, InvitationMail, MailOut
 use crate::log_error::brief;
 use crate::object_purge_service::{self, ObjectsToPurge};
 use crate::permissions_service::PermissionsError;
+use crate::quotas::MAX_TEAMS_PER_USER;
 use crate::storage_service::{AvatarKind, ObjectStore};
 use crate::{
-    auth_service, departure_service, slug_service, token_service, workspace_invitation_service,
+    auth_service, departure_service, session_service, slug_service, token_service,
+    workspace_invitation_service,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -108,46 +110,39 @@ pub enum TeamError {
     InvitedUserNotFound,
 }
 
-/// Ceiling on how many teams one account may create.
-///
-/// Team rows are unbounded otherwise: any authenticated user could create them
-/// in a loop, each carrying a name and a slug, with nothing to stop it. Set
-/// high enough that no honest workflow reaches it (organisers running several
-/// events at once stay well under) and low enough that the abuse stops being
-/// worth the effort.
-///
-/// Counts teams the user *created*, not teams they belong to: being invited
-/// into many teams is not something the invitee controls, so charging it
-/// against their quota would let anyone else exhaust it for them.
-const MAX_TEAMS_PER_USER: u64 = 20;
-
 // ---- Team CRUD ------------------------------------------------------------
 
 /// Creates a team and its founding Captain, in a single transaction.
+///
+/// It takes the creator's row first: two creations of one account count one
+/// after the other, so they cannot both take the last place of the quota.
 pub async fn create_team(
     db: &DatabaseConnection,
     creator_id: Uuid,
     payload: CreateTeamRequest,
 ) -> Result<TeamResponse, TeamError> {
+    let txn = db.begin().await?;
+    session_service::lock_user(&txn, creator_id).await?;
+
     let created = teams::Entity::find()
         .filter(teams::Column::CreatedBy.eq(creator_id))
-        .count(db)
+        .count(&txn)
         .await?;
-
     if created >= MAX_TEAMS_PER_USER {
         return Err(TeamError::TeamQuotaReached);
     }
 
+    // On the transaction's connection: a second one, waited for while holding
+    // the first, is how a pool runs dry.
+    let conn = &txn;
     let slug = slug_service::generate_unique_slug(&payload.name, move |candidate| async move {
         Ok(teams::Entity::find()
             .filter(teams::Column::Slug.eq(candidate))
-            .one(db)
+            .one(conn)
             .await?
             .is_some())
     })
     .await?;
-
-    let txn = db.begin().await?;
 
     let team = teams::ActiveModel {
         id: Set(Uuid::now_v7()),
@@ -1869,6 +1864,7 @@ mod tests {
     #[tokio::test]
     async fn create_team_refuses_a_user_at_the_quota() {
         let db = MockDatabase::new(DatabaseBackend::Postgres)
+            .append_query_results([Vec::<users::Model>::new()])
             .append_query_results([vec![count_row(MAX_TEAMS_PER_USER as i64)]])
             .into_connection();
 
@@ -1883,6 +1879,7 @@ mod tests {
     #[tokio::test]
     async fn create_team_refuses_a_user_past_the_quota() {
         let db = MockDatabase::new(DatabaseBackend::Postgres)
+            .append_query_results([Vec::<users::Model>::new()])
             .append_query_results([vec![count_row(MAX_TEAMS_PER_USER as i64 + 5)]])
             .into_connection();
 
@@ -1898,6 +1895,7 @@ mod tests {
     #[tokio::test]
     async fn create_team_lets_a_user_below_the_quota_through() {
         let db = MockDatabase::new(DatabaseBackend::Postgres)
+            .append_query_results([Vec::<users::Model>::new()])
             .append_query_results([vec![count_row(MAX_TEAMS_PER_USER as i64 - 1)]])
             .append_query_results([Vec::<teams::Model>::new()])
             .into_connection();

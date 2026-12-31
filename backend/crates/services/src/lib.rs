@@ -27,6 +27,7 @@ pub mod object_purge_service;
 pub mod orphan_service;
 pub mod password_service;
 pub mod permissions_service;
+pub mod quotas;
 pub mod rate_limit_service;
 pub mod revision;
 pub mod session_service;

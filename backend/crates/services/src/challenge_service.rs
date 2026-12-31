@@ -65,6 +65,7 @@ use crate::attachment_service;
 use crate::flag_cipher::{CipherError, FlagKeys};
 use crate::note_service;
 use crate::object_purge_service::{self, ObjectsToPurge};
+use crate::quotas::MAX_TAGS_PER_CHALLENGE;
 use crate::storage_service::ObjectStore;
 use crate::tag_service::{self, TagSetError};
 use crate::workspace_service::{self, WorkspaceError};
@@ -78,10 +79,6 @@ const SLUG_MAX_CHARS: usize = 80;
 const DESCRIPTION_MAX_CHARS: usize = 20_000;
 const CONNECTION_INFO_MAX_CHARS: usize = 2_000;
 const EXTERNAL_URL_MAX_CHARS: usize = 2_048;
-
-/// The tags one challenge may carry, the system ones counted. `SetTagsInput`
-/// has the same bound.
-pub const MAX_TAGS_PER_CHALLENGE: usize = 20;
 
 /// The HTTP answer each variant is meant for is noted on it; the routes of
 /// Phase 4.6 do the mapping.

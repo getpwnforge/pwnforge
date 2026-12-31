@@ -41,10 +41,8 @@ use uuid::Uuid;
 
 use crate::activity_service::{self, ActivityEvent};
 use crate::challenge_service::operation_now;
+use crate::quotas::MAX_TAGS_PER_WORKSPACE;
 use crate::workspace_service::{self, WorkspaceError};
-
-/// The tags a workspace may have, the system ones not counted.
-pub const MAX_TAGS_PER_WORKSPACE: u64 = 200;
 
 /// Of the name as typed, once trimmed; `TagInput` has the same bound.
 const NAME_MAX_CHARS: usize = 64;

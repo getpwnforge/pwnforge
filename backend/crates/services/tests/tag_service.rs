@@ -24,7 +24,8 @@ use sea_orm::{
     TransactionTrait,
 };
 use serde_json::{Value, json};
-use services::tag_service::{self, MAX_TAGS_PER_WORKSPACE, TAG_CATALOGUE_LOCK, TagError};
+use services::quotas::MAX_TAGS_PER_WORKSPACE;
+use services::tag_service::{self, TAG_CATALOGUE_LOCK, TagError};
 use services::workspace_service::WorkspaceError;
 use uuid::Uuid;
 

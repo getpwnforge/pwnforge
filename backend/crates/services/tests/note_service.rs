@@ -26,7 +26,8 @@ use sea_orm::{
 use serde_json::{Value, json};
 use services::challenge_service::{self, ChallengeError};
 use services::log_error::brief;
-use services::note_service::{self, MAX_NOTES_PER_CHALLENGE, MAX_TAGS_PER_NOTE, NoteError};
+use services::note_service::{self, NoteError};
+use services::quotas::{MAX_NOTES_PER_CHALLENGE, MAX_TAGS_PER_NOTE};
 use services::revision::RevisionError;
 use services::tag_service::TagSetError;
 use services::workspace_service::WorkspaceError;

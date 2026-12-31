@@ -44,15 +44,9 @@ use uuid::Uuid;
 
 use crate::activity_service::{self, ActivityEvent};
 use crate::challenge_service::{self, ChallengeError, Scope};
+use crate::quotas::{MAX_NOTES_PER_CHALLENGE, MAX_TAGS_PER_NOTE};
 use crate::revision::{self, RevisionError};
 use crate::tag_service::{self, TagSetError};
-
-/// The notes one challenge may have.
-pub const MAX_NOTES_PER_CHALLENGE: u64 = 200;
-
-/// The tags one note may carry, the system ones counted. `SetTagsInput` has
-/// the same bound.
-pub const MAX_TAGS_PER_NOTE: usize = 20;
 
 // The bounds of the `ck_challenge_notes_*` checks, in characters. Checked here
 // too, so that a caller that skipped the route's validation gets a 422.

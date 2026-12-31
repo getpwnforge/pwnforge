@@ -31,10 +31,11 @@ use sea_orm::{
 use serde_json::{Value, json};
 use services::activity_service::{self, ActivityEvent};
 use services::attachment_service;
-use services::challenge_service::{self as challenge, ChallengeError, MAX_TAGS_PER_CHALLENGE};
+use services::challenge_service::{self as challenge, ChallengeError};
 use services::flag_cipher::{FlagKeys, MasterKey};
 use services::log_error::brief;
 use services::note_service;
+use services::quotas::MAX_TAGS_PER_CHALLENGE;
 use services::storage_service::{ObjectStore, S3Store};
 use services::tag_service::{self, TagSetError};
 use services::workspace_service::WorkspaceError;
