@@ -110,6 +110,8 @@ export const API_ERROR_CODES = [
   "flag_too_long",
   "invalid_flag",
   "flag_not_set",
+  "invalid_cursor",
+  "invalid_query",
   "flag_unreadable",
   "unknown_tag",
   "too_many_tags",

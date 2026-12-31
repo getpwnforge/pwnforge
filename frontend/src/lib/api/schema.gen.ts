@@ -938,6 +938,65 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/flag": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["set_flag"];
+        trace?: never;
+    };
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/flag/reveal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reads the flag of a challenge.
+         * @description Leaves a trace that the Admins of the workspace see: who, and when. A POST,
+         *     so that no link and no prefetch sets it off. An archived workspace still
+         *     answers.
+         */
+        post: operations["reveal_flag"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/solve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Solves a challenge, with its flag or without.
+         * @description Whoever sends it is the solver. The flag is kept encrypted, and no answer
+         *     but that of a reveal holds it.
+         */
+        post: operations["solve"];
+        delete: operations["unsolve"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/status": {
         parameters: {
             query?: never;
@@ -1003,6 +1062,27 @@ export interface paths {
         put?: never;
         post: operations["add_favorite"];
         delete: operations["remove_favorite"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{slug}/flag-reveals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Lists who read which flag, the latest first.
+         * @description Fifty at a time, for 90 days. The address each one came from is kept, and is
+         *     not shown here.
+         */
+        get: operations["list_reveals"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1570,6 +1650,26 @@ export interface components {
             /** Format: uuid */
             user_id: string;
         };
+        /** @description Reveals, the latest first. They are kept 90 days. */
+        FlagRevealPage: {
+            /** @description Asks for the page that follows; `null` on the last one. */
+            next_cursor?: string | null;
+            reveals: components["schemas"]["FlagRevealResponse"][];
+        };
+        /**
+         * @description One flag read, by whom and when.
+         *
+         *     The address it was read from is kept too, and is not here: it is for an
+         *     administrator of the instance who investigates, not for a workspace's.
+         */
+        FlagRevealResponse: {
+            challenge?: components["schemas"]["RevealedChallenge"] | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            revealed_at: string;
+            user?: components["schemas"]["Person"] | null;
+        };
         /**
          * @description The role a workspace invitation grants: a guest holds at most `member`.
          * @enum {string}
@@ -1737,12 +1837,36 @@ export interface components {
             turnstile_token: string;
             username: string;
         };
+        /** @description The challenge a flag was read on. */
+        RevealedChallenge: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            slug: string;
+        };
+        /** @description The answer to a reveal, and the only one that holds a flag. No `Debug`. */
+        RevealedFlag: {
+            /**
+             * @description As it was typed. It may hold bidirectional or invisible characters:
+             *     show it so that they are seen.
+             */
+            flag: string;
+        };
         /**
          * @description Where an active role on a workspace comes from. Computed with the role
          *     itself, by `permissions_service::resolve`.
          * @enum {string}
          */
         RoleSource: "owner" | "team" | "override" | "guest";
+        /**
+         * @description Payload for correcting the flag of a solved challenge: a value replaces
+         *     it, null or blank clears it. Never absent, so that an empty body does not
+         *     erase a flag nobody can find again.
+         */
+        SetFlagInput: {
+            /** @description Same rules as in a solve. */
+            flag: string | null;
+        };
         /**
          * @description Payload for PATCH /workspaces/{slug}/members/{user_id}. `captain`, or any
          *     value not listed, is refused at deserialization (422 `invalid_body`).
@@ -1797,6 +1921,17 @@ export interface components {
         SimpleErrorResponse: {
             /** @description Stable machine-readable code, never a human sentence. */
             error: string;
+        };
+        /**
+         * @description Payload for solving a challenge. The flag is optional: absent, null and
+         *     blank all solve without one.
+         *
+         *     Checked by the service alone (422 `flag_too_long`, `invalid_flag`):
+         *     `#[validate]` would hold the flag in its error.
+         */
+        SolveInput: {
+            /** @description At most 512 characters, once its edges are trimmed. */
+            flag?: string | null;
         };
         /**
          * @description Payload for creating or renaming a tag. A tag is its slug: what is sent
@@ -6255,6 +6390,375 @@ export interface operations {
             };
         };
     };
+    set_flag: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace slug */
+                slug: string;
+                /** @description Challenge slug */
+                challenge_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetFlagInput"];
+            };
+        };
+        responses: {
+            /** @description Flag replaced, or erased by null. Who solved the challenge and when does not change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChallengeResponse"];
+                };
+            };
+            /** @description malformed_json or invalid_body: the body is not JSON, or could not be read */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description insufficient_role: neither who solved it nor an Admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Workspace not found, or no access to it; challenge_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description workspace_archived; challenge_not_solved */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 64 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description unsupported_media_type: Content-Type is not application/json */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description invalid_body; flag_too_long: over 512 characters; invalid_flag: a control character */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnprocessableErrorResponse"];
+                };
+            };
+            /** @description Rate limited: 120 writes a minute and 2,000 an hour under workspaces */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+        };
+    };
+    reveal_flag: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace slug */
+                slug: string;
+                /** @description Challenge slug */
+                challenge_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The flag, never to be stored (Cache-Control: no-store) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevealedFlag"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description insufficient_role: a viewer of the workspace */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Workspace not found, or no access to it; challenge_not_found; flag_not_set */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Rate limited: 30 reveals a minute and 200 an hour */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description flag_unreadable: the key it was encrypted with is not the one of the instance */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description service_unavailable: the rate limiter cannot be reached */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+        };
+    };
+    solve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace slug */
+                slug: string;
+                /** @description Challenge slug */
+                challenge_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SolveInput"];
+            };
+        };
+        responses: {
+            /** @description Challenge solved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChallengeResponse"];
+                };
+            };
+            /** @description malformed_json or invalid_body: the body is not JSON, or could not be read */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description insufficient_role: a viewer of the workspace */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Workspace not found, or no access to it; challenge_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description workspace_archived; challenge_already_solved */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 64 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description unsupported_media_type: Content-Type is not application/json */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description invalid_body; flag_too_long: over 512 characters; invalid_flag: a control character */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnprocessableErrorResponse"];
+                };
+            };
+            /** @description Rate limited: 120 writes a minute and 2,000 an hour under workspaces */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+        };
+    };
+    unsolve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace slug */
+                slug: string;
+                /** @description Challenge slug */
+                challenge_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Solve cancelled: the challenge is back in progress, and its flag is erased */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChallengeResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description insufficient_role: neither who solved it nor an Admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Workspace not found, or no access to it; challenge_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description workspace_archived; challenge_not_solved */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Rate limited: 120 writes a minute and 2,000 an hour under workspaces */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+        };
+    };
     set_status: {
         parameters: {
             query?: never;
@@ -6626,6 +7130,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+        };
+    };
+    list_reveals: {
+        parameters: {
+            query?: {
+                /** @description next_cursor of the page before */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Workspace slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of reveals */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FlagRevealPage"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description insufficient_role: below Admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Workspace not found, or no access to it */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description invalid_cursor; invalid_query: a parameter other than cursor */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnprocessableErrorResponse"];
                 };
             };
         };

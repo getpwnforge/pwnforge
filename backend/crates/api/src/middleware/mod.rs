@@ -1,6 +1,7 @@
 pub mod address;
 pub mod json;
 pub mod path;
+pub mod query;
 pub mod workspace;
 use axum::http::{HeaderMap, header};
 use domain::dto::auth::SessionContext;

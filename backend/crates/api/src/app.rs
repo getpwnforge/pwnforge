@@ -113,6 +113,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(routes::avatars::router())
         .merge(routes::challenges::router())
         .merge(routes::contact::router())
+        .merge(routes::flags::router())
         .merge(routes::tags::router())
         .merge(routes::teams::router())
         .merge(routes::workspaces::router())

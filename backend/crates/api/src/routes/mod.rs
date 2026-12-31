@@ -4,6 +4,7 @@ pub mod auth;
 pub mod avatars;
 pub mod challenges;
 pub mod contact;
+pub mod flags;
 pub mod health;
 pub mod instance;
 pub mod legal;

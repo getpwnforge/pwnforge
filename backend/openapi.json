@@ -5067,6 +5067,498 @@
         ]
       }
     },
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/flag": {
+      "patch": {
+        "tags": [
+          "Flags"
+        ],
+        "operationId": "set_flag",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetFlagInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Flag replaced, or erased by null. Who solved the challenge and when does not change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChallengeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "malformed_json or invalid_body: the body is not JSON, or could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: neither who solved it nor an Admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "workspace_archived; challenge_not_solved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "unsupported_media_type: Content-Type is not application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_body; flag_too_long: over 512 characters; invalid_flag: a control character",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/flag/reveal": {
+      "post": {
+        "tags": [
+          "Flags"
+        ],
+        "summary": "Reads the flag of a challenge.",
+        "description": "Leaves a trace that the Admins of the workspace see: who, and when. A POST,\nso that no link and no prefetch sets it off. An archived workspace still\nanswers.",
+        "operationId": "reveal_flag",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The flag, never to be stored (Cache-Control: no-store)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevealedFlag"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: a viewer of the workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found; flag_not_set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 30 reveals a minute and 200 an hour",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "flag_unreadable: the key it was encrypted with is not the one of the instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "service_unavailable: the rate limiter cannot be reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/solve": {
+      "post": {
+        "tags": [
+          "Flags"
+        ],
+        "summary": "Solves a challenge, with its flag or without.",
+        "description": "Whoever sends it is the solver. The flag is kept encrypted, and no answer\nbut that of a reveal holds it.",
+        "operationId": "solve",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SolveInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Challenge solved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChallengeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "malformed_json or invalid_body: the body is not JSON, or could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: a viewer of the workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "workspace_archived; challenge_already_solved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "unsupported_media_type: Content-Type is not application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_body; flag_too_long: over 512 characters; invalid_flag: a control character",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Flags"
+        ],
+        "operationId": "unsolve",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Solve cancelled: the challenge is back in progress, and its flag is erased",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChallengeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: neither who solved it nor an Admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "workspace_archived; challenge_not_solved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      }
+    },
     "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/status": {
       "patch": {
         "tags": [
@@ -5541,6 +6033,93 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/workspaces/{slug}/flag-reveals": {
+      "get": {
+        "tags": [
+          "Flags"
+        ],
+        "summary": "Lists who read which flag, the latest first.",
+        "description": "Fifty at a time, for 90 days. The address each one came from is kept, and is\nnot shown here.",
+        "operationId": "list_reveals",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "next_cursor of the page before",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of reveals",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlagRevealPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: below Admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_cursor; invalid_query: a parameter other than cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableErrorResponse"
                 }
               }
             }
@@ -7882,6 +8461,68 @@
           }
         }
       },
+      "FlagRevealPage": {
+        "type": "object",
+        "description": "Reveals, the latest first. They are kept 90 days.",
+        "required": [
+          "reveals"
+        ],
+        "properties": {
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Asks for the page that follows; `null` on the last one."
+          },
+          "reveals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FlagRevealResponse"
+            }
+          }
+        }
+      },
+      "FlagRevealResponse": {
+        "type": "object",
+        "description": "One flag read, by whom and when.\n\nThe address it was read from is kept too, and is not here: it is for an\nadministrator of the instance who investigates, not for a workspace's.",
+        "required": [
+          "id",
+          "revealed_at"
+        ],
+        "properties": {
+          "challenge": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RevealedChallenge",
+                "description": "`null` once it is deleted."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revealed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "user": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Person",
+                "description": "`null` once their account is gone."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "GuestRole": {
         "type": "string",
         "description": "The role a workspace invitation grants: a guest holds at most `member`.",
@@ -8309,6 +8950,40 @@
         },
         "additionalProperties": false
       },
+      "RevealedChallenge": {
+        "type": "object",
+        "description": "The challenge a flag was read on.",
+        "required": [
+          "id",
+          "slug",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "RevealedFlag": {
+        "type": "object",
+        "description": "The answer to a reveal, and the only one that holds a flag. No `Debug`.",
+        "required": [
+          "flag"
+        ],
+        "properties": {
+          "flag": {
+            "type": "string",
+            "description": "As it was typed. It may hold bidirectional or invisible characters:\nshow it so that they are seen."
+          }
+        }
+      },
       "RoleSource": {
         "type": "string",
         "description": "Where an active role on a workspace comes from. Computed with the role\nitself, by `permissions_service::resolve`.",
@@ -8318,6 +8993,23 @@
           "override",
           "guest"
         ]
+      },
+      "SetFlagInput": {
+        "type": "object",
+        "description": "Payload for correcting the flag of a solved challenge: a value replaces\nit, null or blank clears it. Never absent, so that an empty body does not\nerase a flag nobody can find again.",
+        "required": [
+          "flag"
+        ],
+        "properties": {
+          "flag": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Same rules as in a solve."
+          }
+        },
+        "additionalProperties": false
       },
       "SetMemberRoleRequest": {
         "type": "object",
@@ -8424,6 +9116,20 @@
             "description": "Stable machine-readable code, never a human sentence."
           }
         }
+      },
+      "SolveInput": {
+        "type": "object",
+        "description": "Payload for solving a challenge. The flag is optional: absent, null and\nblank all solve without one.\n\nChecked by the service alone (422 `flag_too_long`, `invalid_flag`):\n`#[validate]` would hold the flag in its error.",
+        "properties": {
+          "flag": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "At most 512 characters, once its edges are trimmed."
+          }
+        },
+        "additionalProperties": false
       },
       "TagInput": {
         "type": "object",
@@ -9481,6 +10187,10 @@
     {
       "name": "Challenges",
       "description": "Challenges of a workspace: status, assignees, tags"
+    },
+    {
+      "name": "Flags",
+      "description": "Solving a challenge, and the flag kept with the solve"
     },
     {
       "name": "Attachments",

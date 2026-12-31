@@ -119,6 +119,13 @@ const CHALLENGE_CREATION_LIMIT: isize = 300;
 const TAG_CREATION_LIMIT: isize = 100;
 const CONTENT_CREATION_WINDOW_SECS: i64 = 60 * 60;
 
+// A flag read in clear, per account. Enough to go through a finished event by
+// hand; a session stolen for a minute does not leave with all of them.
+const FLAG_REVEAL_BURST_LIMIT: isize = 30;
+const FLAG_REVEAL_BURST_WINDOW_SECS: i64 = 60;
+const FLAG_REVEAL_HOURLY_LIMIT: isize = 200;
+const FLAG_REVEAL_HOURLY_WINDOW_SECS: i64 = 60 * 60;
+
 // Every write under a workspace, whatever it is and in whichever workspace.
 // Each one adds a line to a feed that nothing else bounds: a status switched
 // back and forth creates nothing a quota could count.
@@ -601,6 +608,28 @@ pub async fn check_tag_creation(
     .await
 }
 
+/// A flag read in clear, per account. The caller fails closed.
+pub async fn check_flag_reveal(
+    redis: &mut ConnectionManager,
+    user_id: Uuid,
+) -> Result<RateLimitDecision, redis::RedisError> {
+    let burst = check_window(
+        redis,
+        &flag_reveal_burst_key(user_id),
+        FLAG_REVEAL_BURST_LIMIT,
+        FLAG_REVEAL_BURST_WINDOW_SECS,
+    )
+    .await?;
+    let hourly = check_window(
+        redis,
+        &flag_reveal_hourly_key(user_id),
+        FLAG_REVEAL_HOURLY_LIMIT,
+        FLAG_REVEAL_HOURLY_WINDOW_SECS,
+    )
+    .await?;
+    Ok(most_restrictive(burst, hourly))
+}
+
 /// Any write under a workspace, per account. Alone of the limits on an
 /// account's writes, the caller lets it through when Redis is out of reach: a
 /// solve is recorded during an outage, the quotas and the closed limits on what
@@ -913,6 +942,14 @@ fn challenge_creation_key(user_id: Uuid) -> String {
 
 fn tag_creation_key(user_id: Uuid) -> String {
     format!("ratelimit:tag:create:user:{user_id}")
+}
+
+fn flag_reveal_burst_key(user_id: Uuid) -> String {
+    format!("ratelimit:flag:reveal:burst:user:{user_id}")
+}
+
+fn flag_reveal_hourly_key(user_id: Uuid) -> String {
+    format!("ratelimit:flag:reveal:hourly:user:{user_id}")
 }
 
 fn workspace_write_burst_key(user_id: Uuid) -> String {

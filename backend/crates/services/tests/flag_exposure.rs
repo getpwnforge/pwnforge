@@ -7,9 +7,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The files that may read the text of a flag.
-const READERS: [&str; 2] = [
+const READERS: [&str; 3] = [
     // Defines it, and tests it.
     "domain/src/flag.rs",
+    // Answers a reveal.
+    "domain/src/dto/flag.rs",
     // Seals it.
     "services/src/flag_cipher.rs",
 ];
@@ -52,7 +54,7 @@ fn only_the_cipher_reads_the_text_of_a_flag() {
             path.to_string_lossy().into_owned()
         })
         .collect();
-    // The two are found, so the search does see a reader.
+    // They are found, so the search does see a reader.
     for expected in READERS {
         assert!(readers.iter().any(|file| file == expected), "{readers:?}");
     }

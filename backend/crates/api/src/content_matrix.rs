@@ -11,6 +11,7 @@
 use axum::http::StatusCode;
 use domain::dto::team::TeamRole;
 use domain::entities::{challenge_assignments, challenges, tags, workspace_members, workspaces};
+use domain::flag::{Flag, FlagInput};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
 };
@@ -21,12 +22,13 @@ use uuid::Uuid;
 use crate::openapi::ApiDoc;
 use crate::test_support::{
     add_team_member, app, create_challenge, create_solo_workspace, create_team,
-    create_team_workspace, create_user, db, request_as, set_window,
+    create_team_workspace, create_user, db, flag_keys, request_as, set_window,
 };
 
 const WORKSPACE: &str = "/api/v1/workspaces/{slug}";
-const CONTENT: [&str; 2] = [
+const CONTENT: [&str; 3] = [
     "/api/v1/workspaces/{slug}/challenges",
+    "/api/v1/workspaces/{slug}/flag-reveals",
     "/api/v1/workspaces/{slug}/tags",
 ];
 
@@ -104,6 +106,10 @@ struct Action {
     who: Who,
     /// Whether the end of an event that locks refuses it.
     locks: bool,
+    /// Whether it only reads, and so works on an archived workspace.
+    reads: bool,
+    /// Whether it acts on a solved challenge, which has a flag.
+    solved: bool,
     ok: StatusCode,
     body: Option<fn(&Subject) -> Value>,
     /// A body the service refuses with 422, when there is one: it must not be
@@ -118,6 +124,8 @@ impl Action {
             path,
             who,
             locks: false,
+            reads: method == "get",
+            solved: false,
             ok,
             body: None,
             bad: None,
@@ -139,10 +147,6 @@ impl Action {
         }
     }
 
-    fn reads(&self) -> bool {
-        self.method == "get"
-    }
-
     /// Whether `caller` has the role the handler's signature asks for.
     fn signature_admits(&self, caller: Caller) -> bool {
         let least = match self.who {
@@ -161,7 +165,7 @@ impl Action {
         if !self.signature_admits(caller) {
             return forbidden;
         }
-        if state == State::Archived && !self.reads() {
+        if state == State::Archived && !self.reads {
             return (StatusCode::CONFLICT, Some("workspace_archived"));
         }
         if state == State::Ended && self.locks {
@@ -220,6 +224,38 @@ fn actions() -> Vec<Action> {
             |subject| json!({ "tag_ids": [subject.tag] }),
             json!({ "tag_ids": [Uuid::nil()] }),
         ),
+        Action::new("post", "/challenges/{challenge_slug}/solve", Members, S::OK)
+            .with(|_| json!({ "flag": "CTF{x}" }), json!({ "flag": "\u{0}" })),
+        Action {
+            solved: true,
+            ..Action::new(
+                "delete",
+                "/challenges/{challenge_slug}/solve",
+                AuthorOrAdmin,
+                S::OK,
+            )
+        },
+        Action {
+            solved: true,
+            ..Action::new(
+                "patch",
+                "/challenges/{challenge_slug}/flag",
+                AuthorOrAdmin,
+                S::OK,
+            )
+        }
+        .with(|_| json!({ "flag": null }), json!({ "flag": "\u{0}" })),
+        Action {
+            solved: true,
+            reads: true,
+            ..Action::new(
+                "post",
+                "/challenges/{challenge_slug}/flag/reveal",
+                Members,
+                S::OK,
+            )
+        },
+        Action::new("get", "/flag-reveals", Admins, S::OK),
         Action::new("get", "/tags", Viewers, S::OK),
         Action::new("post", "/tags", Members, S::CREATED).with(new_tag, json!({ "name": "" })),
         Action::new("patch", "/tags/{id}", Admins, S::OK).with(new_tag, json!({ "name": "" })),
@@ -335,10 +371,22 @@ struct Subject {
     assignee: Uuid,
 }
 
-async fn subject(db: &DatabaseConnection, world: &World, author: Uuid) -> Subject {
+async fn subject(db: &DatabaseConnection, world: &World, author: Uuid, solved: bool) -> Subject {
     let challenge = create_challenge(db, world.workspace.id).await;
+    let flag = Flag::parse(&FlagInput::new("CTF{x}".to_owned()))
+        .expect("accepted")
+        .expect("not blank");
+    let sealed = flag_keys()
+        .seal(&world.workspace, &challenge, &flag)
+        .expect("the flag must seal");
     let mut challenge: challenges::ActiveModel = challenge.into();
     challenge.created_by = Set(Some(author));
+    if solved {
+        challenge.status = Set("solved".to_owned());
+        challenge.solved_by = Set(Some(author));
+        challenge.solved_at = Set(Some(chrono::Utc::now().into()));
+        challenge.flag_encrypted = Set(Some(sealed));
+    }
     let challenge = challenge
         .update(db)
         .await
@@ -410,7 +458,7 @@ async fn holds(world: World) {
                 "{} {} by {caller:?}, {:?}",
                 action.method, action.path, world.state
             );
-            let subject = subject(&db, &world, world.author(caller)).await;
+            let subject = subject(&db, &world, world.author(caller), action.solved).await;
             let uri = subject.uri(&world, &action);
             let method = action.method.to_uppercase();
             let (status, error) = action.expected(caller, world.state);
@@ -429,10 +477,12 @@ async fn holds(world: World) {
             if let Some(bad) = &action.bad {
                 let (got, answer) =
                     request_as(&app, &method, &uri, Some(user), Some(bad.clone())).await;
-                // On a challenge that exists, the services look at what is sent
-                // before the end of the event.
-                let read = status.is_success()
-                    || (error == Some("challenge_locked") && action.path != "/challenges");
+                // What is sent is looked at after the role and the archive, and
+                // before the challenge: its author, and the end of its event
+                // unless there is no challenge yet.
+                let read = action.signature_admits(caller)
+                    && error != Some("workspace_archived")
+                    && !(error == Some("challenge_locked") && action.path == "/challenges");
                 if read {
                     assert_eq!(got, StatusCode::UNPROCESSABLE_ENTITY, "{name}: {answer}");
                 } else {

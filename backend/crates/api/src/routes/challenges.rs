@@ -630,6 +630,10 @@ mod tests {
             ("PATCH", "/tags".to_owned(), Some(json!({ "tag_ids": [] }))),
             ("POST", format!("/assignees/{}", here.captain), None),
             ("DELETE", format!("/assignees/{}", here.captain), None),
+            ("POST", "/solve".to_owned(), Some(json!({}))),
+            ("DELETE", "/solve".to_owned(), None),
+            ("PATCH", "/flag".to_owned(), Some(json!({ "flag": null }))),
+            ("POST", "/flag/reveal".to_owned(), None),
         ] {
             let ask = |slug: &str| {
                 let uri = format!("{}/{slug}{end}", here.path());

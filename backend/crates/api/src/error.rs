@@ -46,6 +46,11 @@ pub enum AppError {
     #[error(transparent)]
     JsonBody(#[from] JsonRejection),
 
+    /// 422: a parameter of the URL that is unknown, repeated or of the wrong
+    /// kind.
+    #[error("the query parameters could not be read")]
+    InvalidQuery,
+
     #[error(transparent)]
     Auth(#[from] AuthError),
 
@@ -178,6 +183,12 @@ impl IntoResponse for AppError {
             }
             AppError::Auth(err) => auth_response(err),
             AppError::RateLimited { retry_after_secs } => rate_limited_response(retry_after_secs),
+
+            AppError::InvalidQuery => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "error": "invalid_query" })),
+            )
+                .into_response(),
 
             AppError::Unauthorized => (
                 StatusCode::UNAUTHORIZED,
@@ -752,6 +763,7 @@ fn reveal_response(err: RevealError) -> Response {
         RevealError::Db(err) => return AppError::Db(err).into_response(),
         RevealError::Challenge(err) => return challenge_response(err),
         RevealError::FlagNotSet => (StatusCode::NOT_FOUND, "flag_not_set"),
+        RevealError::InvalidCursor => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_cursor"),
         // Logged by the service, with the challenge and the id of the key.
         RevealError::FlagUnreadable => (StatusCode::INTERNAL_SERVER_ERROR, "flag_unreadable"),
     };
@@ -1351,6 +1363,7 @@ mod tests {
             ),
             (NoteError::DataIntegrity(id).into(), 500, "internal_error"),
             (RevealError::FlagNotSet.into(), 404, "flag_not_set"),
+            (RevealError::InvalidCursor.into(), 422, "invalid_cursor"),
             (RevealError::FlagUnreadable.into(), 500, "flag_unreadable"),
         ]) {
             let response = error.into_response();

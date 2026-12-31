@@ -26,10 +26,14 @@ const SLUG_PARAM: &str = "slug";
 /// same reasoning as `AuthUser`: it cannot be forgotten when a route is added.
 pub trait RequiredRole: Send + Sync + 'static {
     const MIN: TeamRole;
+    /// Whether the route only reads, whatever its method. Without it, every
+    /// method but the safe ones counts in the account's writes.
+    const READS: bool = false;
 }
 
 /// Zero-sized markers, one per minimum role a route actually demands. Used as
-/// `WorkspaceMember<role::Admin>`.
+/// `WorkspaceMember<role::Admin>`, or `WorkspaceMember<role::Reading<_>>` for a
+/// read made with a POST.
 pub mod role {
     use super::RequiredRole;
     use domain::dto::team::TeamRole;
@@ -50,6 +54,18 @@ pub mod role {
     }
     impl RequiredRole for Captain {
         const MIN: TeamRole = TeamRole::Captain;
+    }
+
+    /// A read sent as a POST: one no page may trigger with a link, or whose
+    /// parameters have no place in a URL, and so in the access logs. It does
+    /// not count as a write, so it needs a limit of its own. An archived
+    /// workspace lets it through like any read: only the writes of the services
+    /// look at that.
+    pub struct Reading<R>(std::marker::PhantomData<R>);
+
+    impl<R: RequiredRole> RequiredRole for Reading<R> {
+        const MIN: TeamRole = R::MIN;
+        const READS: bool = true;
     }
 }
 
@@ -85,7 +101,7 @@ impl<R: RequiredRole> FromRequestParts<AppState> for WorkspaceMember<R> {
         }
         // Last, so that a stranger is told nothing by it. Here and not on the
         // routes, so that a route added later is counted without a thought.
-        if !parts.method.is_safe() {
+        if !R::READS && !parts.method.is_safe() {
             count_write(state, user.id).await?;
         }
 

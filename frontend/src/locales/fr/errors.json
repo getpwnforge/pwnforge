@@ -96,6 +96,8 @@
     "flag_too_long": "Ce flag est trop long",
     "invalid_flag": "Ce flag contient un caractère non autorisé",
     "flag_not_set": "Ce challenge n'a pas de flag enregistré",
+    "invalid_cursor": "Cette page de la liste n'existe plus : reprenez depuis la première",
+    "invalid_query": "La requête n'a pas été comprise",
     "flag_unreadable": "Ce flag n'a pas pu être déchiffré. Prévenez l'administrateur de l'instance",
     "unknown_tag": "Un de ces tags n'existe plus. Rechargez la page",
     "too_many_tags": "Trop de tags : 20 au plus",

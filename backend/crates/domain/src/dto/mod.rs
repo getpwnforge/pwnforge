@@ -4,6 +4,7 @@ pub mod auth;
 pub mod challenge;
 pub mod contact;
 pub mod error_responses;
+pub mod flag;
 pub mod health;
 pub mod instance;
 pub mod invitation;
@@ -49,6 +50,7 @@ mod tests {
         super::challenge::SolveInput,
         super::challenge::SetFlagInput,
         super::contact::ContactRequest,
+        super::flag::RevealedFlag,
         super::invitation::InvitationTokenRequest,
         super::note::CreateNoteInput,
         super::note::UpdateNoteInput,

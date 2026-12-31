@@ -89,6 +89,8 @@ fn accepted(route: &str, schema: &str) -> Value {
         "CreateChallengeInput" => json!({ "name": "Walk", "category": "pwn" }),
         "UpdateChallengeInput" => json!({}),
         "SetStatusInput" => json!({ "status": "in_progress" }),
+        "SolveInput" => json!({}),
+        "SetFlagInput" => json!({ "flag": null }),
         "SetTagsInput" => json!({ "tag_ids": [] }),
         "TagInput" => json!({ "name": format!("walk-{}", &id.simple().to_string()[20..]) }),
         other => panic!("{route}: add a valid {other} here"),
@@ -424,7 +426,8 @@ fn balanced(call: &str) -> &str {
 
 /// The POST that only read: they do not count as writes, and have a limit of
 /// their own.
-const READS_BY_POST: [&str; 0] = [];
+const READS_BY_POST: [&str; 1] =
+    ["/api/v1/workspaces/{slug}/challenges/{challenge_slug}/flag/reveal"];
 
 /// Every write under a workspace counts against its author, on every route
 /// there is, and no read does.
