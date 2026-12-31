@@ -16,6 +16,7 @@ use services::auth_service::AuthError;
 use services::redis_link::RedisLink;
 use services::storage_service::{ObjectStore, S3Store};
 use services::suspension_cache::{self, SuspensionState, suspension_cache_key};
+use test_env::redis_door::RedisDoor;
 use uuid::Uuid;
 
 #[path = "common/config.rs"]
@@ -189,4 +190,39 @@ async fn an_immediate_deletion_is_not_undone_by_a_late_fill() {
         matches!(error, Some(AuthError::PendingDeletion))
     })
     .await;
+}
+
+/// Redis gone, an account is suspended and reinstated all the same: the row
+/// is what counts, and what is left in the cache ends by itself.
+#[tokio::test]
+async fn a_suspension_holds_without_redis() {
+    let db = connect().await;
+    let door = RedisDoor::new().await;
+    let client = redis::Client::open(door.url.as_str()).expect("a Redis URL");
+    let mut gone = RedisLink::new(client).await.expect("through the door");
+    let user = create_user(&db).await;
+    suspension_cache::fill(&mut gone, user, &active()).await;
+    door.close();
+
+    let suspended = async || {
+        let state = suspension_cache::read(&db, user).await;
+        let state = state.expect("the database answers").expect("the account");
+        state.as_error().is_some()
+    };
+    admin_service::suspend_user(&db, &mut gone, &config(), &ctx(), user, None, "test")
+        .await
+        .expect("the suspension must succeed");
+    assert!(suspended().await);
+
+    let left: i64 = connect_redis()
+        .await
+        .ttl(suspension_cache_key(user))
+        .await
+        .expect("answered");
+    assert!((0..=30).contains(&left), "{left}");
+
+    admin_service::unsuspend_user(&db, &mut gone, &config(), &ctx(), user, None)
+        .await
+        .expect("the suspension must be lifted");
+    assert!(!suspended().await);
 }

@@ -7,6 +7,8 @@ mod healthcheck;
 mod large_text;
 mod middleware;
 mod openapi;
+#[cfg(test)]
+mod redis_outage;
 mod routes;
 mod shutdown;
 #[cfg(test)]

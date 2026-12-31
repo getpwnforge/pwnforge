@@ -166,6 +166,12 @@ impl UncountedWrites {
         uncounted.said_at = Some(now);
         Some(std::mem::take(&mut uncounted.since))
     }
+
+    #[cfg(test)]
+    pub(crate) fn none(&self) -> bool {
+        let uncounted = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        uncounted.said_at.is_none() && uncounted.since == 0
+    }
 }
 
 /// Reads the `{slug}` segment without assuming it is the route's only
