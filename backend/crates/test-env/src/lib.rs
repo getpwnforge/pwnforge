@@ -12,6 +12,8 @@
 //! A dev-dependency of the crates whose tests need a service, and nothing
 //! else: the application never links it.
 
+pub mod redis_door;
+
 /// The database the tests share. Those that need one of their own create it
 /// beside this one, on the same server.
 #[track_caller]
