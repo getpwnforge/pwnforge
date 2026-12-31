@@ -38,7 +38,7 @@
 use std::collections::HashMap;
 
 use bytes::Bytes;
-use domain::dto::attachment::AttachmentResponse;
+use domain::dto::attachment::{AttachmentResponse, StorageResponse};
 use domain::dto::team::TeamRole;
 use domain::entities::{challenge_attachments, challenges, object_purge_queue};
 use domain::filename::{Filename, InvalidFilename};
@@ -61,6 +61,7 @@ use crate::people;
 use crate::storage_service::{Bucket, ObjectStore, StorageError, attachment_key};
 use crate::suspension_cache;
 use crate::transfer::{self, ChannelBody, Pace, Received, TransferError};
+use crate::workspace_service;
 
 /// The largest file, 50 MiB: the `50m` of nginx's `client_max_body_size`.
 pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
@@ -165,25 +166,32 @@ fn total(selects: [SelectStatement; 2], columns: [Expr; 2]) -> Expr {
     first.add(second).cast_as(Alias::new("bigint"))
 }
 
+/// The sizes stored, and those reserved.
+fn bytes() -> [Expr; 2] {
+    [
+        Expr::col(challenge_attachments::Column::SizeBytes).sum(),
+        Expr::col(object_purge_queue::Column::ReservedBytes).sum(),
+    ]
+}
+
+/// The bytes of a workspace, its uploads in progress included.
+fn workspace_bytes(workspace_id: Uuid) -> Expr {
+    let stored = challenge_attachments::Column::WorkspaceId.eq(workspace_id);
+    let reserved = format!("{workspace_id}/");
+    total(stored_and_reserved(Some(stored), Some(reserved)), bytes())
+}
+
 /// What the quotas are checked against, in ONE statement. An upload that ends
 /// turns its reservation into an attachment without the quota lock: of two
 /// statements, the first could miss the attachment and the second the
 /// reservation.
 async fn usage(txn: &DatabaseTransaction, challenge: &challenges::Model) -> Result<Usage, DbErr> {
     use challenge_attachments::Column;
-    use object_purge_queue::Column as Queued;
     let workspace_id = challenge.workspace_id;
-    let in_workspace = Column::WorkspaceId.eq(workspace_id);
-    let on_challenge = in_workspace
-        .clone()
+    let on_challenge = Column::WorkspaceId
+        .eq(workspace_id)
         .and(Column::ChallengeId.eq(challenge.id));
     let count = || Expr::col(sea_orm::sea_query::Asterisk).count();
-    let bytes = || {
-        [
-            Expr::col(Column::SizeBytes).sum(),
-            Expr::col(Queued::ReservedBytes).sum(),
-        ]
-    };
 
     let mut select = Query::select();
     select
@@ -197,13 +205,7 @@ async fn usage(txn: &DatabaseTransaction, challenge: &challenges::Model) -> Resu
             ),
             "files",
         )
-        .expr_as(
-            total(
-                stored_and_reserved(Some(in_workspace), Some(format!("{workspace_id}/"))),
-                bytes(),
-            ),
-            "workspace_bytes",
-        )
+        .expr_as(workspace_bytes(workspace_id), "workspace_bytes")
         .expr_as(
             total(stored_and_reserved(None, None), bytes()),
             "instance_bytes",
@@ -219,6 +221,30 @@ async fn usage(txn: &DatabaseTransaction, challenge: &challenges::Model) -> Resu
         workspace_bytes: row.try_get("", "workspace_bytes")?,
         instance_bytes: row.try_get("", "instance_bytes")?,
         attachment_id: row.try_get("", "attachment_id")?,
+    })
+}
+
+/// The space the files of the workspace take, counted as its quota counts it,
+/// and that quota. Any member.
+pub async fn storage(
+    db: &DatabaseConnection,
+    quotas: AttachmentQuotas,
+    workspace_id: Uuid,
+    actor_id: Uuid,
+) -> Result<StorageResponse, AttachmentError> {
+    let (workspace, _) =
+        workspace_service::get_workspace_for_member_by_id(db, workspace_id, actor_id)
+            .await
+            .map_err(ChallengeError::from)?;
+    let mut select = Query::select();
+    select.expr_as(workspace_bytes(workspace.id), "used_bytes");
+    let row = db
+        .query_one(&select)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound("the space of a workspace".to_owned()))?;
+    Ok(StorageResponse {
+        used_bytes: row.try_get("", "used_bytes")?,
+        limit_bytes: quotas.workspace_bytes,
     })
 }
 

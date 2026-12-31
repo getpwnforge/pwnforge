@@ -4763,6 +4763,72 @@
       }
     },
     "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/attachments": {
+      "get": {
+        "tags": [
+          "Attachments"
+        ],
+        "operationId": "list_attachments",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The files of the challenge, the latest first; those still on their way are not there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AttachmentResponse"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      },
       "post": {
         "tags": [
           "Attachments"
@@ -5061,6 +5127,102 @@
           },
           "503": {
             "description": "service_unavailable: too many downloads under way, or the object store cannot be reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Attachments"
+        ],
+        "operationId": "delete_attachment",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the attachment",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "File deleted. Its object goes at once, or later when the store does not answer"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: neither who sent it, as a member still, nor an Admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found; attachment_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "workspace_archived",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
             "content": {
               "application/json": {
                 "schema": {
@@ -7875,6 +8037,62 @@
         ]
       }
     },
+    "/api/v1/workspaces/{slug}/storage": {
+      "get": {
+        "tags": [
+          "Attachments"
+        ],
+        "operationId": "workspace_storage",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The space its files take, and the most they may",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      }
+    },
     "/api/v1/workspaces/{slug}/tags": {
       "get": {
         "tags": [
@@ -10040,6 +10258,25 @@
           }
         },
         "additionalProperties": false
+      },
+      "StorageResponse": {
+        "type": "object",
+        "description": "The space the files of a workspace take, out of what it may have.",
+        "required": [
+          "used_bytes",
+          "limit_bytes"
+        ],
+        "properties": {
+          "limit_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "used_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The files on their way included, from their first byte."
+          }
+        }
       },
       "TagInput": {
         "type": "object",

@@ -11,8 +11,8 @@
 use axum::http::StatusCode;
 use domain::dto::team::TeamRole;
 use domain::entities::{
-    challenge_assignments, challenge_note_tags, challenge_notes, challenges, tags,
-    workspace_members, workspaces,
+    challenge_assignments, challenge_attachments, challenge_note_tags, challenge_notes, challenges,
+    tags, workspace_members, workspaces,
 };
 use domain::flag::{Flag, FlagInput};
 use sea_orm::{
@@ -29,9 +29,10 @@ use crate::test_support::{
 };
 
 const WORKSPACE: &str = "/api/v1/workspaces/{slug}";
-const CONTENT: [&str; 3] = [
+const CONTENT: [&str; 4] = [
     "/api/v1/workspaces/{slug}/challenges",
     "/api/v1/workspaces/{slug}/flag-reveals",
+    "/api/v1/workspaces/{slug}/storage",
     "/api/v1/workspaces/{slug}/tags",
 ];
 
@@ -313,6 +314,19 @@ fn actions() -> Vec<Action> {
             |subject| json!({ "tag_ids": [subject.tag] }),
             json!({ "tag_ids": [Uuid::nil()] }),
         ),
+        Action::new(
+            "get",
+            "/challenges/{challenge_slug}/attachments",
+            Viewers,
+            S::OK,
+        ),
+        Action::new(
+            "delete",
+            "/challenges/{challenge_slug}/attachments/{id}",
+            AuthorOrAdmin,
+            S::NO_CONTENT,
+        ),
+        Action::new("get", "/storage", Viewers, S::OK),
         Action::new("get", "/tags", Viewers, S::OK),
         Action::new("post", "/tags", Members, S::CREATED).with(new_tag, json!({ "name": "" })),
         Action::new("patch", "/tags/{id}", Admins, S::OK).with(new_tag, json!({ "name": "" })),
@@ -426,6 +440,7 @@ struct Subject {
     challenge: challenges::Model,
     tag: Uuid,
     note: Uuid,
+    file: Uuid,
     assignee: Uuid,
 }
 
@@ -471,6 +486,19 @@ async fn subject(db: &DatabaseConnection, world: &World, author: Uuid, solved: b
     .insert(db)
     .await
     .expect("the note must insert");
+    let file = challenge_attachments::ActiveModel {
+        workspace_id: Set(world.workspace.id),
+        challenge_id: Set(challenge.id),
+        uploader_id: Set(Some(author)),
+        filename: Set("fixture.bin".to_owned()),
+        content_type: Set("application/octet-stream".to_owned()),
+        size_bytes: Set(1),
+        sha256: Set(vec![0; 32]),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("the file must insert");
     let assignee = world
         .callers
         .iter()
@@ -479,6 +507,7 @@ async fn subject(db: &DatabaseConnection, world: &World, author: Uuid, solved: b
         .expect("someone who can work on it");
     Subject {
         note: note.id,
+        file: file.id,
         challenge,
         tag,
         assignee,
@@ -490,6 +519,7 @@ impl Subject {
         let id = match action.path {
             path if path.starts_with("/tags/") => self.tag.to_string(),
             path if path.contains("/notes/") => self.note.to_string(),
+            path if path.contains("/attachments/") => self.file.to_string(),
             _ => String::new(),
         };
         let uri = format!("{WORKSPACE}{}", action.path)
@@ -512,17 +542,20 @@ impl Subject {
         let notes = challenge_notes::Entity::find()
             .filter(challenge_notes::Column::ChallengeId.eq(self.challenge.id))
             .order_by_asc(challenge_notes::Column::Id);
+        let files = challenge_attachments::Entity::find()
+            .filter(challenge_attachments::Column::ChallengeId.eq(self.challenge.id));
         let links = challenge_note_tags::Entity::find()
             .filter(challenge_note_tags::Column::NoteId.eq(self.note));
         let count = challenges::Entity::find()
             .filter(challenges::Column::WorkspaceId.eq(world.workspace.id));
         format!(
-            "{:?} {:?} {:?} {:?} {:?} {}",
+            "{:?} {:?} {:?} {:?} {:?} {:?} {}",
             challenge.one(db).await.expect("the challenge must load"),
             tags.all(db).await.expect("the tags must load"),
             assignments.all(db).await.expect("the assignees must load"),
             notes.all(db).await.expect("the notes must load"),
             links.all(db).await.expect("the tags must load"),
+            files.all(db).await.expect("the files must load"),
             count.all(db).await.expect("the challenges must load").len(),
         )
     }

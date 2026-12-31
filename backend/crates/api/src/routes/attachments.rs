@@ -13,7 +13,7 @@ use crate::middleware::path::PathId;
 use crate::middleware::transfer::Opening;
 use crate::middleware::workspace::{WorkspaceMember, role};
 use crate::{error::AppError, state::AppState};
-use domain::dto::attachment::AttachmentResponse;
+use domain::dto::attachment::{AttachmentResponse, StorageResponse};
 use domain::dto::error_responses::{SimpleErrorResponse, UnprocessableErrorResponse};
 use domain::filename::{Filename, InvalidFilename};
 use services::attachment_service::{self, NewAttachment};
@@ -35,10 +35,17 @@ pub fn upload_router() -> Router<AppState> {
 }
 
 pub fn router() -> Router<AppState> {
-    Router::new().route(
-        "/workspaces/{slug}/challenges/{challenge_slug}/attachments/{id}",
-        get(download_attachment),
-    )
+    Router::new()
+        // Here and not beside the upload, whose layers are not for a list.
+        .route(
+            "/workspaces/{slug}/challenges/{challenge_slug}/attachments",
+            get(list_attachments),
+        )
+        .route(
+            "/workspaces/{slug}/challenges/{challenge_slug}/attachments/{id}",
+            get(download_attachment).delete(delete_attachment),
+        )
+        .route("/workspaces/{slug}/storage", get(workspace_storage))
 }
 
 /// The size the client announces. Required: the quotas are checked against it
@@ -250,22 +257,119 @@ async fn download_attachment(
     Ok(response)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/attachments",
+    tag = "Attachments",
+    params(
+        ("slug" = String, Path, description = "Workspace slug"),
+        ("challenge_slug" = String, Path, description = "Challenge slug"),
+    ),
+    security(("access_token" = [])),
+    responses(
+        (status = 200, description = "The files of the challenge, the latest first; those still on their way are not there", body = [AttachmentResponse]),
+        (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
+        (status = 404, description = "Workspace not found, or no access to it; challenge_not_found", body = SimpleErrorResponse),
+    )
+)]
+async fn list_attachments(
+    State(state): State<AppState>,
+    member: WorkspaceMember<role::Viewer>,
+    Path((_slug, challenge)): Path<(String, String)>,
+) -> Result<Json<Vec<AttachmentResponse>>, AppError> {
+    let files = attachment_service::list_attachments(
+        &state.db,
+        member.workspace.id,
+        member.user_id,
+        &challenge,
+    )
+    .await?;
+    Ok(Json(files))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/attachments/{id}",
+    tag = "Attachments",
+    params(
+        ("slug" = String, Path, description = "Workspace slug"),
+        ("challenge_slug" = String, Path, description = "Challenge slug"),
+        ("id" = Uuid, Path, description = "Id of the attachment"),
+    ),
+    security(("access_token" = [])),
+    responses(
+        (status = 204, description = "File deleted. Its object goes at once, or later when the store does not answer"),
+        (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
+        (status = 403, description = "insufficient_role: neither who sent it, as a member still, nor an Admin", body = SimpleErrorResponse),
+        (status = 404, description = "Workspace not found, or no access to it; challenge_not_found; attachment_not_found", body = SimpleErrorResponse),
+        (status = 409, description = "workspace_archived", body = SimpleErrorResponse),
+        (status = 429, description = "Rate limited: 120 writes a minute and 2,000 an hour under workspaces", body = SimpleErrorResponse),
+    )
+)]
+async fn delete_attachment(
+    State(state): State<AppState>,
+    member: WorkspaceMember<role::Member>,
+    Path((_slug, challenge, id)): Path<(String, String, PathId)>,
+) -> Result<StatusCode, AppError> {
+    attachment_service::delete_attachment(
+        &state.db,
+        &state.storage,
+        member.workspace.id,
+        member.user_id,
+        &challenge,
+        id.0,
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/workspaces/{slug}/storage",
+    tag = "Attachments",
+    params(
+        ("slug" = String, Path, description = "Workspace slug"),
+    ),
+    security(("access_token" = [])),
+    responses(
+        (status = 200, description = "The space its files take, and the most they may", body = StorageResponse),
+        (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
+        (status = 404, description = "Workspace not found, or no access to it", body = SimpleErrorResponse),
+    )
+)]
+async fn workspace_storage(
+    State(state): State<AppState>,
+    member: WorkspaceMember<role::Viewer>,
+) -> Result<Json<StorageResponse>, AppError> {
+    let storage = attachment_service::storage(
+        &state.db,
+        state.config.attachments,
+        member.workspace.id,
+        member.user_id,
+    )
+    .await?;
+    Ok(Json(storage))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::{
-        Logs, TransferSlotsPair, add_team_member, app, app_with_background, app_with_transfers,
-        config, cookie_for, create_challenge, create_team, create_team_workspace, create_user, db,
-        request_as, set_window, suspend,
+        Logs, TransferSlotsPair, add_team_member, app, app_with_background, app_with_config,
+        app_with_transfers, config, cookie_for, create_challenge, create_team,
+        create_team_workspace, create_user, db, request_as, set_window, suspend,
     };
     use axum::body::{Bytes, to_bytes};
     use axum::http::{Method, Request};
     use domain::dto::team::TeamRole;
-    use domain::entities::{challenge_attachments, challenges, object_purge_queue, workspaces};
+    use domain::entities::{
+        activity_log, challenge_attachments, challenge_notes, challenges, object_purge_queue,
+        workspaces,
+    };
     use sea_orm::sea_query::Expr;
     use sea_orm::{
-        ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter, QuerySelect,
-        TransactionTrait,
+        ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait,
+        QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait,
     };
     use serde_json::{Value, json};
     use services::background::BackgroundTasks;
@@ -1160,5 +1264,366 @@ mod tests {
                 assert!(!text.contains(secret), "{secret} in {text}");
             }
         }
+    }
+
+    /// `app`, whose object store does not answer.
+    async fn app_without_a_store(db: &DatabaseConnection) -> Router {
+        let mut config = config();
+        // Nothing listens on the discard port.
+        config.storage.endpoint = Some("http://127.0.0.1:9".to_owned());
+        app_with_config(db, config).await
+    }
+
+    impl World {
+        /// The uri of the challenge itself.
+        fn challenge(&self) -> String {
+            self.path().replace("/attachments", "")
+        }
+
+        async fn used(&self, app: &Router) -> Value {
+            let uri = format!("/api/v1/workspaces/{}/storage", self.workspace.slug);
+            let (status, answer) = request_as(app, "GET", &uri, Some(self.viewer), None).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            assert_eq!(
+                answer["limit_bytes"],
+                json!(AttachmentQuotas::default().workspace_bytes)
+            );
+            answer["used_bytes"].clone()
+        }
+
+        /// The names in the list, the latest first.
+        async fn listed(&self, app: &Router) -> Vec<Value> {
+            let (status, list) =
+                request_as(app, "GET", &self.path(), Some(self.viewer), None).await;
+            assert_eq!(status, StatusCode::OK, "{list}");
+            list.as_array().expect("a list").clone()
+        }
+
+        /// The kinds of the lines of the feed, in their order.
+        async fn feed(&self, db: &DatabaseConnection) -> Vec<String> {
+            activity_log::Entity::find()
+                .filter(activity_log::Column::WorkspaceId.eq(self.workspace.id))
+                .order_by_asc(activity_log::Column::Id)
+                .all(db)
+                .await
+                .expect("the feed must load")
+                .into_iter()
+                .map(|line| line.r#type)
+                .collect()
+        }
+    }
+
+    async fn stored(w: &World, id: &str) -> bool {
+        let id = id.parse().expect("an id");
+        let key = attachment_key(w.workspace.id, w.challenge.id, id);
+        crate::test_support::store()
+            .get(Bucket::Attachments, &key, 1024)
+            .await
+            .is_ok()
+    }
+
+    async fn queued(db: &DatabaseConnection, w: &World) -> u64 {
+        object_purge_queue::Entity::find()
+            .filter(object_purge_queue::Column::Path.starts_with(w.workspace.id.to_string()))
+            .count(db)
+            .await
+            .expect("countable")
+    }
+
+    fn id_of(file: &Value) -> String {
+        file["id"].as_str().expect("an id").to_owned()
+    }
+
+    /// A deletion takes the row, the object and the space, and says so in the
+    /// feed: by who sent the file, or by an Admin.
+    #[tokio::test]
+    async fn a_file_is_listed_then_deleted() {
+        let db = db().await;
+        let app = app(&db).await;
+        let w = world(&db).await;
+        assert_eq!(w.used(&app).await, 0);
+        let mut ids = Vec::new();
+        for content in [&b"first"[..], b"second!"] {
+            let (status, file) = send(&app, &w, w.member, content).await;
+            assert_eq!(status, StatusCode::CREATED, "{file}");
+            ids.push(id_of(&file));
+        }
+        let list = w.listed(&app).await;
+        assert_eq!(list.iter().map(id_of).rev().collect::<Vec<_>>(), ids);
+        assert_eq!(list[0]["filename"], "chall.zip");
+        assert_eq!(list[0]["size_bytes"], 7);
+        assert_eq!(list[0]["uploader"]["user_id"], json!(w.member));
+        assert_eq!(w.used(&app).await, 12);
+
+        for (id, who, left) in [(&ids[0], w.member, 7), (&ids[1], w.captain, 0)] {
+            let uri = format!("{}/{id}", w.path());
+            assert!(stored(&w, id).await);
+            let (status, _) = request_as(&app, "DELETE", &uri, Some(who), None).await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+            assert!(!stored(&w, id).await, "the object goes too");
+            assert_eq!(w.used(&app).await, left);
+            for method in ["GET", "DELETE"] {
+                let (status, gone) = request_as(&app, method, &uri, Some(who), None).await;
+                assert_eq!(status, StatusCode::NOT_FOUND);
+                assert_eq!(gone, json!({ "error": "attachment_not_found" }));
+            }
+        }
+        assert!(w.listed(&app).await.is_empty());
+        assert_eq!(queued(&db, &w).await, 0);
+        assert_eq!(
+            w.feed(&db).await,
+            [
+                "attachment.added",
+                "attachment.added",
+                "attachment.deleted",
+                "attachment.deleted"
+            ]
+        );
+    }
+
+    /// A file of another challenge, one nobody has, and an id that is none:
+    /// one answer, byte for byte, and the file stays.
+    #[tokio::test]
+    async fn a_file_is_deleted_from_its_own_challenge_only() {
+        let db = db().await;
+        let app = app(&db).await;
+        let (w, elsewhere) = (world(&db).await, world(&db).await);
+        let (_, foreign) = send(&app, &elsewhere, elsewhere.member, b"foreign").await;
+        let sibling = create_challenge(&db, w.workspace.id).await;
+        let (_, own) = send(&app, &w, w.member, b"own").await;
+        let beside = w.path().replace(&w.challenge.slug, &sibling.slug);
+        let (status, list) = request_as(&app, "GET", &beside, Some(w.captain), None).await;
+        assert_eq!((status, list), (StatusCode::OK, json!([])));
+
+        let ask = |uri: String| {
+            let request = Request::delete(uri)
+                .header("cookie", cookie_for(w.captain))
+                .body(Body::empty())
+                .expect("a request");
+            let app = app.clone();
+            async move {
+                let mut response = app.oneshot(request).await.expect("an answer");
+                response.headers_mut().remove("x-request-id");
+                let head = format!("{} {:?}", response.status(), response.headers());
+                (
+                    head,
+                    to_bytes(response.into_body(), 1024).await.expect("a body"),
+                )
+            }
+        };
+        let unknown = ask(format!("{}/{}", w.path(), Uuid::now_v7())).await;
+        assert!(unknown.0.starts_with("404"), "{}", unknown.0);
+        for uri in [
+            format!("{}/{}", w.path(), id_of(&foreign)),
+            format!("{beside}/{}", id_of(&own)),
+            format!("{}/nonsense", w.path()),
+        ] {
+            assert_eq!(ask(uri.clone()).await, unknown, "{uri}");
+        }
+        assert_eq!(w.listed(&app).await.len(), 1);
+        assert_eq!(elsewhere.listed(&app).await.len(), 1);
+    }
+
+    /// Who created a challenge deletes it while everything on it is theirs.
+    /// What someone else left there, their account gone or not, is for an
+    /// Admin to delete, who can always.
+    #[tokio::test]
+    async fn a_creator_does_not_delete_what_others_left() {
+        let db = db().await;
+        let app = app(&db).await;
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Left {
+            Nothing,
+            Own,
+            Note(bool),
+            File(bool),
+            Solve(bool),
+            /// The account of the creator is gone.
+            Orphan,
+        }
+        for (left, code) in [
+            (Left::Nothing, None),
+            (Left::Own, None),
+            (Left::Note(false), Some("challenge_has_others_notes")),
+            (Left::Note(true), Some("challenge_has_others_notes")),
+            (Left::File(false), Some("challenge_has_others_attachments")),
+            (Left::File(true), Some("challenge_has_others_attachments")),
+            (Left::Solve(false), Some("challenge_solved_by_other")),
+            (Left::Solve(true), Some("challenge_solved_by_other")),
+            (Left::Orphan, Some("insufficient_role")),
+        ] {
+            let w = world(&db).await;
+            let creator = (left != Left::Orphan).then_some(w.member);
+            let (who, gone) = match left {
+                Left::Note(gone) | Left::File(gone) | Left::Solve(gone) => (w.captain, gone),
+                _ => (w.member, false),
+            };
+            let author = (!gone).then_some(who);
+            let own = left == Left::Own;
+            if own || matches!(left, Left::Note(_)) {
+                challenge_notes::ActiveModel {
+                    challenge_id: Set(w.challenge.id),
+                    author_id: Set(author),
+                    kind: Set("other".to_owned()),
+                    title: Set("x".to_owned()),
+                    body: Set(String::new()),
+                    revision: Set(1),
+                    ..Default::default()
+                }
+                .insert(&db)
+                .await
+                .expect("the note must insert");
+            }
+            let mut file = None;
+            if own || matches!(left, Left::File(_)) {
+                let (status, sent) = send(&app, &w, who, b"content").await;
+                assert_eq!(status, StatusCode::CREATED, "{sent}");
+                if gone {
+                    challenge_attachments::ActiveModel {
+                        id: Set(id_of(&sent).parse().expect("an id")),
+                        uploader_id: Set(None),
+                        ..Default::default()
+                    }
+                    .update(&db)
+                    .await
+                    .expect("the sender must go");
+                    assert_eq!(w.listed(&app).await[0]["uploader"], Value::Null);
+                }
+                file = Some(id_of(&sent));
+                if who == w.captain {
+                    let uri = format!("{}/{}", w.path(), id_of(&sent));
+                    let (status, answer) =
+                        request_as(&app, "DELETE", &uri, Some(w.member), None).await;
+                    assert_eq!(status, StatusCode::FORBIDDEN, "{left:?}");
+                    assert_eq!(answer, json!({ "error": "insufficient_role" }));
+                }
+            }
+            let mut challenge = challenges::ActiveModel {
+                id: Set(w.challenge.id),
+                created_by: Set(creator),
+                ..Default::default()
+            };
+            if own || matches!(left, Left::Solve(_)) {
+                challenge.status = Set("solved".to_owned());
+                challenge.solved_by = Set(author);
+                challenge.solved_at = Set(Some(chrono::Utc::now().into()));
+            }
+            challenge
+                .update(&db)
+                .await
+                .expect("the challenge must be written");
+
+            let uri = w.challenge();
+            let (status, answer) = request_as(&app, "DELETE", &uri, Some(w.member), None).await;
+            if let Some(code) = code {
+                assert_eq!(status, StatusCode::FORBIDDEN, "{left:?}: {answer}");
+                assert_eq!(answer, json!({ "error": code }), "{left:?}");
+                if let Some(file) = &file {
+                    assert!(stored(&w, file).await);
+                }
+                let (status, _) = request_as(&app, "DELETE", &uri, Some(w.captain), None).await;
+                assert_eq!(status, StatusCode::NO_CONTENT, "{left:?} by an Admin");
+            } else {
+                assert_eq!(status, StatusCode::NO_CONTENT, "{left:?}: {answer}");
+            }
+
+            let (status, _) = request_as(&app, "GET", &uri, Some(w.captain), None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{left:?}");
+            if let Some(file) = &file {
+                assert!(!stored(&w, file).await, "{left:?}: the objects go too");
+            }
+            let notes = challenge_notes::Entity::find()
+                .filter(challenge_notes::Column::ChallengeId.eq(w.challenge.id))
+                .count(&db)
+                .await;
+            assert_eq!(notes.expect("countable"), 0);
+            assert_eq!(w.used(&app).await, 0);
+            assert_eq!(queued(&db, &w).await, 0);
+            assert_eq!(
+                w.feed(&db).await.last().map(String::as_str),
+                Some("challenge.deleted")
+            );
+        }
+    }
+
+    /// Two deletions of one thing at once: one did it, and one finds nothing.
+    #[tokio::test]
+    async fn of_two_deletions_at_once_one_finds_nothing() {
+        let db = db().await;
+        let app = app(&db).await;
+        let w = world(&db).await;
+        for _ in 0..5 {
+            let (_, file) = send(&app, &w, w.member, b"content").await;
+            let one = format!("{}/{}", w.path(), id_of(&file));
+            let challenge = create_challenge(&db, w.workspace.id).await;
+            let other = w.challenge().replace(&w.challenge.slug, &challenge.slug);
+            for uri in [one, other] {
+                let (a, b) = tokio::join!(
+                    request_as(&app, "DELETE", &uri, Some(w.captain), None),
+                    request_as(&app, "DELETE", &uri, Some(w.captain), None),
+                );
+                let mut statuses = [a.0.as_u16(), b.0.as_u16()];
+                statuses.sort_unstable();
+                assert_eq!(statuses, [204, 404], "{uri}");
+            }
+        }
+        let feed = w.feed(&db).await;
+        let count = |kind: &str| feed.iter().filter(|line| *line == kind).count();
+        assert_eq!(count("attachment.deleted"), 5);
+        assert_eq!(count("challenge.deleted"), 5);
+    }
+
+    /// A file on its way is in no list, though its space is taken. Its
+    /// challenge can go meanwhile: the upload then ends in a 404, and leaves
+    /// nothing.
+    #[tokio::test]
+    async fn a_challenge_deleted_during_an_upload_takes_it_along() {
+        let db = db().await;
+        let app = app(&db).await;
+        let w = world(&db).await;
+        let (bytes, answered) = stalled_upload(&app, &w, w.member, 100).await;
+        assert!(w.listed(&app).await.is_empty());
+        assert_eq!(w.used(&app).await, 100);
+
+        let (status, _) = request_as(&app, "DELETE", &w.challenge(), Some(w.captain), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        bytes
+            .send(Bytes::from_static(&[b'x'; 99]))
+            .await
+            .expect("room");
+        let (status, answer) = answered.await.expect("no panic");
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(answer, json!({ "error": "challenge_not_found" }));
+        until("nothing must be left", async || {
+            reserved(&db, w.workspace.id).await == 0
+        })
+        .await;
+        assert_eq!(w.used(&app).await, 0);
+    }
+
+    /// The store down, files are still listed and deleted: their objects wait
+    /// in the queue.
+    #[tokio::test]
+    async fn a_deletion_does_not_need_the_store() {
+        let db = db().await;
+        let (app, down) = (app(&db).await, app_without_a_store(&db).await);
+        let w = world(&db).await;
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            ids.push(id_of(&send(&app, &w, w.member, b"content").await.1));
+        }
+        assert_eq!(w.listed(&down).await.len(), 2);
+
+        let one = format!("{}/{}", w.path(), ids[0]);
+        for (uri, waiting) in [(one, 1), (w.challenge(), 2)] {
+            let (status, answer) = request_as(&down, "DELETE", &uri, Some(w.captain), None).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+            assert_eq!(queued(&db, &w).await, waiting, "{uri}");
+        }
+        // Still there, for the pass that will empty the queue.
+        for id in &ids {
+            assert!(stored(&w, id).await);
+        }
+        assert_eq!(w.used(&app).await, 0);
     }
 }

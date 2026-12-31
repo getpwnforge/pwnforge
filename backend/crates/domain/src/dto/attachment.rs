@@ -56,3 +56,11 @@ impl AttachmentResponse {
         }
     }
 }
+
+/// The space the files of a workspace take, out of what it may have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct StorageResponse {
+    /// The files on their way included, from their first byte.
+    pub used_bytes: i64,
+    pub limit_bytes: i64,
+}

@@ -39,8 +39,8 @@ pub const REVEAL_RETENTION_DAYS: i64 = 90;
 /// table holds its locks for too long.
 const BATCH_SIZE: u64 = 1000;
 
-/// The HTTP answer each variant is meant for is noted on it; the routes of
-/// Phase 4.6 do the mapping.
+/// The HTTP answer each variant is meant for is noted on it, and `api::error`
+/// gives it.
 #[derive(Debug, thiserror::Error)]
 pub enum RevealError {
     /// 500, a trace that could not be written included.
