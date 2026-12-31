@@ -6,19 +6,16 @@
 // write. Guests are not added here: they arrive through an accepted
 // invitation. Also the list of exclusions, read by whoever may lift one.
 
-use std::collections::HashMap;
-
-use axum::{
-    Json, Router,
-    extract::{FromRequestParts, Path, State},
-    http::{StatusCode, request::Parts},
-    routing::{delete, get, patch, post},
-};
-use uuid::Uuid;
-
 use crate::middleware::json::JsonBody;
+use crate::middleware::path::PathId;
 use crate::middleware::workspace::{WorkspaceMember, role};
 use crate::{error::AppError, state::AppState};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{delete, get, patch, post},
+};
 use domain::dto::error_responses::{SimpleErrorResponse, UnprocessableErrorResponse};
 use domain::dto::workspace::{ExcludedMember, SetMemberRoleRequest};
 use services::workspace_service::{self, MemberWrite};
@@ -39,39 +36,10 @@ pub fn router() -> Router<AppState> {
         .route("/workspaces/{slug}/leave", post(leave))
 }
 
-/// The `{user_id}` segment, read without assuming it is the route's only
-/// parameter, as the `WorkspaceMember` extractor reads `{slug}`.
-///
-/// One that does not parse names no member, so it is handed on as the nil
-/// id, which names no account: it gets the answer an unknown member gets,
-/// after the workspace's own refusals, rather than a 400 of its own.
-struct Target(Uuid);
-
-impl FromRequestParts<AppState> for Target {
-    type Rejection = AppError;
-
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        let params = Path::<HashMap<String, String>>::from_request_parts(parts, state)
-            .await
-            .map(|Path(params)| params)
-            .unwrap_or_default();
-
-        Ok(Self(
-            params
-                .get("user_id")
-                .and_then(|id| Uuid::parse_str(id).ok())
-                .unwrap_or(Uuid::nil()),
-        ))
-    }
-}
-
 async fn write(
     state: &AppState,
     member: &WorkspaceMember<role::Admin>,
-    Target(target): Target,
+    PathId(target): PathId,
     write: MemberWrite,
 ) -> Result<StatusCode, AppError> {
     workspace_service::write_member(
@@ -129,6 +97,7 @@ async fn list_exclusions(
         (status = 403, description = "insufficient_role: below Admin, or an Admin whose target is at or above Admin before or after the change. target_is_self, target_is_captain", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it. member_not_found: neither on the team nor a guest", body = SimpleErrorResponse),
         (status = 409, description = "workspace_is_solo or workspace_archived", body = SimpleErrorResponse),
+        (status = 413, description = "body_too_large: over 64 KiB", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "invalid_body (captain or an unknown role), or guest_role_above_member", body = UnprocessableErrorResponse),
     )
@@ -136,7 +105,7 @@ async fn list_exclusions(
 async fn set_role(
     State(state): State<AppState>,
     member: WorkspaceMember<role::Admin>,
-    target: Target,
+    Path((_slug, target)): Path<(String, PathId)>,
     JsonBody(input): JsonBody<SetMemberRoleRequest>,
 ) -> Result<StatusCode, AppError> {
     write(
@@ -169,7 +138,7 @@ async fn set_role(
 async fn clear_role_override(
     State(state): State<AppState>,
     member: WorkspaceMember<role::Admin>,
-    target: Target,
+    Path((_slug, target)): Path<(String, PathId)>,
 ) -> Result<StatusCode, AppError> {
     write(&state, &member, target, MemberWrite::ClearRoleOverride).await
 }
@@ -195,7 +164,7 @@ async fn clear_role_override(
 async fn exclude(
     State(state): State<AppState>,
     member: WorkspaceMember<role::Admin>,
-    target: Target,
+    Path((_slug, target)): Path<(String, PathId)>,
 ) -> Result<StatusCode, AppError> {
     write(&state, &member, target, MemberWrite::Exclude).await
 }
@@ -221,7 +190,7 @@ async fn exclude(
 async fn lift_exclusion(
     State(state): State<AppState>,
     member: WorkspaceMember<role::Admin>,
-    target: Target,
+    Path((_slug, target)): Path<(String, PathId)>,
 ) -> Result<StatusCode, AppError> {
     write(&state, &member, target, MemberWrite::LiftExclusion).await
 }
@@ -246,7 +215,7 @@ async fn lift_exclusion(
 async fn remove_guest(
     State(state): State<AppState>,
     member: WorkspaceMember<role::Admin>,
-    target: Target,
+    Path((_slug, target)): Path<(String, PathId)>,
 ) -> Result<StatusCode, AppError> {
     write(&state, &member, target, MemberWrite::RemoveGuest).await
 }

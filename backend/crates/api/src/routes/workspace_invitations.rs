@@ -6,19 +6,16 @@
 // rule is in `workspace_invitation_service`; these handlers add the rate
 // limits and the `?invited_by` filter.
 
-use std::collections::HashMap;
-
 use axum::{
     Json, Router,
-    extract::{FromRequestParts, Path, Query, State},
-    http::{StatusCode, request::Parts},
+    extract::{Path, Query, State},
+    http::StatusCode,
     routing::{delete, get, post},
 };
-use uuid::Uuid;
 use validator::Validate;
 
 use crate::middleware::workspace::{WorkspaceMember, role};
-use crate::middleware::{address::require_mailbox, auth::AuthUser, json::JsonBody};
+use crate::middleware::{address::require_mailbox, auth::AuthUser, json::JsonBody, path::PathId};
 use crate::routes::enforce_invitation_limit;
 use crate::{error::AppError, state::AppState};
 use domain::dto::error_responses::{
@@ -60,32 +57,6 @@ pub fn router() -> Router<AppState> {
         )
 }
 
-/// The `{id}` segment next to `{slug}`, read as `workspace_members::Target`
-/// reads `{user_id}`: one that does not parse names no invitation, so it
-/// gets the answer an unknown one gets, after the workspace's own refusals.
-struct InvitationId(Uuid);
-
-impl FromRequestParts<AppState> for InvitationId {
-    type Rejection = AppError;
-
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        let params = Path::<HashMap<String, String>>::from_request_parts(parts, state)
-            .await
-            .map(|Path(params)| params)
-            .unwrap_or_default();
-
-        Ok(Self(
-            params
-                .get("id")
-                .and_then(|id| Uuid::parse_str(id).ok())
-                .unwrap_or(Uuid::nil()),
-        ))
-    }
-}
-
 /// A stored enum value the DTO cannot represent is corrupt data, as in
 /// `workspaces::to_response`.
 fn to_response(
@@ -112,6 +83,7 @@ fn to_response(
         (status = 403, description = "insufficient_role: a Viewer, by team role or override, or a guest", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it. invited_user_not_found: no account has this username", body = SimpleErrorResponse),
         (status = 409, description = "workspace_is_solo, workspace_archived, already_member (on the team or a guest, by account or by an account holding the address verified), invitee_excluded (by username, to the Captain and the Admins alone: the account left the team while excluded from this workspace, and the exclusion is lifted once they are on the team again), or invitation_already_pending", body = SimpleErrorResponse),
+        (status = 413, description = "body_too_large: over 64 KiB", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed (invitee_required, invitee_named_twice, or a malformed username or address), or invalid_body (a role other than member or viewer); an address no mail can go to (a..b@example.test, a@[127.0.0.1]) is validation_failed, as a malformed one", body = UnprocessableErrorResponse),
         (status = 429, description = "rate_limited: by username 20 an hour per author and 50 per workspace, by address 10 and 30", body = RateLimitedErrorResponse),
@@ -214,9 +186,9 @@ async fn list_invitations(
 async fn cancel_invitation(
     State(state): State<AppState>,
     member: WorkspaceMember<role::Viewer>,
-    InvitationId(id): InvitationId,
+    Path((_slug, id)): Path<(String, PathId)>,
 ) -> Result<StatusCode, AppError> {
-    invitations::cancel_invitation(&state.db, &member.workspace, member.user_id, id).await?;
+    invitations::cancel_invitation(&state.db, &member.workspace, member.user_id, id.0).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -251,6 +223,7 @@ async fn list_pending_invitations(
         (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 404, description = "invitation_not_found: the same for an unknown token, one addressed to another account (or to an address the caller has not verified), one for a workspace the caller left the team excluded from, and one expired or already answered", body = SimpleErrorResponse),
+        (status = 413, description = "body_too_large: over 64 KiB", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed or invalid_body", body = UnprocessableErrorResponse),
     )
@@ -278,6 +251,7 @@ async fn preview_invitation(
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 404, description = "invitation_not_found: the same for an unknown token, one addressed to another account (or to an address the caller has not verified), one for a workspace the caller left the team excluded from, and one whose author may no longer invite there", body = SimpleErrorResponse),
         (status = 409, description = "invitation_not_pending (accepted, declined or cancelled), already_member (joined the team or became a guest meanwhile), or workspace_archived", body = SimpleErrorResponse),
+        (status = 413, description = "body_too_large: over 64 KiB", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed, invalid_body, or invitation_expired", body = UnprocessableErrorResponse),
     )
@@ -311,10 +285,10 @@ async fn accept_invitation_by_token(
 async fn accept_invitation_by_id(
     State(state): State<AppState>,
     user: AuthUser,
-    Path(id): Path<Uuid>,
+    Path(id): Path<PathId>,
 ) -> Result<Json<WorkspaceResponse>, AppError> {
     let (workspace, membership) =
-        invitations::accept(&state.db, InvitationRef::Id(id), user.id).await?;
+        invitations::accept(&state.db, InvitationRef::Id(id.0), user.id).await?;
     Ok(Json(to_response(workspace, membership)?))
 }
 
@@ -336,9 +310,9 @@ async fn accept_invitation_by_id(
 async fn reject_invitation_by_id(
     State(state): State<AppState>,
     user: AuthUser,
-    Path(id): Path<Uuid>,
+    Path(id): Path<PathId>,
 ) -> Result<StatusCode, AppError> {
-    invitations::decline(&state.db, id, user.id).await?;
+    invitations::decline(&state.db, id.0, user.id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

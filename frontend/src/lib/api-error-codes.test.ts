@@ -1,4 +1,5 @@
 // src/lib/api-error-codes.test.ts
+import { AxiosError, type AxiosResponse } from "axios";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -7,6 +8,7 @@ import {
   ApiError,
   apiErrorKey,
   fieldErrorKey,
+  toApiError,
 } from "@/lib/api-error";
 import i18n from "@/lib/i18n";
 
@@ -29,6 +31,19 @@ describe("every error code the frontend knows", () => {
   it.each(["en", "fr"])("has its field message in %s, the generic one included", (lng) => {
     const missing = [...API_FIELD_CODES, "invalid"].filter((code) => !has(lng, `field.${code}`));
     expect(missing).toEqual([]);
+  });
+});
+
+describe("an answer without a code", () => {
+  // nginx refuses a body over its limit itself, with a page in HTML.
+  it("is told by its status", () => {
+    const codeOf = (status: number) => {
+      const response = { status, data: "<html></html>" } as AxiosResponse;
+      return toApiError(new AxiosError("", undefined, undefined, undefined, response)).code;
+    };
+    expect(codeOf(413)).toBe("body_too_large");
+    expect(codeOf(503)).toBe("service_unavailable");
+    expect(codeOf(502)).toBe("internal_error");
   });
 });
 

@@ -1981,6 +1981,15 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
+            /** @description body_too_large: over 64 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
             /** @description unsupported_media_type: Content-Type is not application/json */
             415: {
                 headers: {
@@ -2032,6 +2041,15 @@ export interface operations {
             };
             /** @description malformed_json or invalid_body: the body is not JSON, or could not be read */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 64 KiB */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2099,6 +2117,15 @@ export interface operations {
             };
             /** @description email_already_confirmed: another account confirmed the address first */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 64 KiB */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2182,6 +2209,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EmailNotVerifiedErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 64 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
             /** @description unsupported_media_type: Content-Type is not application/json */
@@ -2307,6 +2343,15 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
+            /** @description body_too_large: over 64 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
             /** @description unsupported_media_type: Content-Type is not application/json */
             415: {
                 headers: {
@@ -2374,6 +2419,15 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
+            /** @description body_too_large: over 64 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
             /** @description unsupported_media_type: Content-Type is not application/json */
             415: {
                 headers: {
@@ -2434,6 +2488,15 @@ export interface operations {
             };
             /** @description malformed_json or invalid_body: the body is not JSON, or could not be read */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 64 KiB */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2557,6 +2620,15 @@ export interface operations {
             };
             /** @description username_taken or username_reserved, checked before anything about the address */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 64 KiB */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2828,6 +2900,15 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
+            /** @description body_too_large: over 64 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
             /** @description unsupported_media_type: Content-Type is not application/json */
             415: {
                 headers: {
@@ -2980,6 +3061,15 @@ export interface operations {
                     "application/json": components["schemas"]["LegalVersionStaleErrorResponse"];
                 };
             };
+            /** @description body_too_large: over 64 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
             /** @description unsupported_media_type: Content-Type is not application/json */
             415: {
                 headers: {
@@ -3091,6 +3181,15 @@ export interface operations {
             };
             /** @description username_taken, username_reserved or admin_email_taken: the username or the address is already an account's */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 64 KiB */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3232,6 +3331,15 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
+            /** @description body_too_large: over 64 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
             /** @description unsupported_media_type: Content-Type is not application/json */
             415: {
                 headers: {
@@ -3319,6 +3427,15 @@ export interface operations {
             };
             /** @description username_taken, username_reserved or admin_email_taken: the username or the address is already an account's */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 64 KiB */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3433,6 +3550,15 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
+            /** @description body_too_large: over 64 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
             /** @description unsupported_media_type: Content-Type is not application/json */
             415: {
                 headers: {
@@ -3531,6 +3657,15 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
+            /** @description body_too_large: over 64 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
             /** @description unsupported_media_type: Content-Type is not application/json */
             415: {
                 headers: {
@@ -3556,6 +3691,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The invitation */
                 id: string;
             };
             cookie?: never;
@@ -3605,6 +3741,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The invitation */
                 id: string;
             };
             cookie?: never;
@@ -3680,6 +3817,15 @@ export interface operations {
             };
             /** @description already_member */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 64 KiB */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3827,6 +3973,15 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
+            /** @description body_too_large: over 64 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
             /** @description unsupported_media_type: Content-Type is not application/json */
             415: {
                 headers: {
@@ -3960,6 +4115,15 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
+            /** @description body_too_large: over 64 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
             /** @description unsupported_media_type: Content-Type is not application/json */
             415: {
                 headers: {
@@ -4003,7 +4167,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description Team slug */
                 slug: string;
+                /** @description The invitation */
                 id: string;
             };
             cookie?: never;
@@ -4086,7 +4252,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description Team slug */
                 slug: string;
+                /** @description The member */
                 user_id: string;
             };
             cookie?: never;
@@ -4134,7 +4302,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description Team slug */
                 slug: string;
+                /** @description The member */
                 user_id: string;
             };
             cookie?: never;
@@ -4183,6 +4353,15 @@ export interface operations {
             };
             /** @description captain_must_transfer: the Captain role is named or given up only through POST /api/v1/teams/{slug}/transfer */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 64 KiB */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4270,6 +4449,15 @@ export interface operations {
             };
             /** @description target_already_captain, or target_pending_deletion: the target's account is scheduled for deletion */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 64 KiB */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4377,6 +4565,15 @@ export interface operations {
             };
             /** @description Team not found or not a member */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 64 KiB */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4493,6 +4690,15 @@ export interface operations {
             };
             /** @description invitation_not_found: the same for an unknown token, one addressed to another account (or to an address the caller has not verified), one for a workspace the caller left the team excluded from, and one expired or already answered */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 64 KiB */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4694,6 +4900,15 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
+            /** @description body_too_large: over 64 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
             /** @description unsupported_media_type: Content-Type is not application/json */
             415: {
                 headers: {
@@ -4866,6 +5081,15 @@ export interface operations {
             };
             /** @description The workspace is archived */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 64 KiB */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5495,6 +5719,15 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
+            /** @description body_too_large: over 64 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
             /** @description unsupported_media_type: Content-Type is not application/json */
             415: {
                 headers: {
@@ -5747,6 +5980,15 @@ export interface operations {
             };
             /** @description workspace_is_solo or workspace_archived */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 64 KiB */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };

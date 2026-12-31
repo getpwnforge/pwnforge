@@ -8,8 +8,8 @@ use axum::{
     routing::{get, post},
 };
 use tokio::sync::oneshot;
-use uuid::Uuid;
 
+use crate::middleware::path::PathId;
 use crate::middleware::transfer::Opening;
 use crate::middleware::workspace::{WorkspaceMember, role};
 use crate::{error::AppError, state::AppState};
@@ -200,14 +200,14 @@ async fn upload_attachment(
 async fn download_attachment(
     State(state): State<AppState>,
     member: WorkspaceMember<role::Viewer>,
-    Path((_slug, challenge_slug, id)): Path<(String, String, Uuid)>,
+    Path((_slug, challenge_slug, id)): Path<(String, String, PathId)>,
 ) -> Result<Response, AppError> {
     let file = attachment_service::readable_attachment(
         &state.db,
         member.workspace.id,
         member.user_id,
         &challenge_slug,
-        id,
+        id.0,
     )
     .await?;
     let disposition = file.content_disposition();
@@ -255,19 +255,17 @@ mod tests {
     use super::*;
     use crate::test_support::{
         Logs, TransferSlotsPair, add_team_member, app, app_with_background, app_with_transfers,
-        config, cookie_for, create_team, create_team_workspace, create_user, db, request_as,
-        set_window, suspend, unique,
+        config, cookie_for, create_challenge, create_team, create_team_workspace, create_user, db,
+        request_as, set_window, suspend,
     };
     use axum::body::{Bytes, to_bytes};
     use axum::http::{Method, Request};
     use domain::dto::team::TeamRole;
-    use domain::entities::{
-        categories, challenge_attachments, challenges, object_purge_queue, workspaces,
-    };
+    use domain::entities::{challenge_attachments, challenges, object_purge_queue, workspaces};
     use sea_orm::sea_query::Expr;
     use sea_orm::{
-        ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait,
-        QueryFilter, QuerySelect, Set, TransactionTrait,
+        ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter, QuerySelect,
+        TransactionTrait,
     };
     use serde_json::{Value, json};
     use services::background::BackgroundTasks;
@@ -282,6 +280,7 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::task::JoinHandle;
     use tower::ServiceExt;
+    use uuid::Uuid;
 
     struct World {
         workspace: workspaces::Model,
@@ -312,31 +311,6 @@ mod tests {
             viewer,
             stranger,
         }
-    }
-
-    async fn create_challenge(db: &DatabaseConnection, workspace: Uuid) -> challenges::Model {
-        // The boot seed writes it, and no test boots.
-        categories::Entity::insert(categories::ActiveModel {
-            slug: Set("pwn".to_owned()),
-            color: Set("rose".to_owned()),
-            display_order: Set(20),
-        })
-        .on_conflict_do_nothing_on([categories::Column::Slug])
-        .exec_without_returning(db)
-        .await
-        .expect("the category must insert");
-        challenges::ActiveModel {
-            workspace_id: Set(workspace),
-            slug: Set(unique("chall")),
-            name: Set("Baby ROP".to_owned()),
-            category: Set("pwn".to_owned()),
-            points: Set(100),
-            status: Set("todo".to_owned()),
-            ..Default::default()
-        }
-        .insert(db)
-        .await
-        .expect("the fixture challenge must insert")
     }
 
     impl World {

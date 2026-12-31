@@ -40,6 +40,7 @@ export const API_ERROR_CODES = [
   "invalid_body",
   "invalid_text",
   "malformed_json",
+  "body_too_large",
   "unsupported_media_type",
   "legal_version_stale",
   // Teams, workspaces, invitations and avatars.
@@ -85,6 +86,55 @@ export const API_ERROR_CODES = [
   "avatar_undecodable",
   "avatar_dimensions_too_large",
   "storage_quota_exceeded",
+  // Challenges, their flags, notes, tags and files.
+  "challenge_not_found",
+  "invalid_challenge_name",
+  "challenge_name_not_sluggable",
+  "challenge_name_reserved",
+  "invalid_points",
+  "description_too_long",
+  "invalid_description",
+  "connection_info_too_long",
+  "invalid_connection_info",
+  "invalid_external_url",
+  "unknown_category",
+  "assignee_read_only",
+  "challenge_locked",
+  "challenge_already_solved",
+  "challenge_not_solved",
+  "solved_status_locked",
+  "challenge_has_others_notes",
+  "challenge_has_others_attachments",
+  "challenge_solved_by_other",
+  "flag_too_long",
+  "invalid_flag",
+  "flag_not_set",
+  "flag_unreadable",
+  "unknown_tag",
+  "too_many_tags",
+  "invalid_tag_name",
+  "tag_quota_reached",
+  "tag_not_found",
+  "system_tag",
+  "tag_exists",
+  "note_not_found",
+  "not_note_author",
+  "stale_revision",
+  "revision_exhausted",
+  "invalid_note_title",
+  "note_body_too_long",
+  "invalid_note_body",
+  "note_quota_reached",
+  "attachment_not_found",
+  "invalid_filename",
+  "attachment_too_large",
+  "attachment_limit_reached",
+  "workspace_quota_exceeded",
+  "instance_quota_exceeded",
+  "size_mismatch",
+  "upload_stalled",
+  "too_many_transfers",
+  "length_required",
   // Frontend-only: the request never reached the API.
   "network",
 ] as const;
@@ -243,6 +293,8 @@ export function toApiError(error: unknown): ApiError {
 function codeFromStatus(status: number): string {
   if (status === 401) return "unauthorized";
   if (status === 404) return "not_found";
+  // The proxy's own, in HTML: the body was refused before the API saw it.
+  if (status === 413) return "body_too_large";
   if (status === 429) return "rate_limited";
   if (status === 503) return "service_unavailable";
   return "internal_error";

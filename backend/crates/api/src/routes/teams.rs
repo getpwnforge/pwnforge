@@ -6,10 +6,9 @@ use axum::{
     http::StatusCode,
     routing::{delete, get, patch, post},
 };
-use uuid::Uuid;
 use validator::Validate;
 
-use crate::middleware::{address::require_mailbox, auth::AuthUser, json::JsonBody};
+use crate::middleware::{address::require_mailbox, auth::AuthUser, json::JsonBody, path::PathId};
 use crate::routes::enforce_invitation_limit;
 use crate::{error::AppError, state::AppState};
 use domain::dto::error_responses::{
@@ -83,6 +82,7 @@ async fn list_teams(
         (status = 201, description = "Team created", body = TeamResponse),
         (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
+        (status = 413, description = "body_too_large: over 64 KiB", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed, invalid_body, team_name_not_sluggable, team_name_reserved or team_quota_reached", body = UnprocessableErrorResponse),
     )
@@ -129,6 +129,7 @@ async fn get_team(
         (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
         (status = 403, description = "insufficient_role: below Admin, whichever field is sent, members_can_create_workspaces included", body = SimpleErrorResponse),
         (status = 404, description = "Team not found or not a member", body = SimpleErrorResponse),
+        (status = 413, description = "body_too_large: over 64 KiB", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed (fields.name, or fields.description beyond 500 characters once trimmed) or invalid_body", body = UnprocessableErrorResponse),
     )
@@ -209,6 +210,10 @@ async fn list_members(
     patch,
     path = "/api/v1/teams/{slug}/members/{user_id}",
     tag = "Teams",
+    params(
+        ("slug" = String, Path, description = "Team slug"),
+        ("user_id" = Uuid, Path, description = "The member"),
+    ),
     request_body = ChangeMemberRoleRequest,
     security(("access_token" = [])),
     responses(
@@ -217,6 +222,7 @@ async fn list_members(
         (status = 403, description = "Insufficient role, or an Admin touching the Captain role", body = SimpleErrorResponse),
         (status = 404, description = "Team, target member not found, or caller not a member", body = SimpleErrorResponse),
         (status = 409, description = "captain_must_transfer: the Captain role is named or given up only through POST /api/v1/teams/{slug}/transfer", body = SimpleErrorResponse),
+        (status = 413, description = "body_too_large: over 64 KiB", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "invalid_body", body = UnprocessableErrorResponse),
     )
@@ -224,13 +230,13 @@ async fn list_members(
 async fn change_member_role(
     State(state): State<AppState>,
     user: AuthUser,
-    Path((slug, target_user_id)): Path<(String, Uuid)>,
+    Path((slug, target_user_id)): Path<(String, PathId)>,
     JsonBody(payload): JsonBody<ChangeMemberRoleRequest>,
 ) -> Result<Json<TeamMemberResponse>, AppError> {
     let (team, my_role) = team_service::get_team_for_member(&state.db, &slug, user.id).await?;
     team_service::require_role(my_role, TeamRole::Admin)?;
 
-    let target_role = team_service::get_user_role_in_team(&state.db, team.id, target_user_id)
+    let target_role = team_service::get_user_role_in_team(&state.db, team.id, target_user_id.0)
         .await?
         .ok_or(TeamError::MemberNotFound)?;
 
@@ -238,8 +244,8 @@ async fn change_member_role(
         return Err(TeamError::InsufficientRole.into());
     }
 
-    team_service::change_member_role(&state.db, team.id, target_user_id, payload.role).await?;
-    let member = team_service::get_team_member(&state.db, team.id, target_user_id).await?;
+    team_service::change_member_role(&state.db, team.id, target_user_id.0, payload.role).await?;
+    let member = team_service::get_team_member(&state.db, team.id, target_user_id.0).await?;
 
     Ok(Json(member))
 }
@@ -248,6 +254,10 @@ async fn change_member_role(
     delete,
     path = "/api/v1/teams/{slug}/members/{user_id}",
     tag = "Teams",
+    params(
+        ("slug" = String, Path, description = "Team slug"),
+        ("user_id" = Uuid, Path, description = "The member"),
+    ),
     security(("access_token" = [])),
     responses(
         (status = 204, description = "Member removed, and the invitations they sent cancelled, to the team and as guests to its workspaces"),
@@ -259,19 +269,19 @@ async fn change_member_role(
 async fn remove_member(
     State(state): State<AppState>,
     user: AuthUser,
-    Path((slug, target_user_id)): Path<(String, Uuid)>,
+    Path((slug, target_user_id)): Path<(String, PathId)>,
 ) -> Result<StatusCode, AppError> {
     let (team, my_role) = team_service::get_team_for_member(&state.db, &slug, user.id).await?;
 
-    let target_role = team_service::get_user_role_in_team(&state.db, team.id, target_user_id)
+    let target_role = team_service::get_user_role_in_team(&state.db, team.id, target_user_id.0)
         .await?
         .ok_or(TeamError::MemberNotFound)?;
 
-    if !team_service::can_remove_member(my_role, user.id, target_user_id, target_role) {
+    if !team_service::can_remove_member(my_role, user.id, target_user_id.0, target_role) {
         return Err(TeamError::InsufficientRole.into());
     }
 
-    team_service::remove_member(&state.db, team.id, target_user_id).await?;
+    team_service::remove_member(&state.db, team.id, target_user_id.0).await?;
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -289,6 +299,7 @@ async fn remove_member(
         (status = 403, description = "insufficient_role: Captain only", body = SimpleErrorResponse),
         (status = 404, description = "team_not_found: team not found or caller not a member. member_not_found: the target is not a member of the team", body = SimpleErrorResponse),
         (status = 409, description = "target_already_captain, or target_pending_deletion: the target's account is scheduled for deletion", body = SimpleErrorResponse),
+        (status = 413, description = "body_too_large: over 64 KiB", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "invalid_body", body = UnprocessableErrorResponse),
     )
@@ -360,6 +371,7 @@ async fn list_invitations(
         (status = 403, description = "Insufficient role, or a non-Captain tried to invite as Captain", body = SimpleErrorResponse),
         (status = 404, description = "Team not found or not a member. invited_user_not_found: no account has this username", body = SimpleErrorResponse),
         (status = 409, description = "already_invited, or already_member: the account, or a member holding the address verified, is on the team. captain_must_transfer: an invitation cannot grant Captain, the role moves only by transfer", body = SimpleErrorResponse),
+        (status = 413, description = "body_too_large: over 64 KiB", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed, invalid_body, or invitation_expiry_too_far: expires_at more than 30 days out (7 days when absent); an address no mail can go to (a..b@example.test, a@[127.0.0.1]) is validation_failed, as a malformed one", body = UnprocessableErrorResponse),
         (status = 429, description = "rate_limited: by username 20 an hour per author and 50 per team, by address 10 and 30. Generic links are not limited", body = RateLimitedErrorResponse),
@@ -419,6 +431,10 @@ async fn create_invitation(
     delete,
     path = "/api/v1/teams/{slug}/invitations/{id}",
     tag = "Teams",
+    params(
+        ("slug" = String, Path, description = "Team slug"),
+        ("id" = Uuid, Path, description = "The invitation"),
+    ),
     security(("access_token" = [])),
     responses(
         (status = 204, description = "Invitation revoked"),
@@ -429,12 +445,12 @@ async fn create_invitation(
 async fn revoke_invitation(
     State(state): State<AppState>,
     user: AuthUser,
-    Path((slug, invitation_id)): Path<(String, Uuid)>,
+    Path((slug, invitation_id)): Path<(String, PathId)>,
 ) -> Result<StatusCode, AppError> {
     let (team, my_role) = team_service::get_team_for_member(&state.db, &slug, user.id).await?;
     team_service::require_role(my_role, TeamRole::Admin)?;
 
-    team_service::revoke_invitation(&state.db, team.id, invitation_id).await?;
+    team_service::revoke_invitation(&state.db, team.id, invitation_id.0).await?;
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -452,6 +468,7 @@ async fn revoke_invitation(
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 404, description = "invitation_not_found: one body for an unknown token, for an invitation addressed to another account (or to an address the caller has not verified), expired or not, and for one that cannot bring back a former member of the team: a generic link, or an invitation older than their departure", body = SimpleErrorResponse),
         (status = 409, description = "already_member", body = SimpleErrorResponse),
+        (status = 413, description = "body_too_large: over 64 KiB", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed, invalid_body, or, to the invitee or the holder of a generic link, invitation_expired or invitation_max_uses_reached", body = UnprocessableErrorResponse),
     )
@@ -498,6 +515,7 @@ async fn list_pending_invitations(
         (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 404, description = "invitation_not_found: the same for an unknown token, an expired or used-up invitation, one addressed to another account, and one that cannot bring back a former member of the team", body = SimpleErrorResponse),
+        (status = 413, description = "body_too_large: over 64 KiB", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed or invalid_body", body = UnprocessableErrorResponse),
     )
@@ -517,6 +535,9 @@ async fn preview_invitation(
     post,
     path = "/api/v1/teams/invitations/{id}/accept",
     tag = "Teams",
+    params(
+        ("id" = Uuid, Path, description = "The invitation"),
+    ),
     operation_id = "accept_team_invitation_by_id",
     security(("access_token" = [])),
     responses(
@@ -529,9 +550,9 @@ async fn preview_invitation(
 async fn accept_invitation_by_id(
     State(state): State<AppState>,
     user: AuthUser,
-    Path(invitation_id): Path<Uuid>,
+    Path(invitation_id): Path<PathId>,
 ) -> Result<Json<TeamResponse>, AppError> {
-    let team = team_service::accept_invitation_by_id(&state.db, invitation_id, user.id).await?;
+    let team = team_service::accept_invitation_by_id(&state.db, invitation_id.0, user.id).await?;
     Ok(Json(team))
 }
 
@@ -539,6 +560,9 @@ async fn accept_invitation_by_id(
     post,
     path = "/api/v1/teams/invitations/{id}/reject",
     tag = "Teams",
+    params(
+        ("id" = Uuid, Path, description = "The invitation"),
+    ),
     operation_id = "reject_team_invitation_by_id",
     security(("access_token" = [])),
     responses(
@@ -549,9 +573,9 @@ async fn accept_invitation_by_id(
 async fn reject_invitation_by_id(
     State(state): State<AppState>,
     user: AuthUser,
-    Path(invitation_id): Path<Uuid>,
+    Path(invitation_id): Path<PathId>,
 ) -> Result<StatusCode, AppError> {
-    team_service::reject_invitation_by_id(&state.db, invitation_id, user.id).await?;
+    team_service::reject_invitation_by_id(&state.db, invitation_id.0, user.id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -86,6 +86,7 @@ async fn list_workspaces(
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 403, description = "insufficient_role: a team member below Admin, or below Member when the team's members_can_create_workspaces is on. A Viewer is refused either way", body = SimpleErrorResponse),
         (status = 404, description = "Team not found or not a member", body = SimpleErrorResponse),
+        (status = 413, description = "body_too_large: over 64 KiB", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed, invalid_body, invalid_ownership, platform_required, ends_before_start, workspace_name_not_sluggable, workspace_name_reserved, or workspace_limit_reached: the account owns 100 solo workspaces, or the team has 500, archived ones counted", body = UnprocessableErrorResponse),
         (status = 429, description = "Rate limited: 20 workspaces an hour", body = SimpleErrorResponse),
@@ -141,6 +142,7 @@ async fn get_workspace(
         (status = 403, description = "Below Admin", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it", body = SimpleErrorResponse),
         (status = 409, description = "The workspace is archived", body = SimpleErrorResponse),
+        (status = 413, description = "body_too_large: over 64 KiB", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "validation_failed, invalid_body, invalid_event_url, or ends_before_start", body = UnprocessableErrorResponse),
     )
@@ -1568,6 +1570,34 @@ mod tests {
         assert_eq!(status, StatusCode::FORBIDDEN);
         let (status, _) = create_in_team(&app, create_user(&db).await, f.team_id).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    /// Told apart from a body that cannot be read: a shorter one will do.
+    #[tokio::test]
+    async fn a_body_past_64_kib_is_413() {
+        let db = db().await;
+        let app = app(&db).await;
+        let user = create_user(&db).await;
+        let uri = ws_uri(&create_solo_workspace(&db, user, "Room").await.slug);
+        // {"description":"..."}, 18 bytes around the text.
+        for (size, expected) in [
+            (
+                64 * 1024,
+                (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed"),
+            ),
+            (
+                64 * 1024 + 1,
+                (StatusCode::PAYLOAD_TOO_LARGE, "body_too_large"),
+            ),
+        ] {
+            let body = json!({ "description": "x".repeat(size - 18) });
+            assert_eq!(body.to_string().len(), size);
+            let (status, body) = request_as(&app, "PATCH", &uri, Some(user), Some(body)).await;
+            assert_eq!(
+                (status, body["error"].as_str()),
+                (expected.0, Some(expected.1))
+            );
+        }
     }
 
     /// U+0000, which no text column holds, is refused under the field it is in,

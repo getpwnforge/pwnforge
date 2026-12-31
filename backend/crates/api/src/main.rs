@@ -6,6 +6,8 @@ mod middleware;
 mod openapi;
 mod routes;
 mod shutdown;
+#[cfg(test)]
+mod spec_walk;
 mod state;
 mod tasks;
 #[cfg(test)]

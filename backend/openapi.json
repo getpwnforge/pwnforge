@@ -104,6 +104,16 @@
               }
             }
           },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
           "415": {
             "description": "unsupported_media_type: Content-Type is not application/json",
             "content": {
@@ -161,6 +171,16 @@
           },
           "400": {
             "description": "malformed_json or invalid_body: the body is not JSON, or could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
             "content": {
               "application/json": {
                 "schema": {
@@ -236,6 +256,16 @@
           },
           "409": {
             "description": "email_already_confirmed: another account confirmed the address first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
             "content": {
               "application/json": {
                 "schema": {
@@ -332,6 +362,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/EmailNotVerifiedErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
                 }
               }
             }
@@ -472,6 +512,16 @@
               }
             }
           },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
           "415": {
             "description": "unsupported_media_type: Content-Type is not application/json",
             "content": {
@@ -552,6 +602,16 @@
               }
             }
           },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
           "415": {
             "description": "unsupported_media_type: Content-Type is not application/json",
             "content": {
@@ -617,6 +677,16 @@
           },
           "400": {
             "description": "malformed_json or invalid_body: the body is not JSON, or could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
             "content": {
               "application/json": {
                 "schema": {
@@ -759,6 +829,16 @@
           },
           "409": {
             "description": "username_taken or username_reserved, checked before anything about the address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
             "content": {
               "application/json": {
                 "schema": {
@@ -1130,6 +1210,16 @@
               }
             }
           },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
           "415": {
             "description": "unsupported_media_type: Content-Type is not application/json",
             "content": {
@@ -1295,6 +1385,16 @@
               }
             }
           },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
           "415": {
             "description": "unsupported_media_type: Content-Type is not application/json",
             "content": {
@@ -1433,6 +1533,16 @@
           },
           "409": {
             "description": "username_taken, username_reserved or admin_email_taken: the username or the address is already an account's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
             "content": {
               "application/json": {
                 "schema": {
@@ -1588,6 +1698,16 @@
               }
             }
           },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
           "415": {
             "description": "unsupported_media_type: Content-Type is not application/json",
             "content": {
@@ -1685,6 +1805,16 @@
           },
           "409": {
             "description": "username_taken, username_reserved or admin_email_taken: the username or the address is already an account's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
             "content": {
               "application/json": {
                 "schema": {
@@ -1819,6 +1949,16 @@
               }
             }
           },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
           "415": {
             "description": "unsupported_media_type: Content-Type is not application/json",
             "content": {
@@ -1942,6 +2082,16 @@
               }
             }
           },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
           "415": {
             "description": "unsupported_media_type: Content-Type is not application/json",
             "content": {
@@ -1980,6 +2130,7 @@
           {
             "name": "id",
             "in": "path",
+            "description": "The invitation",
             "required": true,
             "schema": {
               "type": "string",
@@ -2046,6 +2197,7 @@
           {
             "name": "id",
             "in": "path",
+            "description": "The invitation",
             "required": true,
             "schema": {
               "type": "string",
@@ -2134,6 +2286,16 @@
           },
           "409": {
             "description": "already_member",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
             "content": {
               "application/json": {
                 "schema": {
@@ -2326,6 +2488,16 @@
               }
             }
           },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
           "415": {
             "description": "unsupported_media_type: Content-Type is not application/json",
             "content": {
@@ -2508,6 +2680,16 @@
               }
             }
           },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
           "415": {
             "description": "unsupported_media_type: Content-Type is not application/json",
             "content": {
@@ -2566,6 +2748,7 @@
           {
             "name": "slug",
             "in": "path",
+            "description": "Team slug",
             "required": true,
             "schema": {
               "type": "string"
@@ -2574,6 +2757,7 @@
           {
             "name": "id",
             "in": "path",
+            "description": "The invitation",
             "required": true,
             "schema": {
               "type": "string",
@@ -2692,6 +2876,7 @@
           {
             "name": "slug",
             "in": "path",
+            "description": "Team slug",
             "required": true,
             "schema": {
               "type": "string"
@@ -2700,6 +2885,7 @@
           {
             "name": "user_id",
             "in": "path",
+            "description": "The member",
             "required": true,
             "schema": {
               "type": "string",
@@ -2757,6 +2943,7 @@
           {
             "name": "slug",
             "in": "path",
+            "description": "Team slug",
             "required": true,
             "schema": {
               "type": "string"
@@ -2765,6 +2952,7 @@
           {
             "name": "user_id",
             "in": "path",
+            "description": "The member",
             "required": true,
             "schema": {
               "type": "string",
@@ -2825,6 +3013,16 @@
           },
           "409": {
             "description": "captain_must_transfer: the Captain role is named or given up only through POST /api/v1/teams/{slug}/transfer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
             "content": {
               "application/json": {
                 "schema": {
@@ -2933,6 +3131,16 @@
           },
           "409": {
             "description": "target_already_captain, or target_pending_deletion: the target's account is scheduled for deletion",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
             "content": {
               "application/json": {
                 "schema": {
@@ -3064,6 +3272,16 @@
           },
           "404": {
             "description": "Team not found or not a member",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
             "content": {
               "application/json": {
                 "schema": {
@@ -3207,6 +3425,16 @@
           },
           "404": {
             "description": "invitation_not_found: the same for an unknown token, one addressed to another account (or to an address the caller has not verified), one for a workspace the caller left the team excluded from, and one expired or already answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
             "content": {
               "application/json": {
                 "schema": {
@@ -3457,6 +3685,16 @@
               }
             }
           },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
           "415": {
             "description": "unsupported_media_type: Content-Type is not application/json",
             "content": {
@@ -3676,6 +3914,16 @@
           },
           "409": {
             "description": "The workspace is archived",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
             "content": {
               "application/json": {
                 "schema": {
@@ -4533,6 +4781,16 @@
               }
             }
           },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
           "415": {
             "description": "unsupported_media_type: Content-Type is not application/json",
             "content": {
@@ -4871,6 +5129,16 @@
           },
           "409": {
             "description": "workspace_is_solo or workspace_archived",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
             "content": {
               "application/json": {
                 "schema": {

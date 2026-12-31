@@ -7,11 +7,11 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use domain::dto::team::TeamRole;
-use domain::entities::{team_members, teams, users, workspaces};
+use domain::entities::{categories, challenges, team_members, teams, users, workspaces};
 use domain::types::AccentColor;
 use migration::MigratorTrait;
 use sea_orm::sqlx::{self, Connection, PgConnection};
-use sea_orm::{ActiveModelTrait, ConnectionTrait, Database, Set};
+use sea_orm::{ActiveModelTrait, ConnectionTrait, Database, EntityTrait, Set};
 use services::avatar_service;
 use services::background::BackgroundTasks;
 use services::config::{AttachmentQuotas, Config, EmailBackend, SmtpTls, StorageConfig};
@@ -486,6 +486,35 @@ pub(crate) async fn create_team_workspace(
     .insert(db)
     .await
     .expect("team workspace fixture must insert")
+}
+
+/// A challenge of `workspace` that nobody created, in `todo`.
+pub(crate) async fn create_challenge(
+    db: &sea_orm::DatabaseConnection,
+    workspace: Uuid,
+) -> challenges::Model {
+    // The boot seed writes it, and no test boots.
+    categories::Entity::insert(categories::ActiveModel {
+        slug: Set("pwn".to_owned()),
+        color: Set("rose".to_owned()),
+        display_order: Set(20),
+    })
+    .on_conflict_do_nothing_on([categories::Column::Slug])
+    .exec_without_returning(db)
+    .await
+    .expect("the category must insert");
+    challenges::ActiveModel {
+        workspace_id: Set(workspace),
+        slug: Set(unique("chall")),
+        name: Set("Baby ROP".to_owned()),
+        category: Set("pwn".to_owned()),
+        points: Set(100),
+        status: Set("todo".to_owned()),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("the fixture challenge must insert")
 }
 
 /// Puts a window of the rate limiter at `count`, for a minute. A value that is

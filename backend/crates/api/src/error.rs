@@ -5,18 +5,36 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use domain::flag::InvalidFlag;
 use serde_json::json;
 use services::log_error::brief;
 use services::{
-    alert_service::AlertError, attachment_service::AttachmentError, auth_service::AuthError,
-    auth_token_service::AuthTokenError, avatar_service::AvatarError,
-    blocked_email_service::BlockedEmailError, challenge_service::ChallengeError,
-    contact_service::ContactError, email_service::EmailError, instance_service::InstanceError,
-    legal_service::LegalError, password_service::PasswordError,
-    permissions_service::PermissionsError, session_service::SessionError,
-    setup_service::SetupError, slug_service, storage_service::StorageError,
-    team_service::TeamError, transfer::TransferError, transfer_slots::TransferSlotError,
-    workspace_invitation_service::WorkspaceInvitationError, workspace_service::WorkspaceError,
+    alert_service::AlertError,
+    attachment_service::AttachmentError,
+    auth_service::AuthError,
+    auth_token_service::AuthTokenError,
+    avatar_service::AvatarError,
+    blocked_email_service::BlockedEmailError,
+    challenge_service::ChallengeError,
+    contact_service::ContactError,
+    email_service::EmailError,
+    flag_service::RevealError,
+    instance_service::InstanceError,
+    legal_service::LegalError,
+    note_service::NoteError,
+    password_service::PasswordError,
+    permissions_service::PermissionsError,
+    revision::RevisionError,
+    session_service::SessionError,
+    setup_service::SetupError,
+    slug_service,
+    storage_service::StorageError,
+    tag_service::{TagError, TagSetError},
+    team_service::TeamError,
+    transfer::TransferError,
+    transfer_slots::TransferSlotError,
+    workspace_invitation_service::WorkspaceInvitationError,
+    workspace_service::WorkspaceError,
 };
 use std::collections::HashMap;
 
@@ -78,6 +96,18 @@ pub enum AppError {
 
     #[error(transparent)]
     Attachment(#[from] AttachmentError),
+
+    #[error(transparent)]
+    Challenge(#[from] ChallengeError),
+
+    #[error(transparent)]
+    Tag(#[from] TagError),
+
+    #[error(transparent)]
+    Note(#[from] NoteError),
+
+    #[error(transparent)]
+    Reveal(#[from] RevealError),
 
     #[error(transparent)]
     TransferSlot(#[from] TransferSlotError),
@@ -167,6 +197,10 @@ impl IntoResponse for AppError {
 
             AppError::Avatar(err) => avatar_response(&err),
             AppError::Attachment(err) => attachment_response(err),
+            AppError::Challenge(err) => challenge_response(err),
+            AppError::Tag(err) => tag_response(err),
+            AppError::Note(err) => note_response(err),
+            AppError::Reveal(err) => reveal_response(err),
 
             // No Retry-After: it is the caller's own transfers that have to
             // end, which only they know about.
@@ -332,7 +366,11 @@ fn json_body_response(err: &JsonRejection) -> Response {
         JsonRejection::MissingJsonContentType(_) => {
             (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type")
         }
-        // JsonRejection is non_exhaustive: BytesRejection today,
+        // Past the route's `DefaultBodyLimit`.
+        err if err.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            (StatusCode::PAYLOAD_TOO_LARGE, "body_too_large")
+        }
+        // JsonRejection is non_exhaustive: the rest of BytesRejection today,
         // whatever axum adds tomorrow.
         _ => (StatusCode::BAD_REQUEST, "invalid_body"),
     };
@@ -572,19 +610,147 @@ fn attachment_response(err: AttachmentError) -> Response {
     (status, Json(json!({ "error": code }))).into_response()
 }
 
-/// Only what the routes under a challenge can meet. The rest belongs to the
-/// routes of Phase 4.6, which bring their codes.
+// The four below name every variant, with no `_` arm: a new one does not
+// compile until someone says what it answers, rather than becoming a 500.
+
 fn challenge_response(err: ChallengeError) -> Response {
     let (status, code) = match err {
         ChallengeError::Db(err) => return AppError::Db(err).into_response(),
         ChallengeError::Workspace(err) => return workspace_response(err),
         ChallengeError::Permissions(err) => return AppError::Permissions(err).into_response(),
+        ChallengeError::Tags(err) => return tag_set_response(err),
+
         ChallengeError::ChallengeNotFound => (StatusCode::NOT_FOUND, "challenge_not_found"),
+        // Of the workspace, as in `workspace_response`.
+        ChallengeError::AssigneeNotFound => (StatusCode::NOT_FOUND, "member_not_found"),
+
         ChallengeError::InsufficientRole => (StatusCode::FORBIDDEN, "insufficient_role"),
-        err => {
-            tracing::error!(error = %brief(&err), "unexpected challenge error");
+        ChallengeError::NotesOfOthers => (StatusCode::FORBIDDEN, "challenge_has_others_notes"),
+        ChallengeError::AttachmentsOfOthers => {
+            (StatusCode::FORBIDDEN, "challenge_has_others_attachments")
+        }
+        ChallengeError::SolvedByOther => (StatusCode::FORBIDDEN, "challenge_solved_by_other"),
+
+        ChallengeError::Locked => (StatusCode::CONFLICT, "challenge_locked"),
+        ChallengeError::AlreadySolved => (StatusCode::CONFLICT, "challenge_already_solved"),
+        ChallengeError::NotSolved => (StatusCode::CONFLICT, "challenge_not_solved"),
+        ChallengeError::SolvedStatusLocked => (StatusCode::CONFLICT, "solved_status_locked"),
+
+        ChallengeError::Flag(InvalidFlag::TooLong) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "flag_too_long")
+        }
+        ChallengeError::Flag(InvalidFlag::Control) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "invalid_flag")
+        }
+        ChallengeError::Slug(slug_service::SlugError::Empty) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "challenge_name_not_sluggable",
+        ),
+        ChallengeError::Slug(slug_service::SlugError::Reserved) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "challenge_name_reserved")
+        }
+        ChallengeError::InvalidName => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_challenge_name"),
+        ChallengeError::InvalidPoints => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_points"),
+        ChallengeError::DescriptionTooLong => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "description_too_long")
+        }
+        ChallengeError::InvalidDescription => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "invalid_description")
+        }
+        ChallengeError::ConnectionInfoTooLong => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "connection_info_too_long")
+        }
+        ChallengeError::InvalidConnectionInfo => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "invalid_connection_info")
+        }
+        ChallengeError::InvalidExternalUrl => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "invalid_external_url")
+        }
+        ChallengeError::UnknownCategory => (StatusCode::UNPROCESSABLE_ENTITY, "unknown_category"),
+        ChallengeError::AssigneeReadOnly => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "assignee_read_only")
+        }
+
+        ChallengeError::Slug(slug_service::SlugError::Exhausted) => {
+            tracing::error!("no free slug was found for a challenge");
+            (StatusCode::INTERNAL_SERVER_ERROR, "slug_generation_failed")
+        }
+        ChallengeError::Slug(slug_service::SlugError::Db(err)) => {
+            return AppError::Db(err).into_response();
+        }
+        ChallengeError::Cipher(_) | ChallengeError::DataIntegrity(_) => {
+            tracing::error!(error = %brief(&err), "challenge operation failed");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
         }
+    };
+    (status, Json(json!({ "error": code }))).into_response()
+}
+
+/// The tags given to a challenge or to a note.
+fn tag_set_response(err: TagSetError) -> Response {
+    let code = match err {
+        TagSetError::Db(err) => return AppError::Db(err).into_response(),
+        TagSetError::UnknownTag => "unknown_tag",
+        TagSetError::TooManyTags => "too_many_tags",
+    };
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(json!({ "error": code })),
+    )
+        .into_response()
+}
+
+fn tag_response(err: TagError) -> Response {
+    let (status, code) = match err {
+        TagError::Db(err) => return AppError::Db(err).into_response(),
+        TagError::Workspace(err) => return workspace_response(err),
+        TagError::InsufficientRole => (StatusCode::FORBIDDEN, "insufficient_role"),
+        TagError::TagNotFound => (StatusCode::NOT_FOUND, "tag_not_found"),
+        TagError::SystemTag => (StatusCode::CONFLICT, "system_tag"),
+        TagError::TagExists => (StatusCode::CONFLICT, "tag_exists"),
+        TagError::InvalidName => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_tag_name"),
+        TagError::TagQuotaReached => (StatusCode::UNPROCESSABLE_ENTITY, "tag_quota_reached"),
+    };
+    (status, Json(json!({ "error": code }))).into_response()
+}
+
+fn note_response(err: NoteError) -> Response {
+    let (status, code) = match err {
+        NoteError::Db(err) => return AppError::Db(err).into_response(),
+        NoteError::Challenge(err) => return challenge_response(err),
+        NoteError::Tags(err) => return tag_set_response(err),
+        // The current revision goes with it: the editor offers to load it.
+        NoteError::Revision(RevisionError::Stale { current, .. }) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": "stale_revision", "current": current })),
+            )
+                .into_response();
+        }
+        NoteError::Revision(RevisionError::Exhausted) => {
+            (StatusCode::CONFLICT, "revision_exhausted")
+        }
+        NoteError::NoteNotFound => (StatusCode::NOT_FOUND, "note_not_found"),
+        NoteError::NotAuthor => (StatusCode::FORBIDDEN, "not_note_author"),
+        NoteError::InvalidTitle => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_note_title"),
+        NoteError::BodyTooLong => (StatusCode::UNPROCESSABLE_ENTITY, "note_body_too_long"),
+        NoteError::InvalidBody => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_note_body"),
+        NoteError::NoteQuotaReached => (StatusCode::UNPROCESSABLE_ENTITY, "note_quota_reached"),
+        NoteError::DataIntegrity(_) => {
+            tracing::error!(error = %brief(&err), "note operation failed");
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
+        }
+    };
+    (status, Json(json!({ "error": code }))).into_response()
+}
+
+fn reveal_response(err: RevealError) -> Response {
+    let (status, code) = match err {
+        RevealError::Db(err) => return AppError::Db(err).into_response(),
+        RevealError::Challenge(err) => return challenge_response(err),
+        RevealError::FlagNotSet => (StatusCode::NOT_FOUND, "flag_not_set"),
+        // Logged by the service, with the challenge and the id of the key.
+        RevealError::FlagUnreadable => (StatusCode::INTERNAL_SERVER_ERROR, "flag_unreadable"),
     };
     (status, Json(json!({ "error": code }))).into_response()
 }
@@ -1017,6 +1183,218 @@ mod tests {
             .await
             .expect("the body must be readable");
         serde_json::from_slice(&bytes).expect("the body must be JSON")
+    }
+
+    /// What each refusal of the challenge services answers. The variants that
+    /// wrap another service's error answer as it does, and are not here.
+    #[tokio::test]
+    async fn the_refusals_of_a_challenge_keep_their_codes() {
+        use slug_service::SlugError;
+        let id = uuid::Uuid::nil();
+        let of = |errors: Vec<(AppError, u16, &'static str)>| errors;
+        for (error, status, code) in of(vec![
+            (
+                ChallengeError::ChallengeNotFound.into(),
+                404,
+                "challenge_not_found",
+            ),
+            (
+                ChallengeError::AssigneeNotFound.into(),
+                404,
+                "member_not_found",
+            ),
+            (
+                ChallengeError::InsufficientRole.into(),
+                403,
+                "insufficient_role",
+            ),
+            (
+                ChallengeError::NotesOfOthers.into(),
+                403,
+                "challenge_has_others_notes",
+            ),
+            (
+                ChallengeError::AttachmentsOfOthers.into(),
+                403,
+                "challenge_has_others_attachments",
+            ),
+            (
+                ChallengeError::SolvedByOther.into(),
+                403,
+                "challenge_solved_by_other",
+            ),
+            (ChallengeError::Locked.into(), 409, "challenge_locked"),
+            (
+                ChallengeError::AlreadySolved.into(),
+                409,
+                "challenge_already_solved",
+            ),
+            (
+                ChallengeError::NotSolved.into(),
+                409,
+                "challenge_not_solved",
+            ),
+            (
+                ChallengeError::SolvedStatusLocked.into(),
+                409,
+                "solved_status_locked",
+            ),
+            (
+                ChallengeError::Flag(InvalidFlag::TooLong).into(),
+                422,
+                "flag_too_long",
+            ),
+            (
+                ChallengeError::Flag(InvalidFlag::Control).into(),
+                422,
+                "invalid_flag",
+            ),
+            (
+                ChallengeError::Slug(SlugError::Empty).into(),
+                422,
+                "challenge_name_not_sluggable",
+            ),
+            (
+                ChallengeError::Slug(SlugError::Reserved).into(),
+                422,
+                "challenge_name_reserved",
+            ),
+            (
+                ChallengeError::Slug(SlugError::Exhausted).into(),
+                500,
+                "slug_generation_failed",
+            ),
+            (
+                ChallengeError::InvalidName.into(),
+                422,
+                "invalid_challenge_name",
+            ),
+            (ChallengeError::InvalidPoints.into(), 422, "invalid_points"),
+            (
+                ChallengeError::DescriptionTooLong.into(),
+                422,
+                "description_too_long",
+            ),
+            (
+                ChallengeError::InvalidDescription.into(),
+                422,
+                "invalid_description",
+            ),
+            (
+                ChallengeError::ConnectionInfoTooLong.into(),
+                422,
+                "connection_info_too_long",
+            ),
+            (
+                ChallengeError::InvalidConnectionInfo.into(),
+                422,
+                "invalid_connection_info",
+            ),
+            (
+                ChallengeError::InvalidExternalUrl.into(),
+                422,
+                "invalid_external_url",
+            ),
+            (
+                ChallengeError::UnknownCategory.into(),
+                422,
+                "unknown_category",
+            ),
+            (
+                ChallengeError::AssigneeReadOnly.into(),
+                422,
+                "assignee_read_only",
+            ),
+            (
+                ChallengeError::DataIntegrity(id).into(),
+                500,
+                "internal_error",
+            ),
+            (
+                ChallengeError::Tags(TagSetError::UnknownTag).into(),
+                422,
+                "unknown_tag",
+            ),
+            (
+                NoteError::Tags(TagSetError::TooManyTags).into(),
+                422,
+                "too_many_tags",
+            ),
+            (TagError::InsufficientRole.into(), 403, "insufficient_role"),
+            (TagError::TagNotFound.into(), 404, "tag_not_found"),
+            (TagError::SystemTag.into(), 409, "system_tag"),
+            (TagError::TagExists.into(), 409, "tag_exists"),
+            (TagError::InvalidName.into(), 422, "invalid_tag_name"),
+            (TagError::TagQuotaReached.into(), 422, "tag_quota_reached"),
+            (NoteError::NoteNotFound.into(), 404, "note_not_found"),
+            (NoteError::NotAuthor.into(), 403, "not_note_author"),
+            (
+                NoteError::Revision(RevisionError::Exhausted).into(),
+                409,
+                "revision_exhausted",
+            ),
+            (NoteError::InvalidTitle.into(), 422, "invalid_note_title"),
+            (NoteError::BodyTooLong.into(), 422, "note_body_too_long"),
+            (NoteError::InvalidBody.into(), 422, "invalid_note_body"),
+            (
+                NoteError::NoteQuotaReached.into(),
+                422,
+                "note_quota_reached",
+            ),
+            (NoteError::DataIntegrity(id).into(), 500, "internal_error"),
+            (RevealError::FlagNotSet.into(), 404, "flag_not_set"),
+            (RevealError::FlagUnreadable.into(), 500, "flag_unreadable"),
+        ]) {
+            let response = error.into_response();
+            assert_eq!(response.status().as_u16(), status, "{code}");
+            assert_eq!(body_of(response).await, json!({ "error": code }));
+        }
+
+        let stale = RevisionError::Stale {
+            expected: 2,
+            current: 7,
+        };
+        let response = AppError::from(NoteError::Revision(stale)).into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            body_of(response).await,
+            json!({ "error": "stale_revision", "current": 7 })
+        );
+    }
+
+    /// Every code above has its sentence in the frontend: one it does not know
+    /// is shown as "something went wrong". Its own tests hold each code to a
+    /// translation.
+    #[test]
+    fn the_frontend_knows_every_code() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let read = |path: &str| std::fs::read_to_string(root.join(path)).expect("readable");
+        let known = read("../../../frontend/src/lib/api-error.ts");
+        let source = read("src/error.rs");
+        let source = source.split("#[cfg(test)]").next().unwrap_or_default();
+
+        let is_code = |text: &&str| {
+            text.contains('_') && text.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+        };
+        // Between two quotes: every second piece. The names of JSON fields are
+        // the only other words written so.
+        let fields = [
+            "resend_token",
+            "retry_after_secs",
+            "current_terms_version",
+            "current_privacy_version",
+        ];
+        let codes: std::collections::BTreeSet<&str> = source
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(|line| line.split('"').skip(1).step_by(2))
+            .filter(is_code)
+            .filter(|code| !fields.contains(code))
+            .collect();
+        assert!(codes.len() > 100, "only {} codes were found", codes.len());
+        for code in codes {
+            assert!(known.contains(&format!("\"{code}\",")), "{code}");
+        }
     }
 
     /// The contact limiter being down is a refusal, not a crash: the route
