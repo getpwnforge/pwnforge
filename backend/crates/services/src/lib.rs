@@ -26,6 +26,7 @@ pub mod note_service;
 pub mod object_purge_service;
 pub mod orphan_service;
 pub mod password_service;
+mod people;
 pub mod permissions_service;
 pub mod quotas;
 pub mod rate_limit_service;

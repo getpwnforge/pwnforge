@@ -38,13 +38,14 @@
 //! The locks come in the order `docs/security-invariants.md` gives, "The locks
 //! of a challenge are taken in one order".
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, SubsecRound, Utc};
 use domain::dto::challenge::{
     ChallengeAssignee, ChallengeResponse, ChallengeStatus, CreateChallengeInput, OpenStatus,
     UpdateChallengeInput,
 };
+use domain::dto::person::Person;
 use domain::dto::team::TeamRole;
 use domain::dto::workspace::Membership;
 use domain::entities::{
@@ -65,6 +66,7 @@ use crate::attachment_service;
 use crate::flag_cipher::{CipherError, FlagKeys};
 use crate::note_service;
 use crate::object_purge_service::{self, ObjectsToPurge};
+use crate::people;
 use crate::quotas::MAX_TAGS_PER_CHALLENGE;
 use crate::storage_service::ObjectStore;
 use crate::tag_service::{self, TagSetError};
@@ -338,20 +340,28 @@ pub(crate) async fn readable_challenge(
     Ok((workspace, challenge))
 }
 
-/// Who is assigned, in the order they were.
+/// Who is assigned and still has access, in the order they were.
+///
+/// Losing one's access leaves the row where it is, so that whoever comes back
+/// finds their assignments. It is only not shown: a workspace does not name
+/// who is no longer there as working in it.
 async fn load_assignees<C: ConnectionTrait>(
     conn: &C,
+    workspace: &workspaces::Model,
     challenge_id: Uuid,
-) -> Result<Vec<ChallengeAssignee>, DbErr> {
+) -> Result<Vec<ChallengeAssignee>, ChallengeError> {
     let rows = challenge_assignments::Entity::find()
         .filter(challenge_assignments::Column::ChallengeId.eq(challenge_id))
         .find_also_related(users::Entity)
         .order_by_asc(challenge_assignments::Column::AssignedAt)
         .all(conn)
         .await?;
+    let assigned = rows.iter().map(|(assignment, _)| assignment.user_id);
+    let present = permissions_service::with_access(conn, workspace, assigned).await?;
 
     Ok(rows
         .into_iter()
+        .filter(|(assignment, _)| present.contains(&assignment.user_id))
         .filter_map(|(assignment, user)| {
             user.map(|user| ChallengeAssignee {
                 user_id: user.id,
@@ -385,6 +395,8 @@ async fn load_tags<C: ConnectionTrait>(
 
 /// What a challenge's response needs beside its row.
 struct Relations {
+    /// The creator and the solver.
+    people: HashMap<Uuid, Person>,
     assignees: Vec<ChallengeAssignee>,
     tags: Vec<tags::Model>,
     note_count: u64,
@@ -393,13 +405,15 @@ struct Relations {
 
 async fn load_relations<C: ConnectionTrait>(
     conn: &C,
+    workspace: &workspaces::Model,
     challenge: &challenges::Model,
-) -> Result<Relations, DbErr> {
+) -> Result<Relations, ChallengeError> {
     let one = std::slice::from_ref(challenge);
     let notes = note_service::count_notes(conn, one).await?;
     let attachments = attachment_service::count_attachments(conn, one).await?;
     Ok(Relations {
-        assignees: load_assignees(conn, challenge.id).await?,
+        people: people::load(conn, [challenge.created_by, challenge.solved_by]).await?,
+        assignees: load_assignees(conn, workspace, challenge.id).await?,
         tags: load_tags(conn, challenge.id).await?,
         note_count: notes.get(&challenge.id).copied().unwrap_or_default(),
         attachment_count: attachments.get(&challenge.id).copied().unwrap_or_default(),
@@ -413,6 +427,7 @@ fn respond(
 ) -> Result<ChallengeResponse, ChallengeError> {
     let id = model.id;
     let Relations {
+        people,
         assignees,
         tags,
         note_count,
@@ -421,6 +436,7 @@ fn respond(
     ChallengeResponse::try_from_model(
         model,
         workspace,
+        &people,
         assignees,
         tags,
         note_count,
@@ -578,8 +594,10 @@ pub async fn create_challenge(
     )
     .await?;
 
+    let people = people::load(&txn, [created.created_by]).await?;
     txn.commit().await?;
     let nothing_yet = Relations {
+        people,
         assignees: Vec::new(),
         tags: Vec::new(),
         note_count: 0,
@@ -596,7 +614,7 @@ pub async fn get_challenge(
     slug: &str,
 ) -> Result<ChallengeResponse, ChallengeError> {
     let (workspace, challenge) = readable_challenge(db, workspace_id, actor_id, slug).await?;
-    let relations = load_relations(db, &challenge).await?;
+    let relations = load_relations(db, &workspace, &challenge).await?;
     respond(challenge, &workspace, relations)
 }
 
@@ -683,7 +701,7 @@ pub async fn update_challenge(
         updated
     };
 
-    let relations = load_relations(&txn, &challenge).await?;
+    let relations = load_relations(&txn, &writer.workspace, &challenge).await?;
     txn.commit().await?;
     respond(challenge, &writer.workspace, relations)
 }
@@ -808,7 +826,7 @@ pub async fn set_status(
         updated
     };
 
-    let relations = load_relations(&txn, &challenge).await?;
+    let relations = load_relations(&txn, &writer.workspace, &challenge).await?;
     txn.commit().await?;
     respond(challenge, &writer.workspace, relations)
 }
@@ -863,7 +881,7 @@ pub async fn solve_challenge(
     )
     .await?;
 
-    let relations = load_relations(&txn, &solved).await?;
+    let relations = load_relations(&txn, &writer.workspace, &solved).await?;
     txn.commit().await?;
     respond(solved, &writer.workspace, relations)
 }
@@ -927,7 +945,7 @@ pub async fn set_flag(
         updated
     };
 
-    let relations = load_relations(&txn, &challenge).await?;
+    let relations = load_relations(&txn, &writer.workspace, &challenge).await?;
     txn.commit().await?;
     respond(challenge, &writer.workspace, relations)
 }
@@ -978,7 +996,7 @@ pub async fn unsolve_challenge(
     )
     .await?;
 
-    let relations = load_relations(&txn, &unsolved).await?;
+    let relations = load_relations(&txn, &writer.workspace, &unsolved).await?;
     txn.commit().await?;
     respond(unsolved, &writer.workspace, relations)
 }
@@ -1037,7 +1055,7 @@ pub async fn assign(
         .await?;
     }
 
-    let relations = load_relations(&txn, &challenge).await?;
+    let relations = load_relations(&txn, &writer.workspace, &challenge).await?;
     txn.commit().await?;
     respond(challenge, &writer.workspace, relations)
 }
@@ -1075,7 +1093,7 @@ pub async fn unassign(
         .await?;
     }
 
-    let relations = load_relations(&txn, &challenge).await?;
+    let relations = load_relations(&txn, &writer.workspace, &challenge).await?;
     txn.commit().await?;
     respond(challenge, &writer.workspace, relations)
 }
@@ -1154,7 +1172,7 @@ pub async fn set_tags(
         updated
     };
 
-    let relations = load_relations(&txn, &challenge).await?;
+    let relations = load_relations(&txn, &writer.workspace, &challenge).await?;
     txn.commit().await?;
     respond(challenge, &writer.workspace, relations)
 }

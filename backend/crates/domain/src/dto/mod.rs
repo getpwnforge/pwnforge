@@ -9,6 +9,7 @@ pub mod instance;
 pub mod invitation;
 pub mod legal;
 pub mod note;
+pub mod person;
 pub mod setup;
 pub mod tag;
 pub mod team;

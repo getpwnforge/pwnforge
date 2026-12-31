@@ -28,11 +28,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use domain::dto::note::{
-    CreateNoteInput, NoteAuthor, NoteHead, NoteResponse, NoteSummary, UpdateNoteInput,
-};
+use domain::dto::note::{CreateNoteInput, NoteHead, NoteResponse, NoteSummary, UpdateNoteInput};
 use domain::dto::team::TeamRole;
-use domain::entities::{challenge_note_tags, challenge_notes, challenges, tags, users, workspaces};
+use domain::entities::{challenge_note_tags, challenge_notes, challenges, tags, workspaces};
 use domain::text::normalize_display_name;
 use sea_orm::sea_query::{Expr, Func};
 use sea_orm::{
@@ -44,6 +42,7 @@ use uuid::Uuid;
 
 use crate::activity_service::{self, ActivityEvent};
 use crate::challenge_service::{self, ChallengeError, Scope};
+use crate::people;
 use crate::quotas::{MAX_NOTES_PER_CHALLENGE, MAX_TAGS_PER_NOTE};
 use crate::revision::{self, RevisionError};
 use crate::tag_service::{self, TagSetError};
@@ -170,24 +169,6 @@ pub(crate) async fn note_authors(
         .await
 }
 
-/// The authors of these notes, by id. One whose account is gone is absent.
-async fn load_authors<C: ConnectionTrait>(
-    conn: &C,
-    author_ids: impl IntoIterator<Item = Option<Uuid>>,
-) -> Result<HashMap<Uuid, NoteAuthor>, DbErr> {
-    let ids: BTreeSet<Uuid> = author_ids.into_iter().flatten().collect();
-    if ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    Ok(users::Entity::find()
-        .filter(users::Column::Id.is_in(ids))
-        .all(conn)
-        .await?
-        .into_iter()
-        .map(|user| (user.id, user.into()))
-        .collect())
-}
-
 /// The tags each of these notes carries, by slug; one that has none is absent.
 /// Not filtered by workspace: a tag of another one is refused by the response,
 /// not left out in silence.
@@ -220,7 +201,7 @@ async fn respond<C: ConnectionTrait>(
     workspace: &workspaces::Model,
 ) -> Result<NoteResponse, NoteError> {
     let id = note.id;
-    let authors = load_authors(conn, [note.author_id]).await?;
+    let authors = people::load(conn, [note.author_id]).await?;
     let tags = load_tags(conn, [id]).await?.remove(&id).unwrap_or_default();
     NoteResponse::try_from_model(note, challenge, workspace, &authors, tags)
         .ok_or(NoteError::DataIntegrity(id))
@@ -278,7 +259,7 @@ pub async fn list_notes(
         .all(db)
         .await?;
 
-    let authors = load_authors(db, heads.iter().map(|head| head.author_id)).await?;
+    let authors = people::load(db, heads.iter().map(|head| head.author_id)).await?;
     let mut tags = load_tags(db, heads.iter().map(|head| head.id)).await?;
     heads
         .into_iter()

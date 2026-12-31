@@ -1093,23 +1093,7 @@ export interface components {
             sha256: string;
             /** Format: int64 */
             size_bytes: number;
-            uploader?: components["schemas"]["AttachmentUploader"] | null;
-        };
-        /**
-         * @description Who sent a file, shown even once they left the workspace. Same contract as
-         *     `ChallengeAssignee` for the person.
-         */
-        AttachmentUploader: {
-            /**
-             * Format: uuid
-             * @description Under `/api/v1/avatars/users/{user_id}/{avatar_version}/64.webp`.
-             */
-            avatar_version?: string | null;
-            first_name: string;
-            handle: string;
-            last_name: string;
-            /** Format: uuid */
-            user_id: string;
+            uploader?: components["schemas"]["Person"] | null;
         };
         /**
          * @description Why a cancelled invitation was cancelled.
@@ -1434,6 +1418,23 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             username: string;
+        };
+        /**
+         * @description Someone who did something in a workspace: wrote a note, sent a file, created
+         *     or solved a challenge. Shown even once they left it, which is why they are
+         *     named here: the list of members no longer has them.
+         */
+        Person: {
+            /**
+             * Format: uuid
+             * @description Under `/api/v1/avatars/users/{user_id}/{avatar_version}/64.webp`.
+             */
+            avatar_version?: string | null;
+            first_name: string;
+            handle: string;
+            last_name: string;
+            /** Format: uuid */
+            user_id: string;
         };
         /** @enum {string} */
         Platform: "htb" | "thm" | "root_me" | "ctftime" | "other";

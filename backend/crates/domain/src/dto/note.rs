@@ -9,8 +9,9 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 use validator::Validate;
 
+use crate::dto::person::Person;
 use crate::dto::tag::TagResponse;
-use crate::entities::{challenge_notes, challenges, tags, users, workspaces};
+use crate::entities::{challenge_notes, challenges, tags, workspaces};
 use crate::text::no_nul;
 
 // Nothing here that holds a title or a body has a `Debug`: a flag may be
@@ -91,30 +92,6 @@ pub struct UpdateNoteInput {
     pub body: Option<String>,
 }
 
-/// Who wrote a note, shown even once they left the workspace. Same contract
-/// as `ChallengeAssignee` for the person.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct NoteAuthor {
-    pub user_id: Uuid,
-    pub handle: String,
-    pub first_name: String,
-    pub last_name: String,
-    /// Under `/api/v1/avatars/users/{user_id}/{avatar_version}/64.webp`.
-    pub avatar_version: Option<Uuid>,
-}
-
-impl From<users::Model> for NoteAuthor {
-    fn from(user: users::Model) -> Self {
-        Self {
-            user_id: user.id,
-            handle: user.username,
-            first_name: user.first_name.unwrap_or_default(),
-            last_name: user.last_name.unwrap_or_default(),
-            avatar_version: user.avatar_version,
-        }
-    }
-}
-
 /// A note as a list shows it: the start of its body, never the whole.
 #[derive(Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct NoteSummary {
@@ -127,7 +104,7 @@ pub struct NoteSummary {
     /// Whether the body goes on after the excerpt.
     pub excerpt_truncated: bool,
     /// `null` once the author's account is gone.
-    pub author: Option<NoteAuthor>,
+    pub author: Option<Person>,
     /// By slug.
     pub tags: Vec<TagResponse>,
     pub revision: i32,
@@ -144,7 +121,7 @@ pub struct NoteResponse {
     /// Markdown as it was written: whoever renders it sanitises it.
     pub body: String,
     /// `null` once the author's account is gone.
-    pub author: Option<NoteAuthor>,
+    pub author: Option<Person>,
     /// By slug.
     pub tags: Vec<TagResponse>,
     /// To send back with a change. Moves with the title, the kind and the
@@ -198,7 +175,7 @@ impl NoteSummary {
         head: NoteHead,
         challenge: &challenges::Model,
         workspace: &workspaces::Model,
-        authors: &HashMap<Uuid, NoteAuthor>,
+        authors: &HashMap<Uuid, Person>,
         tags: Vec<tags::Model>,
     ) -> Option<Self> {
         let NoteHead {
@@ -239,7 +216,7 @@ impl NoteResponse {
         model: challenge_notes::Model,
         challenge: &challenges::Model,
         workspace: &workspaces::Model,
-        authors: &HashMap<Uuid, NoteAuthor>,
+        authors: &HashMap<Uuid, Person>,
         tags: Vec<tags::Model>,
     ) -> Option<Self> {
         // Exhaustive on purpose, as for a challenge: a new column has to be
@@ -469,7 +446,7 @@ mod tests {
         let here = workspace();
         let own = challenge(&here);
         let note = note(&own);
-        let named = |user_id| NoteAuthor {
+        let named = |user_id| Person {
             user_id,
             handle: "ada".to_owned(),
             first_name: String::new(),
@@ -478,7 +455,7 @@ mod tests {
         };
         let someone = Uuid::now_v7();
         let mut authors = HashMap::from([(someone, named(someone))]);
-        let shown = |authors: &HashMap<Uuid, NoteAuthor>| {
+        let shown = |authors: &HashMap<Uuid, Person>| {
             NoteResponse::try_from_model(note.clone(), &own, &here, authors, Vec::new())
                 .expect("the note converts")
                 .author

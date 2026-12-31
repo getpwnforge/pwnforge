@@ -5,31 +5,8 @@ use serde::Serialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::entities::{challenge_attachments, users};
-
-/// Who sent a file, shown even once they left the workspace. Same contract as
-/// `ChallengeAssignee` for the person.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct AttachmentUploader {
-    pub user_id: Uuid,
-    pub handle: String,
-    pub first_name: String,
-    pub last_name: String,
-    /// Under `/api/v1/avatars/users/{user_id}/{avatar_version}/64.webp`.
-    pub avatar_version: Option<Uuid>,
-}
-
-impl From<users::Model> for AttachmentUploader {
-    fn from(user: users::Model) -> Self {
-        Self {
-            user_id: user.id,
-            handle: user.username,
-            first_name: user.first_name.unwrap_or_default(),
-            last_name: user.last_name.unwrap_or_default(),
-            avatar_version: user.avatar_version,
-        }
-    }
-}
+use crate::dto::person::Person;
+use crate::entities::challenge_attachments;
 
 /// A file attached to a challenge.
 ///
@@ -49,12 +26,12 @@ pub struct AttachmentResponse {
     /// Lowercase hexadecimal, of the bytes the server received.
     pub sha256: String,
     /// `null` once the account of whoever sent it is gone.
-    pub uploader: Option<AttachmentUploader>,
+    pub uploader: Option<Person>,
     pub created_at: DateTime<Utc>,
 }
 
 impl AttachmentResponse {
-    pub fn new(model: challenge_attachments::Model, uploader: Option<AttachmentUploader>) -> Self {
+    pub fn new(model: challenge_attachments::Model, uploader: Option<Person>) -> Self {
         // Exhaustive on purpose: a column added to the table stops this from
         // compiling until someone decides whether it may be shown.
         let challenge_attachments::Model {

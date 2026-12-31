@@ -1,11 +1,14 @@
 // crates/domain/src/dto/challenge.rs
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 use validator::Validate;
 
+use crate::dto::person::Person;
 use crate::dto::tag::TagResponse;
 use crate::entities::{challenges, tags, workspaces};
 use crate::flag::FlagInput;
@@ -186,8 +189,8 @@ pub struct SetFlagInput {
     pub flag: Option<FlagInput>,
 }
 
-/// Someone assigned to a challenge. Same contract as `EffectiveMember` for
-/// the person.
+/// Someone assigned to a challenge, who still has access to its workspace.
+/// Same contract as `EffectiveMember` for the person.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ChallengeAssignee {
     pub user_id: Uuid,
@@ -216,9 +219,9 @@ pub struct ChallengeResponse {
     pub points: i32,
     pub status: ChallengeStatus,
     /// `null` once the creator's account is gone.
-    pub created_by: Option<Uuid>,
+    pub created_by: Option<Person>,
     /// `null` until solved, and once the solver's account is gone.
-    pub solved_by: Option<Uuid>,
+    pub solved_by: Option<Person>,
     pub solved_at: Option<DateTime<Utc>>,
     /// Whole seconds from creation to solve, rounded as the generated column
     /// `challenges.time_to_solve_secs` rounds them. `null` when unsolved, and
@@ -230,6 +233,8 @@ pub struct ChallengeResponse {
     /// Whether a flag was kept with the solve. Reading it is another request,
     /// which leaves a trace.
     pub has_flag: bool,
+    /// In the order they were assigned. Whoever lost their access is left out,
+    /// and comes back with it.
     pub assignees: Vec<ChallengeAssignee>,
     /// By slug.
     pub tags: Vec<TagResponse>,
@@ -247,11 +252,15 @@ impl ChallengeResponse {
     /// there (see `TagResponse::all_of`); the caller turns each into a data
     /// integrity error.
     ///
+    /// The creator and the solver are looked up in `people` by the challenge's
+    /// own columns, so neither can be shown as someone else.
+    ///
     /// The workspace is taken whole rather than its `ends_at`, so the upsolve
     /// cannot be judged against some other instant.
     pub fn try_from_model(
         model: challenges::Model,
         workspace: &workspaces::Model,
+        people: &HashMap<Uuid, Person>,
         assignees: Vec<ChallengeAssignee>,
         tags: Vec<tags::Model>,
         note_count: u64,
@@ -292,6 +301,8 @@ impl ChallengeResponse {
         let created_at: DateTime<Utc> = created_at.into();
         let solved_at: Option<DateTime<Utc>> = solved_at.map(Into::into);
 
+        let person = |id: Option<Uuid>| id.and_then(|id| people.get(&id).cloned());
+
         Some(Self {
             id,
             slug,
@@ -303,8 +314,8 @@ impl ChallengeResponse {
             difficulty,
             points,
             status,
-            created_by,
-            solved_by,
+            created_by: person(created_by),
+            solved_by: person(solved_by),
             solved_at,
             time_to_solve_secs: solved_at.and_then(|solved| time_to_solve_secs(created_at, solved)),
             is_upsolve: is_upsolve(solved_at, ends_at),
@@ -418,6 +429,7 @@ mod tests {
             let response = ChallengeResponse::try_from_model(
                 model,
                 &workspace(None),
+                &HashMap::new(),
                 Vec::new(),
                 Vec::new(),
                 0,
@@ -501,6 +513,7 @@ mod tests {
             ChallengeResponse::try_from_model(
                 corrupt,
                 &workspace(None),
+                &HashMap::new(),
                 Vec::new(),
                 Vec::new(),
                 0,
@@ -517,7 +530,15 @@ mod tests {
         let mut elsewhere = workspace(None);
         elsewhere.id = Uuid::now_v7();
         assert_eq!(
-            ChallengeResponse::try_from_model(model(), &elsewhere, Vec::new(), Vec::new(), 0, 0),
+            ChallengeResponse::try_from_model(
+                model(),
+                &elsewhere,
+                &HashMap::new(),
+                Vec::new(),
+                Vec::new(),
+                0,
+                0
+            ),
             None,
             "a challenge of another workspace does not convert"
         );
@@ -525,6 +546,7 @@ mod tests {
         let response = ChallengeResponse::try_from_model(
             model(),
             &workspace(Some(ended)),
+            &HashMap::new(),
             Vec::new(),
             Vec::new(),
             0,
@@ -535,6 +557,42 @@ mod tests {
             response.is_upsolve,
             "solved an hour in, after an end at 30 minutes"
         );
+    }
+
+    /// The creator is the challenge's and so is the solver, whoever else is in
+    /// the map; none is shown once the account is gone.
+    #[test]
+    fn a_challenge_names_who_created_and_who_solved_it() {
+        let named = |user_id| Person {
+            user_id,
+            handle: format!("u-{user_id}"),
+            first_name: String::new(),
+            last_name: String::new(),
+            avatar_version: None,
+        };
+        let [creator, solver, someone] = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
+        let shown = |ids: &[Uuid]| {
+            let people = ids.iter().map(|id| (*id, named(*id))).collect();
+            let mut model = model();
+            model.created_by = Some(creator);
+            model.solved_by = Some(solver);
+            let response = ChallengeResponse::try_from_model(
+                model,
+                &workspace(None),
+                &people,
+                Vec::new(),
+                Vec::new(),
+                0,
+                0,
+            )
+            .expect("converts");
+            (response.created_by, response.solved_by)
+        };
+        assert_eq!(
+            shown(&[someone, solver, creator]),
+            (Some(named(creator)), Some(named(solver)))
+        );
+        assert_eq!(shown(&[someone]), (None, None));
     }
 
     /// A tag of the workspace and a system one are shown, in the order given;
@@ -553,6 +611,7 @@ mod tests {
         let shown = ChallengeResponse::try_from_model(
             model(),
             &here,
+            &HashMap::new(),
             Vec::new(),
             vec![own.clone(), system.clone()],
             0,
@@ -563,7 +622,15 @@ mod tests {
 
         let foreign = tag(Some(Uuid::now_v7()), "theirs");
         assert_eq!(
-            ChallengeResponse::try_from_model(model(), &here, Vec::new(), vec![own, foreign], 0, 0),
+            ChallengeResponse::try_from_model(
+                model(),
+                &here,
+                &HashMap::new(),
+                Vec::new(),
+                vec![own, foreign],
+                0,
+                0
+            ),
             None
         );
     }

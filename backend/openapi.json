@@ -5560,46 +5560,13 @@
           "uploader": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/AttachmentUploader",
+                "$ref": "#/components/schemas/Person",
                 "description": "`null` once the account of whoever sent it is gone."
               },
               {
                 "type": "null"
               }
             ]
-          }
-        }
-      },
-      "AttachmentUploader": {
-        "type": "object",
-        "description": "Who sent a file, shown even once they left the workspace. Same contract as\n`ChallengeAssignee` for the person.",
-        "required": [
-          "user_id",
-          "handle",
-          "first_name",
-          "last_name"
-        ],
-        "properties": {
-          "avatar_version": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uuid",
-            "description": "Under `/api/v1/avatars/users/{user_id}/{avatar_version}/64.webp`."
-          },
-          "first_name": {
-            "type": "string"
-          },
-          "handle": {
-            "type": "string"
-          },
-          "last_name": {
-            "type": "string"
-          },
-          "user_id": {
-            "type": "string",
-            "format": "uuid"
           }
         }
       },
@@ -6354,6 +6321,39 @@
           },
           "username": {
             "type": "string"
+          }
+        }
+      },
+      "Person": {
+        "type": "object",
+        "description": "Someone who did something in a workspace: wrote a note, sent a file, created\nor solved a challenge. Shown even once they left it, which is why they are\nnamed here: the list of members no longer has them.",
+        "required": [
+          "user_id",
+          "handle",
+          "first_name",
+          "last_name"
+        ],
+        "properties": {
+          "avatar_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Under `/api/v1/avatars/users/{user_id}/{avatar_version}/64.webp`."
+          },
+          "first_name": {
+            "type": "string"
+          },
+          "handle": {
+            "type": "string"
+          },
+          "last_name": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },

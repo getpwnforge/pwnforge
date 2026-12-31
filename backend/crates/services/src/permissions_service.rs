@@ -4,6 +4,7 @@ use domain::dto::workspace::{Membership, RoleSource};
 use domain::entities::{team_members, workspace_members, workspaces};
 
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter};
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use uuid::Uuid;
 
@@ -67,6 +68,52 @@ pub async fn effective_role<C: ConnectionTrait>(
         .map(|tm| TeamRole::from_str(&tm.role).unwrap_or(TeamRole::Viewer));
 
     Ok(resolve(workspace, user_id, row.as_ref(), team_role).membership)
+}
+
+/// Which of `users` have access to `workspace`, whatever their role: in two
+/// queries at most, then `resolve` for each.
+///
+/// For what names people a reader may only see while they are there, the
+/// assignees of a challenge for one.
+pub async fn with_access<C: ConnectionTrait>(
+    db: &C,
+    workspace: &workspaces::Model,
+    users: impl IntoIterator<Item = Uuid>,
+) -> Result<HashSet<Uuid>, PermissionsError> {
+    let mut users: HashSet<Uuid> = users.into_iter().collect();
+    let mut rows = HashMap::new();
+    let mut team_roles = HashMap::new();
+    if let Some(team_id) = workspace.team_id
+        && !users.is_empty()
+    {
+        rows = workspace_members::Entity::find()
+            .filter(workspace_members::Column::WorkspaceId.eq(workspace.id))
+            .filter(workspace_members::Column::UserId.is_in(users.iter().copied()))
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|row| (row.user_id, row))
+            .collect();
+        team_roles = team_members::Entity::find()
+            .filter(team_members::Column::TeamId.eq(team_id))
+            .filter(team_members::Column::UserId.is_in(users.iter().copied()))
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|tm| {
+                let role = TeamRole::from_str(&tm.role).unwrap_or(TeamRole::Viewer);
+                (tm.user_id, role)
+            })
+            .collect();
+    }
+
+    users.retain(|user| {
+        let team_role = team_roles.get(user).copied();
+        resolve(workspace, *user, rows.get(user), team_role)
+            .membership
+            .satisfies(TeamRole::Viewer)
+    });
+    Ok(users)
 }
 
 /// The rule `effective_role` applies, on rows already read: `row` is the

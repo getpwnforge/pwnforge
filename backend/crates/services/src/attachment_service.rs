@@ -35,12 +35,12 @@
 //! Neither a name nor a byte of a file goes anywhere but the row, the object
 //! and the response: not to the feed, not to an error, not to a log line.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use bytes::Bytes;
-use domain::dto::attachment::{AttachmentResponse, AttachmentUploader};
+use domain::dto::attachment::AttachmentResponse;
 use domain::dto::team::TeamRole;
-use domain::entities::{challenge_attachments, challenges, object_purge_queue, users};
+use domain::entities::{challenge_attachments, challenges, object_purge_queue};
 use domain::filename::{Filename, InvalidFilename};
 use http_body::Body;
 use sea_orm::sea_query::{Alias, Expr, ExprTrait, Func, Query, SelectStatement};
@@ -57,6 +57,7 @@ use crate::challenge_service::{self, ChallengeError, Scope};
 use crate::config::AttachmentQuotas;
 use crate::log_error::brief;
 use crate::object_purge_service::{self, ObjectsToPurge, UploadReservation};
+use crate::people;
 use crate::storage_service::{Bucket, ObjectStore, StorageError, attachment_key};
 use crate::suspension_cache;
 use crate::transfer::{self, ChannelBody, Pace, Received, TransferError};
@@ -396,7 +397,7 @@ impl Upload {
         )
         .await?;
 
-        let uploader = load_uploaders(&txn, [attachment.uploader_id])
+        let uploader = people::load(&txn, [attachment.uploader_id])
             .await?
             .remove(&self.actor_id);
         txn.commit().await?;
@@ -446,24 +447,6 @@ pub(crate) async fn attachment_uploaders(
         .await
 }
 
-/// Who sent these files, by id. One whose account is gone is absent.
-async fn load_uploaders<C: ConnectionTrait>(
-    conn: &C,
-    uploader_ids: impl IntoIterator<Item = Option<Uuid>>,
-) -> Result<HashMap<Uuid, AttachmentUploader>, DbErr> {
-    let ids: BTreeSet<Uuid> = uploader_ids.into_iter().flatten().collect();
-    if ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    Ok(users::Entity::find()
-        .filter(users::Column::Id.is_in(ids))
-        .all(conn)
-        .await?
-        .into_iter()
-        .map(|user| (user.id, user.into()))
-        .collect())
-}
-
 /// The file of that id on `challenge`. Asked for in one query with its
 /// challenge and its workspace, so that a file of anything else is no
 /// different from an unknown one.
@@ -498,7 +481,7 @@ pub async fn list_attachments(
         .order_by_desc(Column::Id)
         .all(db)
         .await?;
-    let uploaders = load_uploaders(db, attachments.iter().map(|file| file.uploader_id)).await?;
+    let uploaders = people::load(db, attachments.iter().map(|file| file.uploader_id)).await?;
     Ok(attachments
         .into_iter()
         .map(|file| {

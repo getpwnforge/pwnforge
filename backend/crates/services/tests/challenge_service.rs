@@ -25,8 +25,8 @@ use migration::MigratorTrait;
 use sea_orm::sea_query::{LockBehavior, LockType, OnConflict};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Unchanged, ColumnTrait, ConnectionTrait, DatabaseConnection,
-    DatabaseTransaction, DbBackend, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
-    Statement, TransactionTrait,
+    DatabaseTransaction, DbBackend, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    QuerySelect, Set, Statement, TransactionTrait,
 };
 use serde_json::{Value, json};
 use services::activity_service::{self, ActivityEvent};
@@ -321,6 +321,14 @@ async fn set_flag(
 ) -> Result<ChallengeResponse, ChallengeError> {
     let flag = flag.and_then(typed);
     challenge::set_flag(db, &flag_keys(), workspace, actor, slug, flag).await
+}
+
+fn solver(challenge: &ChallengeResponse) -> Option<Uuid> {
+    challenge.solved_by.as_ref().map(|person| person.user_id)
+}
+
+fn assigned(challenge: &ChallengeResponse) -> Vec<Uuid> {
+    challenge.assignees.iter().map(|a| a.user_id).collect()
 }
 
 async fn row(db: &DatabaseConnection, challenge: Uuid) -> challenges::Model {
@@ -932,7 +940,7 @@ async fn unsolve_needs_member_before_the_state_and_the_solver() {
     let read = challenge::get_challenge(&db, w.workspace, w.member, &solved.slug)
         .await
         .expect("a viewer still reads");
-    assert_eq!(read.solved_by, Some(w.member), "the solve stands");
+    assert_eq!(solver(&read), Some(w.member), "the solve stands");
 }
 
 /// On an archived workspace every write is refused and reads go on.
@@ -1357,7 +1365,7 @@ async fn solving_twice_keeps_the_first_solver() {
     let read = challenge::get_challenge(&db, w.workspace, w.member, &made.slug)
         .await
         .expect("read");
-    assert_eq!(read.solved_by, Some(w.member));
+    assert_eq!(solver(&read), Some(w.member));
     assert_eq!(read.solved_at, first.solved_at);
 }
 
@@ -2239,8 +2247,7 @@ async fn only_someone_who_can_write_can_be_assigned() {
     let twice = challenge::assign(&db, ws, by, slug, w.member)
         .await
         .expect("again");
-    let assigned: Vec<Uuid> = twice.assignees.iter().map(|a| a.user_id).collect();
-    assert_eq!(assigned, [w.guest_member, w.member]);
+    assert_eq!(assigned(&twice), [w.guest_member, w.member]);
     let feed = events(&db, made.id).await;
     assert_eq!(
         kinds(&feed),
@@ -2250,6 +2257,126 @@ async fn only_someone_who_can_write_can_be_assigned() {
             "challenge.assigned"
         ]
     );
+}
+
+/// An assignee is shown as long as they have access, by the rule every route
+/// applies, on a read as on the answer of a write. Their row stays, so they are
+/// back in their place with their access.
+#[tokio::test]
+async fn an_assignee_is_shown_while_they_have_access() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let (ws, by) = (w.workspace, w.captain);
+    let made = create(&db, ws, by, "Assigned").await;
+    let everyone = [w.member, w.member2, w.guest_member, w.admin];
+    for target in everyone {
+        challenge::assign(&db, ws, by, &made.slug, target)
+            .await
+            .expect("assigned");
+    }
+    let shown = async |expected: &[Uuid], what: &str| {
+        let read = challenge::get_challenge(&db, ws, w.viewer, &made.slug)
+            .await
+            .expect("readable");
+        assert_eq!(assigned(&read), expected, "{what}, read");
+        let written = challenge::set_status(&db, ws, by, &made.slug, OpenStatus::Todo)
+            .await
+            .expect("writable");
+        assert_eq!(assigned(&written), expected, "{what}, written");
+    };
+    shown(&everyone, "all here").await;
+
+    // Excluded, a guest removed, a member who left the team.
+    member_row(&db, ws, w.member2, Membership::Excluded.as_str(), false).await;
+    workspace_members::Entity::delete_by_id((ws, w.guest_member))
+        .exec(&db)
+        .await
+        .expect("the guest leaves");
+    let team = workspaces::Entity::find_by_id(ws)
+        .one(&db)
+        .await
+        .expect("the workspace reads")
+        .and_then(|workspace| workspace.team_id)
+        .expect("a team workspace");
+    team_members::Entity::delete_by_id((team, w.admin))
+        .exec(&db)
+        .await
+        .expect("the admin leaves the team");
+    shown(&[w.member], "three gone").await;
+
+    // Less of a role, or a suspended account, is still someone there.
+    member_row(&db, ws, w.member, "viewer", false).await;
+    users::ActiveModel {
+        id: Set(w.member),
+        suspended_at: Set(Some(Utc::now().into())),
+        ..Default::default()
+    }
+    .update(&db)
+    .await
+    .expect("suspended");
+    shown(&[w.member], "a viewer").await;
+
+    workspace_members::Entity::delete_by_id((ws, w.member2))
+        .exec(&db)
+        .await
+        .expect("the exclusion is lifted");
+    shown(&[w.member, w.member2], "one back").await;
+
+    // Nobody but the owner of a solo workspace.
+    let solo = create(&db, w.solo, w.owner, "Alone").await;
+    let own = challenge::assign(&db, w.solo, w.owner, &solo.slug, w.owner)
+        .await
+        .expect("assigned");
+    assert_eq!(assigned(&own), [w.owner]);
+}
+
+/// The creator and the solver keep their name once they have left: the list of
+/// members no longer has it. Nobody is named once the account is gone.
+#[tokio::test]
+async fn a_creator_and_a_solver_keep_their_name_once_gone() {
+    let db = connect().await;
+    let w = world(&db, Settings::default()).await;
+    let made = create(&db, w.workspace, w.member, "Named").await;
+    let name = async |id: Uuid| {
+        users::Entity::find_by_id(id)
+            .one(&db)
+            .await
+            .expect("the account reads")
+            .expect("it exists")
+            .username
+    };
+    assert_eq!(
+        made.created_by.map(|person| person.handle),
+        Some(name(w.member).await)
+    );
+    solve(&db, w.workspace, w.member2, &made.slug)
+        .await
+        .expect("solved");
+    for gone in [w.member, w.member2] {
+        member_row(&db, w.workspace, gone, Membership::Excluded.as_str(), false).await;
+    }
+    let read = async || {
+        challenge::get_challenge(&db, w.workspace, w.viewer, &made.slug)
+            .await
+            .expect("readable")
+    };
+    let shown = read().await;
+    assert_eq!(
+        shown.created_by.map(|person| person.handle),
+        Some(name(w.member).await)
+    );
+    assert_eq!(
+        shown.solved_by.map(|person| person.handle),
+        Some(name(w.member2).await)
+    );
+
+    users::Entity::delete_by_id(w.member)
+        .exec(&db)
+        .await
+        .expect("the account goes");
+    let shown = read().await;
+    assert_eq!(shown.created_by, None);
+    assert_eq!(solver(&shown), Some(w.member2));
 }
 
 /// Someone excluded after being assigned can still be unassigned.
@@ -2274,6 +2401,12 @@ async fn unassign_works_for_someone_excluded_since() {
         .await
         .expect("an excluded assignee is still removable");
     assert!(removed.assignees.is_empty());
+    let left = challenge_assignments::Entity::find()
+        .filter(challenge_assignments::Column::ChallengeId.eq(made.id))
+        .count(&db)
+        .await
+        .expect("countable");
+    assert_eq!(left, 0, "gone, and not only hidden");
     challenge::unassign(&db, w.workspace, w.member, &made.slug, w.member2)
         .await
         .expect("removing nobody is a no-op");
