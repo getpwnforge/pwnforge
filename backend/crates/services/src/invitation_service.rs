@@ -5,8 +5,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::redis_link::RedisLink;
 use chrono::{DateTime, Utc};
-use redis::aio::ConnectionManager;
 use sea_orm::sea_query::{Expr, Query, SelectStatement};
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, DbErr, EntityTrait, ExprTrait, QueryFilter,
@@ -200,7 +200,7 @@ pub struct InvitationMail<'a> {
 /// limiter nothing bounds how much mail one address receives, so no mail
 /// goes out. Neither the address nor the token is logged.
 pub async fn send_mail(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     config: &Config,
     to: &Recipient,
     mail: InvitationMail<'_>,

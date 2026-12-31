@@ -1860,7 +1860,7 @@ mod tests {
         let (team_id, _) = team_with(&db, captain, &[]).await;
         let client =
             redis::Client::open(test_env::redis_url()).expect("the test Redis URL must be valid");
-        let mut redis = redis::aio::ConnectionManager::new(client)
+        let mut redis = services::redis_link::RedisLink::new(client)
             .await
             .expect("a Redis instance must be reachable");
 

@@ -5,18 +5,18 @@
 //!
 //! A real Redis, made to fail on one key: the limiter starts with INCR, and
 //! INCR refuses a key that holds something other than an integer. No closed
-//! port: a `ConnectionManager` connects when it is built, so it cannot be
+//! port: a `RedisLink` connects when it is built, so it cannot be
 //! handed over already broken. The services come from `test_env`.
 
 use domain::dto::contact::ContactRequest;
 use domain::types::ContactCategory;
 use redis::AsyncCommands;
-use redis::aio::ConnectionManager;
 use sea_orm::Database;
 use services::background::BackgroundTasks;
 use services::config::Config;
 use services::contact_service::{self, ContactError};
 use services::rate_limit_service;
+use services::redis_link::RedisLink;
 
 #[path = "common/address.rs"]
 mod address;
@@ -25,11 +25,11 @@ mod config;
 
 use address::{fresh_ip, ip_bucket};
 
-async fn connect_redis() -> ConnectionManager {
+async fn connect_redis() -> RedisLink {
     let url = test_env::redis_url();
     let client = redis::Client::open(url).expect("the test Redis URL must be valid");
 
-    ConnectionManager::new(client)
+    RedisLink::new(client)
         .await
         .expect("a Redis instance must be reachable")
 }

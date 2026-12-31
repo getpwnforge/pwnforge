@@ -16,7 +16,6 @@ use domain::legal::{CURRENT_PRIVACY_VERSION, CURRENT_TERMS_VERSION};
 use domain::types::TokenKind;
 use migration::MigratorTrait;
 use redis::AsyncCommands;
-use redis::aio::ConnectionManager;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use services::audit_service::AuditContext;
 use services::auth_service::{self, AuthError, SignInOrigin};
@@ -24,6 +23,7 @@ use services::avatar_service::{self, AvatarError};
 use services::background::BackgroundTasks;
 use services::instance_service::SETTINGS_ID;
 use services::password_service::{HASHES, PasswordError, hash_password};
+use services::redis_link::RedisLink;
 use services::setup_service::{self, SetupError};
 use services::work_slots::{Permit, WorkSlots};
 use services::{admin_service, auth_token_service, known_device};
@@ -51,9 +51,9 @@ async fn take_all(slots: &'static WorkSlots) -> Vec<Permit> {
     held
 }
 
-async fn redis() -> ConnectionManager {
+async fn redis() -> RedisLink {
     let url = test_env::redis_url();
-    ConnectionManager::new(redis::Client::open(url).expect("a valid Redis URL"))
+    RedisLink::new(redis::Client::open(url).expect("a valid Redis URL"))
         .await
         .expect("a Redis instance must be reachable")
 }

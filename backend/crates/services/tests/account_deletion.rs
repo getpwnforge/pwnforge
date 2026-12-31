@@ -18,7 +18,6 @@ use domain::entities::{
     instance_audit_logs, object_purge_queue, team_members, teams, users, workspaces,
 };
 use migration::MigratorTrait;
-use redis::aio::ConnectionManager;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
     QueryOrder, Set, sea_query::Expr,
@@ -28,6 +27,7 @@ use services::audit_service::AuditContext;
 use services::avatar_service;
 use services::background::Shutdown;
 use services::object_purge_service::{self, RetryOutcome};
+use services::redis_link::RedisLink;
 use services::storage_service::{
     AvatarKind, AvatarSize, Bucket, ObjectStore, S3Store, StorageError, avatar_key, avatar_prefix,
 };
@@ -226,7 +226,7 @@ fn ctx() -> AuditContext {
 async fn delete(db: &DatabaseConnection, user: Uuid, kind: DeletionKind) -> Result<(), AdminError> {
     let client =
         redis::Client::open(test_env::redis_url()).expect("the test Redis URL must be valid");
-    let mut redis = ConnectionManager::new(client)
+    let mut redis = RedisLink::new(client)
         .await
         .expect("a Redis instance must be reachable");
 

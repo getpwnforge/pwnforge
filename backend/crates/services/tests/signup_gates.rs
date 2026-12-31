@@ -14,12 +14,12 @@ use domain::dto::legal::LegalAcceptanceInput;
 use domain::entities::{blocked_emails_domains, instance_settings, users};
 use domain::legal::{CURRENT_PRIVACY_VERSION, CURRENT_TERMS_VERSION};
 use migration::MigratorTrait;
-use redis::aio::ConnectionManager;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, PaginatorTrait, Set};
 use services::auth_service::{self, AuthError};
 use services::background::BackgroundTasks;
 use services::blocked_email_service::{self, BlockedEmailError};
 use services::instance_service::SETTINGS_ID;
+use services::redis_link::RedisLink;
 use uuid::Uuid;
 
 #[path = "common/config.rs"]
@@ -52,7 +52,7 @@ fn registration(tag: &str) -> RegisterRequest {
 async fn register(db: &DatabaseConnection, request: RegisterRequest) -> Result<(), AuthError> {
     let redis =
         redis::Client::open(test_env::redis_url()).expect("the test Redis URL must be valid");
-    let redis = ConnectionManager::new(redis)
+    let redis = RedisLink::new(redis)
         .await
         .expect("a Redis instance must be reachable");
 

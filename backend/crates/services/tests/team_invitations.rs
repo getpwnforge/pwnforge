@@ -19,11 +19,11 @@ use chrono::{Duration, Utc};
 use domain::dto::team::{CreateInvitationRequest, TeamRole};
 use domain::entities::{team_invitations, team_members, teams, user_emails, users};
 use domain::types::TokenKind;
-use redis::aio::ConnectionManager;
 use sea_orm::{
     ActiveModelTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QuerySelect, Set,
     TransactionTrait,
 };
+use services::redis_link::RedisLink;
 use services::team_service::{self, TeamError};
 use services::{auth_service, auth_token_service, token_service};
 use uuid::Uuid;
@@ -517,7 +517,7 @@ async fn a_second_invitation_sent_at_the_same_time_is_refused_as_already_sent() 
         };
         let second = tokio::spawn(async move {
             let client = redis::Client::open(test_env::redis_url()).expect("a valid Redis URL");
-            let mut redis = ConnectionManager::new(client)
+            let mut redis = RedisLink::new(client)
                 .await
                 .expect("a Redis instance must be reachable");
             team_service::create_invitation(

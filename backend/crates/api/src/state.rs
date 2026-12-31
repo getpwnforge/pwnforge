@@ -1,9 +1,9 @@
 // crates/api/src/state.rs
 use jsonwebtoken::{DecodingKey, EncodingKey};
-use redis::aio::ConnectionManager;
 use sea_orm::DatabaseConnection;
 use services::background::BackgroundTasks;
 use services::config::Config;
+use services::redis_link::RedisLink;
 use services::setup_service::BootToken;
 use services::storage_service::ObjectStore;
 use services::transfer_slots::TransferSlots;
@@ -15,7 +15,7 @@ use crate::middleware::workspace::UncountedWrites;
 #[derive(Clone)]
 pub struct AppState {
     pub db: DatabaseConnection,
-    pub redis: ConnectionManager,
+    pub redis: RedisLink,
     pub config: Arc<Config>,
     pub jwt_keys: Arc<JwtKeys>,
     pub setup_token: BootToken,

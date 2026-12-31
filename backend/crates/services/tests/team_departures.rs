@@ -28,7 +28,6 @@ use domain::entities::{
     user_emails, users, workspace_invitations, workspace_members, workspaces,
 };
 use migration::MigratorTrait;
-use redis::aio::ConnectionManager;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
@@ -37,6 +36,7 @@ use sea_orm::{
 use services::admin_service;
 use services::background::Shutdown;
 use services::permissions_service;
+use services::redis_link::RedisLink;
 use services::storage_service::{ObjectStore, S3Store};
 use services::team_service::{self, TeamError, TransferBy};
 use services::token_service::generate_opaque_token;
@@ -157,9 +157,9 @@ async fn fixture(db: &DatabaseConnection, role: TeamRole) -> Fixture {
     }
 }
 
-async fn redis() -> ConnectionManager {
+async fn redis() -> RedisLink {
     let url = test_env::redis_url();
-    ConnectionManager::new(redis::Client::open(url).expect("a valid Redis URL"))
+    RedisLink::new(redis::Client::open(url).expect("a valid Redis URL"))
         .await
         .expect("a Redis instance must be reachable")
 }

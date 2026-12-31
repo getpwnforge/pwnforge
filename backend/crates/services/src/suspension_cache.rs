@@ -13,9 +13,10 @@ use std::collections::HashMap;
 
 use crate::auth_service::{self, AuthError};
 use crate::log_error::brief;
+use crate::redis_link::RedisLink;
 use chrono::Utc;
 use domain::entities::users;
-use redis::{AsyncCommands, ExistenceCheck, SetExpiry, SetOptions, aio::ConnectionManager};
+use redis::{AsyncCommands, ExistenceCheck, SetExpiry, SetOptions};
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, QuerySelect,
     prelude::DateTimeWithTimeZone,
@@ -123,7 +124,7 @@ pub(crate) async fn read_many<C: ConnectionTrait>(
 
 /// Fills the entry from a read of the database, if it is still empty. Best
 /// effort: a failed write only means the next request reads again.
-pub async fn fill(redis: &mut ConnectionManager, user_id: Uuid, state: &SuspensionState) {
+pub async fn fill(redis: &mut RedisLink, user_id: Uuid, state: &SuspensionState) {
     let Ok(payload) = serde_json::to_string(state) else {
         return;
     };
@@ -145,7 +146,7 @@ pub async fn fill(redis: &mut ConnectionManager, user_id: Uuid, state: &Suspensi
 /// be, and the TTL bounds what is left.
 pub(crate) async fn store_blocked<C: ConnectionTrait>(
     db: &C,
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     user_id: Uuid,
 ) {
     let key = suspension_cache_key(user_id);
@@ -181,7 +182,7 @@ pub(crate) async fn store_blocked<C: ConnectionTrait>(
 /// Drops the entry, so the next request reads the database. For a change
 /// that lifts a block: a stale fill can then only keep the account blocked a
 /// little longer, never let it through.
-pub(crate) async fn clear(redis: &mut ConnectionManager, user_id: Uuid) {
+pub(crate) async fn clear(redis: &mut RedisLink, user_id: Uuid) {
     if let Err(err) = redis.del::<_, ()>(suspension_cache_key(user_id)).await {
         tracing::warn!(error = %brief(&err), %user_id, "failed to invalidate suspension cache");
     }

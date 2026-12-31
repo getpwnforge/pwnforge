@@ -14,7 +14,6 @@ use chrono::Utc;
 use domain::dto::auth::SessionContext;
 use domain::entities::{auth_tokens, user_emails, users};
 use domain::types::TokenKind;
-use redis::aio::ConnectionManager;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait,
     QueryFilter, Set, Statement, TransactionTrait,
@@ -24,6 +23,7 @@ use services::auth_service::{self, AuthError};
 use services::auth_token_service::{self, AuthTokenError};
 use services::background::BackgroundTasks;
 use services::config::{EmailBackend, SmtpTls};
+use services::redis_link::RedisLink;
 use services::{admin_service, token_service};
 use uuid::Uuid;
 
@@ -34,10 +34,10 @@ mod shared;
 
 use shared::connect;
 
-async fn connect_redis() -> ConnectionManager {
+async fn connect_redis() -> RedisLink {
     let url = test_env::redis_url();
     let client = redis::Client::open(url).expect("the test Redis URL must be valid");
-    ConnectionManager::new(client)
+    RedisLink::new(client)
         .await
         .expect("a Redis instance must be reachable")
 }

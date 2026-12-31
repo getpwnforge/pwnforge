@@ -8,8 +8,8 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use redis::AsyncCommands;
-use redis::aio::ConnectionManager;
 use services::rate_limit_service::{self, RateLimitDecision};
+use services::redis_link::RedisLink;
 use uuid::Uuid;
 
 #[path = "common/address.rs"]
@@ -25,11 +25,11 @@ const REGISTER_IP_LIMIT: u32 = 30;
 /// Mirrors `REGISTER_WINDOW_SECS`, same reasoning.
 const REGISTER_WINDOW_SECS: u64 = 60 * 60;
 
-async fn connect_redis() -> ConnectionManager {
+async fn connect_redis() -> RedisLink {
     let url = test_env::redis_url();
     let client = redis::Client::open(url).expect("the test Redis URL must be valid");
 
-    let mut conn = ConnectionManager::new(client)
+    let mut conn = RedisLink::new(client)
         .await
         .expect("a Redis instance must be reachable");
 

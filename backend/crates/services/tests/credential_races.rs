@@ -12,13 +12,13 @@ use chrono::Utc;
 use domain::dto::auth::{LoggedInUser, LoginRequest, SessionContext};
 use domain::entities::{auth_tokens, refresh_tokens, user_emails, users};
 use domain::types::{RevokedReason, TokenKind};
-use redis::aio::ConnectionManager;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
     DbBackend, EntityTrait, PaginatorTrait, QueryFilter, Set, Statement, TransactionTrait,
 };
 use services::auth_service::{self, AuthError, SignInOrigin};
 use services::auth_token_service::{self, AuthTokenError};
+use services::redis_link::RedisLink;
 use services::session_service::{self, SessionError};
 use services::{jwt_service, password_service};
 use tokio::task::JoinHandle;
@@ -40,10 +40,10 @@ fn database_url() -> String {
     test_env::database_url()
 }
 
-async fn connect_redis() -> ConnectionManager {
+async fn connect_redis() -> RedisLink {
     let url = test_env::redis_url();
     let client = redis::Client::open(url).expect("the test Redis URL must be valid");
-    ConnectionManager::new(client)
+    RedisLink::new(client)
         .await
         .expect("a Redis instance must be reachable")
 }

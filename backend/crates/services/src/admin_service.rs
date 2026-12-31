@@ -1,4 +1,5 @@
 use crate::log_error::brief;
+use crate::redis_link::RedisLink;
 use crate::{
     account_password::{self, PasswordProof, PasswordWriteError},
     audit_service::{self, AuditContext, AuditError},
@@ -22,7 +23,6 @@ use chrono::{Duration, Utc};
 use domain::dto::workspace::WorkspaceMode;
 use domain::entities::{legal_acceptances, user_emails, users, workspaces};
 use domain::legal::AcceptanceMethod;
-use redis::aio::ConnectionManager;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait, ExprTrait,
     PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Select, Statement, TransactionTrait,
@@ -102,7 +102,7 @@ impl From<PasswordWriteError> for AdminError {
 /// Suspends an account, optionally until a date.
 pub async fn suspend_user(
     db: &DatabaseConnection,
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     config: &Config,
     ctx: &AuditContext,
     user_id: Uuid,
@@ -204,7 +204,7 @@ pub async fn suspend_user(
 /// Lifts a suspension, whether it had a deadline or not.
 pub async fn unsuspend_user(
     db: &DatabaseConnection,
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     config: &Config,
     ctx: &AuditContext,
     user_id: Uuid,
@@ -324,7 +324,7 @@ pub struct DeletionRequest<'a> {
 /// team to a successor itself (see `delete_account_rows`).
 pub async fn delete_user(
     db: &DatabaseConnection,
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     store: &ObjectStore,
     config: &Config,
     ctx: &AuditContext,

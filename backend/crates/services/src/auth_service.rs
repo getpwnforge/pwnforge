@@ -8,6 +8,7 @@ use crate::blocked_email_service::BlockedEmailError;
 use crate::config::Config;
 use crate::log_error::{brief, pseudonym};
 use crate::rate_limit_service::{self, LoginAttempt, LoginReservation, RateLimitDecision};
+use crate::redis_link::RedisLink;
 use crate::session_service::SessionError;
 use crate::turnstile_service::TurnstileAction;
 use crate::{
@@ -25,7 +26,6 @@ use domain::{
     entities::{auth_tokens, reserved_usernames, user_emails, users},
 };
 use jsonwebtoken::EncodingKey;
-use redis::aio::ConnectionManager;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
     QueryOrder, QuerySelect, Set, TransactionTrait, prelude::DateTimeWithTimeZone, sea_query::Expr,
@@ -156,7 +156,7 @@ impl From<PasswordWriteError> for AuthError {
 /// `deliver_signup_mail`).
 pub async fn register(
     db: &DatabaseConnection,
-    redis: &ConnectionManager,
+    redis: &RedisLink,
     config: &Config,
     background: &BackgroundTasks,
     payload: RegisterRequest,
@@ -299,7 +299,7 @@ enum Asker {
 /// whatever happens here.
 async fn deliver_signup_mail(
     db: &DatabaseConnection,
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     config: &Config,
     user: &users::Model,
     email_row: &user_emails::Model,
@@ -407,7 +407,7 @@ pub struct SignedIn {
 /// still stands underneath.
 pub async fn login(
     db: &DatabaseConnection,
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     config: &Config,
     payload: LoginRequest,
     encoding_key: &EncodingKey,
@@ -485,7 +485,7 @@ pub async fn login(
 }
 
 /// Whether a known device still has attempts of its own, counting this one.
-async fn has_device_attempts(redis: &mut ConnectionManager, device: Uuid) -> bool {
+async fn has_device_attempts(redis: &mut RedisLink, device: Uuid) -> bool {
     match rate_limit_service::check_login_device(redis, device).await {
         Ok(decision) => matches!(decision, RateLimitDecision::Allowed),
         Err(err) => {
@@ -497,7 +497,7 @@ async fn has_device_attempts(redis: &mut ConnectionManager, device: Uuid) -> boo
 
 /// The delay to give when the address is over its share, counting this
 /// attempt.
-async fn over_login_ip_window(redis: &mut ConnectionManager, client_ip: IpAddr) -> Option<u64> {
+async fn over_login_ip_window(redis: &mut RedisLink, client_ip: IpAddr) -> Option<u64> {
     match rate_limit_service::check_login_ip(redis, client_ip).await {
         Ok(RateLimitDecision::Limited { retry_after_secs }) => Some(retry_after_secs),
         Ok(RateLimitDecision::Allowed) => None,
@@ -511,7 +511,7 @@ async fn over_login_ip_window(redis: &mut ConnectionManager, client_ip: IpAddr) 
 /// Counts an attempt on its identifier's windows, or gives the delay to wait.
 /// Nothing is counted when the limiter is down.
 async fn reserve_attempt(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     identifier: &str,
     client_ip: IpAddr,
 ) -> Result<Option<LoginReservation>, u64> {
@@ -644,7 +644,7 @@ async fn authenticate(
 /// open: a limiter outage must not sign everyone out.
 pub async fn refresh(
     db: &DatabaseConnection,
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     encoding_key: &EncodingKey,
     refresh_token: &str,
     ctx: SessionContext,
@@ -739,7 +739,7 @@ pub async fn fetch_user(
 /// as for one without.
 pub async fn password_forgot(
     db: &DatabaseConnection,
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     config: &Config,
     background: &BackgroundTasks,
     email: &str,
@@ -1150,7 +1150,7 @@ pub async fn verify_email(
 /// open, like the IP one: a token sits underneath.
 pub async fn resend_verification(
     db: &DatabaseConnection,
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     config: &Config,
     background: &BackgroundTasks,
     secret: &str,

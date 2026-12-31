@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::str::FromStr;
 
+use crate::redis_link::RedisLink;
 use chrono::{DateTime, Duration, Utc};
-use redis::aio::ConnectionManager;
 use sea_orm::sea_query::{Expr, LockType, Query};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection,
@@ -1120,7 +1120,7 @@ async fn resolve_invitee(
 /// Captain when it is written, not only when the route asked.
 pub async fn create_invitation(
     db: &DatabaseConnection,
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     config: &Config,
     team_id: Uuid,
     creator_id: Uuid,

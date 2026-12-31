@@ -9,11 +9,11 @@
 
 use domain::entities::users;
 use redis::AsyncCommands;
-use redis::aio::ConnectionManager;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use services::admin_service::{self, DeletionKind, DeletionRequest};
 use services::audit_service::AuditContext;
 use services::auth_service::AuthError;
+use services::redis_link::RedisLink;
 use services::storage_service::{ObjectStore, S3Store};
 use services::suspension_cache::{self, SuspensionState, suspension_cache_key};
 use uuid::Uuid;
@@ -28,10 +28,10 @@ mod storage;
 use config::config;
 use shared::connect;
 
-async fn connect_redis() -> ConnectionManager {
+async fn connect_redis() -> RedisLink {
     let url = test_env::redis_url();
     let client = redis::Client::open(url).expect("the test Redis URL must be valid");
-    ConnectionManager::new(client)
+    RedisLink::new(client)
         .await
         .expect("a Redis instance must be reachable")
 }
@@ -69,7 +69,7 @@ fn active() -> SuspensionState {
 }
 
 /// What the entry holds, if anything.
-async fn cached(redis: &mut ConnectionManager, user: Uuid) -> Option<SuspensionState> {
+async fn cached(redis: &mut RedisLink, user: Uuid) -> Option<SuspensionState> {
     let raw: Option<String> = redis
         .get(suspension_cache_key(user))
         .await
@@ -81,7 +81,7 @@ async fn cached(redis: &mut ConnectionManager, user: Uuid) -> Option<SuspensionS
 /// commits and writes its state, the request fills. The request's fill is
 /// played by hand, with the state it read.
 async fn assert_blocked_after_a_late_fill(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     user: Uuid,
     blocked: fn(&Option<AuthError>) -> bool,
 ) {
@@ -143,12 +143,7 @@ async fn a_suspension_is_not_undone_by_a_late_fill() {
     .await;
 }
 
-async fn delete(
-    db: &DatabaseConnection,
-    redis: &mut ConnectionManager,
-    user: Uuid,
-    kind: DeletionKind,
-) {
+async fn delete(db: &DatabaseConnection, redis: &mut RedisLink, user: Uuid, kind: DeletionKind) {
     admin_service::delete_user(
         db,
         redis,

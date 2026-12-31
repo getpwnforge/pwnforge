@@ -9,7 +9,7 @@ mod target;
 
 use clap::{Parser, Subcommand};
 use sea_orm::DatabaseConnection;
-use services::{ConnectionManager, config::Config};
+use services::{config::Config, redis_link::RedisLink};
 
 use commands::{alerts, audit, email, flags, stats, storage, team, user};
 use uuid::Uuid;
@@ -54,7 +54,7 @@ enum Commands {
 /// across concurrent requests, so there is nothing to guard or share.
 pub struct CliContext {
     pub db: DatabaseConnection,
-    pub redis: ConnectionManager,
+    pub redis: RedisLink,
     pub config: Config,
     pub actor_id: Option<Uuid>,
 }

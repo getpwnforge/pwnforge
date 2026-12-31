@@ -12,10 +12,10 @@ use domain::dto::team::{CreateInvitationRequest, TeamRole};
 use domain::dto::workspace::{CreateWorkspaceInvitationRequest, GuestRole};
 use domain::entities::{team_members, teams, users, workspace_invitations, workspaces};
 use redis::AsyncCommands;
-use redis::aio::ConnectionManager;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use services::invitation_service::MailOutcome;
 use services::rate_limit_service::{self, RateLimitDecision};
+use services::redis_link::RedisLink;
 use services::{team_service, token_service, workspace_invitation_service};
 use uuid::Uuid;
 
@@ -26,10 +26,10 @@ mod shared;
 
 use shared::connect;
 
-async fn connect_redis() -> ConnectionManager {
+async fn connect_redis() -> RedisLink {
     let url = test_env::redis_url();
     let client = redis::Client::open(url).expect("the test Redis URL must be valid");
-    ConnectionManager::new(client)
+    RedisLink::new(client)
         .await
         .expect("a Redis instance must be reachable")
 }
@@ -102,7 +102,7 @@ async fn team_and_workspace(db: &DatabaseConnection, captain: Uuid) -> (Uuid, Uu
 
 async fn invite_to_team(
     db: &DatabaseConnection,
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     team_id: Uuid,
     captain: Uuid,
     address: &str,
@@ -128,7 +128,7 @@ async fn invite_to_team(
 
 async fn invite_to_workspace(
     db: &DatabaseConnection,
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     workspace_id: Uuid,
     captain: Uuid,
     address: &str,

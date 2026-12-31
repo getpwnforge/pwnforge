@@ -326,6 +326,29 @@ pub(crate) async fn state_with_large_texts(
     .await
 }
 
+/// The state of `app`, its way to Redis through `door`: for what is said of a
+/// Redis that is slow, frozen or gone.
+pub(crate) async fn state_through(
+    door: &test_env::redis_door::RedisDoor,
+    db: &sea_orm::DatabaseConnection,
+    config: Config,
+) -> AppState {
+    let mut state = build_state(
+        db,
+        config,
+        BackgroundTasks::new(),
+        BootToken::default(),
+        &avatar_service::UPLOADS,
+        TransferSlotsPair::default(),
+    )
+    .await;
+    let client = redis::Client::open(door.url.as_str()).expect("a Redis URL");
+    state.redis = services::redis_link::RedisLink::new(client)
+        .await
+        .expect("through the door");
+    state
+}
+
 async fn build_app(
     db: &sea_orm::DatabaseConnection,
     config: Config,
@@ -358,7 +381,7 @@ async fn build_state(
     let db = db.clone();
 
     let redis_url = test_env::redis_url();
-    let mut redis = redis::aio::ConnectionManager::new(
+    let mut redis = services::redis_link::RedisLink::new(
         redis::Client::open(redis_url).expect("the test Redis URL must be valid"),
     )
     .await

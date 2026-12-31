@@ -7,8 +7,8 @@
 
 use std::collections::HashMap;
 
+use crate::redis_link::RedisLink;
 use chrono::{DateTime, Duration, Utc};
-use redis::aio::ConnectionManager;
 use sea_orm::sea_query::{Expr, LockType, Query};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbErr,
@@ -332,7 +332,7 @@ pub async fn ensure_can_invite(
 /// invite.
 pub async fn create_invitation(
     db: &DatabaseConnection,
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     config: &Config,
     workspace_id: Uuid,
     actor_id: Uuid,

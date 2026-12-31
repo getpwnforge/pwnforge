@@ -11,13 +11,13 @@
 
 use domain::entities::users;
 use migration::MigratorTrait;
-use redis::aio::ConnectionManager;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait,
     PaginatorTrait, QueryFilter, Set, Statement, TransactionTrait,
 };
 use services::admin_service::{self, AdminError, DeletionKind, DeletionRequest};
 use services::audit_service::AuditContext;
+use services::redis_link::RedisLink;
 use services::storage_service::{ObjectStore, S3Store};
 use uuid::Uuid;
 
@@ -74,7 +74,7 @@ async fn demote(db: DatabaseConnection, user: Uuid) -> Result<(), AdminError> {
 async fn delete(db: DatabaseConnection, user: Uuid, kind: DeletionKind) -> Result<(), AdminError> {
     let client =
         redis::Client::open(test_env::redis_url()).expect("the test Redis URL must be valid");
-    let mut redis = ConnectionManager::new(client)
+    let mut redis = RedisLink::new(client)
         .await
         .expect("a Redis instance must be reachable");
 

@@ -30,6 +30,7 @@ mod people;
 pub mod permissions_service;
 pub mod quotas;
 pub mod rate_limit_service;
+pub mod redis_link;
 pub mod revision;
 pub mod session_service;
 pub mod setup_service;
@@ -48,8 +49,10 @@ pub mod work_slots;
 pub mod workspace_invitation_service;
 pub mod workspace_service;
 
+use std::time::Duration;
+
 use config::Config;
-pub use redis::aio::ConnectionManager;
+use redis_link::RedisLink;
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 
 rust_i18n::i18n!("locales", fallback = "en");
@@ -74,14 +77,18 @@ pub async fn connect_db(config: &Config) -> anyhow::Result<DatabaseConnection> {
         // permit ties up a request handler with no way to shed it. Kept below
         // the API request timeout so the pool gives up first and the failure
         // is attributed to the database rather than to the request as a whole.
-        .acquire_timeout(std::time::Duration::from_secs(10))
+        .acquire_timeout(Duration::from_secs(10))
         .sqlx_logging(false);
 
     Ok(Database::connect(options).await?)
 }
 
-/// Opens the Redis connection manager from `config.redis_url`.
-pub async fn connect_redis(config: &Config) -> anyhow::Result<ConnectionManager> {
+/// How long Redis may take to be there when the process starts. In Compose the
+/// backend waits for a healthy Redis; anywhere else, both may start together.
+const REDIS_STARTUP: Duration = Duration::from_secs(15);
+
+/// Opens the link to Redis from `config.redis_url`.
+pub async fn connect_redis(config: &Config) -> anyhow::Result<RedisLink> {
     let client = redis::Client::open(config.redis_url.as_str())?;
-    Ok(client.get_connection_manager().await?)
+    Ok(RedisLink::within(&client, REDIS_STARTUP).await?)
 }

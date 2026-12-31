@@ -1,8 +1,8 @@
 use std::net::IpAddr;
 
+use crate::redis_link::RedisLink;
 use domain::dto::contact::ContactRequest;
 use rand::RngExt;
-use redis::aio::ConnectionManager;
 use sea_orm::DatabaseConnection;
 use thiserror::Error;
 
@@ -49,7 +49,7 @@ fn generate_ticket_reference() -> String {
 /// address already got.
 pub async fn submit_contact(
     _db: &DatabaseConnection,
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     config: &Config,
     background: &BackgroundTasks,
     client_ip: IpAddr,
@@ -87,7 +87,7 @@ pub async fn submit_contact(
 /// limiter, no mail goes out. Every failure is logged and swallowed: the
 /// visitor has their answer, and the operator the message.
 async fn confirm_to_visitor(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     config: &Config,
     request: &ContactRequest,
     reference: &str,

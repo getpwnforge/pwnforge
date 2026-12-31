@@ -1,6 +1,6 @@
 // crates/services/src/rate_limit_service.rs
+use crate::redis_link::RedisLink;
 use crate::token_service::hash_opaque_token;
-use redis::aio::ConnectionManager;
 use redis::{AsyncCommands, ExistenceCheck, SetExpiry, SetOptions};
 use std::net::{IpAddr, Ipv6Addr};
 use uuid::Uuid;
@@ -192,7 +192,7 @@ pub enum RateLimitDecision {
 /// each one that gets through creates an account and sends a mail; still wide
 /// enough for a team that signs up together from one address.
 pub async fn check_register_attempt(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     ip: IpAddr,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -206,7 +206,7 @@ pub async fn check_register_attempt(
 
 /// Login, per IP: every attempt counts. A known device's go on past it.
 pub async fn check_login_ip(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     ip: IpAddr,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(redis, &login_ip_key(ip), LOGIN_IP_LIMIT, LOGIN_WINDOW_SECS).await
@@ -221,7 +221,7 @@ pub async fn check_login_ip(
 /// owner can ask for. Once it is full the cookie is ignored, and the sign-in
 /// goes through the ordinary windows.
 pub async fn check_login_device(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     device: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -236,7 +236,7 @@ pub async fn check_login_device(
 /// Gives back an attempt `check_login_device` counted, when no password was
 /// looked at.
 pub async fn release_login_device(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     device: Uuid,
 ) -> Result<(), redis::RedisError> {
     release(redis, &[login_device_key(device)]).await
@@ -268,7 +268,7 @@ pub enum LoginAttempt {
 /// address of one account are two counts, since a shared one would say which
 /// address goes with which name.
 pub async fn reserve_login(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     identifier: &str,
     ip: IpAddr,
 ) -> Result<LoginAttempt, redis::RedisError> {
@@ -293,7 +293,7 @@ pub async fn reserve_login(
 
 /// Gives a reservation back.
 pub async fn release_login(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     reservation: &LoginReservation,
 ) -> Result<(), redis::RedisError> {
     release(redis, &reservation.keys).await
@@ -326,7 +326,7 @@ end
 return 0
 ";
 
-async fn release(redis: &mut ConnectionManager, keys: &[String]) -> Result<(), redis::RedisError> {
+async fn release(redis: &mut RedisLink, keys: &[String]) -> Result<(), redis::RedisError> {
     let _: i64 = redis::Script::new(RELEASE)
         .key(keys)
         .invoke_async(redis)
@@ -336,7 +336,7 @@ async fn release(redis: &mut ConnectionManager, keys: &[String]) -> Result<(), r
 
 /// Session refresh, per IP: checked before the token is looked up.
 pub async fn check_refresh_ip(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     ip: IpAddr,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -351,7 +351,7 @@ pub async fn check_refresh_ip(
 /// Session refresh, per account: only for a live token, so nobody without
 /// one can spend another account's share.
 pub async fn check_refresh_user(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     user_id: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -370,7 +370,7 @@ pub async fn check_refresh_user(
 /// check underneath this endpoint, so failing open turns it into a free
 /// mailer aimed at arbitrary addresses.
 pub async fn check_password_forgot_ip(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     ip: IpAddr,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -387,7 +387,7 @@ pub async fn check_password_forgot_ip(
 /// Before, three requests without a challenge kept anyone from resetting the
 /// password of an address they knew.
 pub async fn check_password_forgot_email(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     email: &str,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -400,7 +400,7 @@ pub async fn check_password_forgot_email(
 }
 
 pub async fn check_password_reset(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     ip: IpAddr,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(redis, &reset_ip_key(ip), RESET_IP_LIMIT, RESET_WINDOW_SECS).await
@@ -408,7 +408,7 @@ pub async fn check_password_reset(
 
 /// Verification resend, per IP, checked before the token is looked up.
 pub async fn check_email_resend_ip(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     ip: IpAddr,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -422,7 +422,7 @@ pub async fn check_email_resend_ip(
 
 /// Email verification, per IP.
 pub async fn check_email_verify_ip(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     ip: IpAddr,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -438,7 +438,7 @@ pub async fn check_email_verify_ip(
 /// upload: any account can reach the route, and each attempt is an Argon2
 /// verification.
 pub async fn check_password_change(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     user_id: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -453,7 +453,7 @@ pub async fn check_password_change(
 /// Another verification link for one account, whatever token asked for it. The
 /// short window first: a request it refuses does not count in the long one.
 pub async fn check_email_resend(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     user_id: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     let burst = check_window(
@@ -477,14 +477,14 @@ pub async fn check_email_resend(
 }
 
 pub async fn check_setup_attempt(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     ip: IpAddr,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(redis, &setup_ip_key(ip), SETUP_IP_LIMIT, SETUP_WINDOW_SECS).await
 }
 
 pub async fn check_setup_test_email(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     ip: IpAddr,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -497,7 +497,7 @@ pub async fn check_setup_test_email(
 }
 
 pub async fn check_setup_validate(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     ip: IpAddr,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -510,7 +510,7 @@ pub async fn check_setup_validate(
 }
 
 pub async fn check_contact_attempt(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     ip: IpAddr,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -530,7 +530,7 @@ pub async fn check_contact_attempt(
 /// Both windows are always incremented, as `check_login_attempt` does, so the
 /// counts stay accurate regardless of which one is checked first.
 pub async fn check_avatar_upload(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     user_id: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     let burst = check_window(
@@ -554,7 +554,7 @@ pub async fn check_avatar_upload(
 
 /// A file sent to a challenge, per account. The caller fails closed.
 pub async fn check_attachment_upload(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     user_id: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -569,7 +569,7 @@ pub async fn check_attachment_upload(
 /// A workspace created, solo or in a team, per account. The caller fails
 /// closed.
 pub async fn check_workspace_creation(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     user_id: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -583,7 +583,7 @@ pub async fn check_workspace_creation(
 
 /// A challenge created, per account. The caller fails closed.
 pub async fn check_challenge_creation(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     user_id: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -597,7 +597,7 @@ pub async fn check_challenge_creation(
 
 /// A tag created, per account. The caller fails closed.
 pub async fn check_tag_creation(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     user_id: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -611,7 +611,7 @@ pub async fn check_tag_creation(
 
 /// A note written, per account. The caller fails closed.
 pub async fn check_note_creation(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     user_id: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -625,7 +625,7 @@ pub async fn check_note_creation(
 
 /// A flag read in clear, per account. The caller fails closed.
 pub async fn check_flag_reveal(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     user_id: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     let burst = check_window(
@@ -651,7 +651,7 @@ pub async fn check_flag_reveal(
 /// creates rows still stand, and each write is in the feed under its author's
 /// name.
 pub async fn check_workspace_write(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     user_id: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     let burst = check_window(
@@ -675,7 +675,7 @@ pub async fn check_workspace_write(
 /// `check_login_attempt` does. The caller fails closed: a member of any team
 /// could otherwise send unmetered invitations.
 pub async fn check_team_invitation_by_username(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     author_id: Uuid,
     team_id: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
@@ -691,7 +691,7 @@ pub async fn check_team_invitation_by_username(
 
 /// Team invitation by email address; see `check_team_invitation_by_username`.
 pub async fn check_team_invitation_by_email(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     author_id: Uuid,
     team_id: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
@@ -707,7 +707,7 @@ pub async fn check_team_invitation_by_email(
 
 /// Workspace invitation by username; see `check_team_invitation_by_username`.
 pub async fn check_workspace_invitation_by_username(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     author_id: Uuid,
     workspace_id: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
@@ -724,7 +724,7 @@ pub async fn check_workspace_invitation_by_username(
 /// Workspace invitation by email address; see
 /// `check_team_invitation_by_username`.
 pub async fn check_workspace_invitation_by_email(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     author_id: Uuid,
     workspace_id: Uuid,
 ) -> Result<RateLimitDecision, redis::RedisError> {
@@ -745,7 +745,7 @@ pub async fn check_workspace_invitation_by_email(
 /// flooded. A Redis failure is the caller's to treat as a refusal, which
 /// here means no mail.
 pub async fn check_unsolicited_mail_to_address(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     email: &str,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -762,7 +762,7 @@ pub async fn check_unsolicited_mail_to_address(
 /// `check_unsolicited_mail_to_address`, and never a refusal either. A Redis
 /// failure means no mail.
 pub async fn check_signup_mail_to_address(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     email: &str,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -779,7 +779,7 @@ pub async fn check_signup_mail_to_address(
 /// and never a refusal either: past it only the confirmation is not sent. A
 /// Redis failure means no mail.
 pub async fn check_contact_confirmation_to_address(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     email: &str,
 ) -> Result<RateLimitDecision, redis::RedisError> {
     check_window(
@@ -792,7 +792,7 @@ pub async fn check_contact_confirmation_to_address(
 }
 
 async fn check_invitation_windows(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     author_key: &str,
     scope_key: &str,
     author_limit: isize,
@@ -1062,7 +1062,7 @@ fn canonical_mailbox(email: &str) -> Option<String> {
 /// EXPIRE call, which would leave that key without a TTL. That is an
 /// acceptable, self-healing risk here and not worth a Lua script for.
 async fn check_window(
-    redis: &mut ConnectionManager,
+    redis: &mut RedisLink,
     key: &str,
     limit: isize,
     window_secs: i64,
@@ -1165,7 +1165,7 @@ mod tests {
     #[tokio::test]
     async fn a_window_ends_when_it_was_to() {
         let client = redis::Client::open(test_env::redis_url()).expect("a Redis URL");
-        let mut redis = ConnectionManager::new(client).await.expect("a Redis");
+        let mut redis = RedisLink::new(client).await.expect("a Redis");
         let key = format!("test:window:{}", Uuid::now_v7());
         let allowed = check_window(&mut redis, &key, 2, 60).await;
         assert!(matches!(allowed, Ok(RateLimitDecision::Allowed)));

@@ -8,10 +8,10 @@ use std::net::{IpAddr, Ipv6Addr};
 
 use domain::dto::auth::{LoginRequest, SessionContext};
 use redis::AsyncCommands;
-use redis::aio::ConnectionManager;
 use sea_orm::{DatabaseBackend, MockDatabase};
 use services::auth_service::{self, AuthError, SignInOrigin};
 use services::rate_limit_service::{self, LoginAttempt};
+use services::redis_link::RedisLink;
 use services::{jwt_service, token_service};
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -19,10 +19,10 @@ use uuid::Uuid;
 #[path = "common/config.rs"]
 mod config;
 
-async fn connect() -> ConnectionManager {
+async fn connect() -> RedisLink {
     let url = test_env::redis_url();
     let client = redis::Client::open(url).expect("the test Redis URL must be valid");
-    ConnectionManager::new(client)
+    RedisLink::new(client)
         .await
         .expect("a Redis instance must be reachable")
 }

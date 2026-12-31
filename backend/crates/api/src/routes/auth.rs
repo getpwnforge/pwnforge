@@ -694,10 +694,10 @@ mod tests {
 
     const PASSWORD: &str = "a-long-test-password-1!";
 
-    async fn redis() -> redis::aio::ConnectionManager {
+    async fn redis() -> services::redis_link::RedisLink {
         let client =
             redis::Client::open(test_env::redis_url()).expect("the test Redis URL must be valid");
-        redis::aio::ConnectionManager::new(client)
+        services::redis_link::RedisLink::new(client)
             .await
             .expect("a Redis instance must be reachable")
     }
