@@ -46,6 +46,23 @@ single step, so "no such resource" and "not yours" cannot be told apart. See
 Role checks (`team_service::require_role`, `Membership::satisfies`) are only
 reachable once membership is established.
 
+What the request holds is looked at after that, or it would say what the status
+hides:
+
+- **An id in a path is a `PathId`, never a `Uuid`.** One that does not parse gets
+  the `404` of one nobody has, in the same words. With `Uuid`, axum answers
+  before the session is even looked at.
+- **A handler does not call `validate()`** on a body meant for a workspace. The
+  service judges it, in the order `challenge_service` states: access, role,
+  archive, input, the thing itself, then whose it is.
+
+Two tests hold this for every route under `/workspaces/{slug}`, and fail on one
+they do not know instead of leaving it out. `spec_walk` plays a visitor without
+a session, a suspended account, a stranger and an excluded member on each route
+of the OpenAPI document, and compares what the stranger gets, byte for byte, with
+the answer for a workspace that does not exist. `content_matrix` plays each role
+on what a workspace contains: live, archived, and past an event that locks it.
+
 ## One access resolution per resource, whatever the route
 
 Every route that reaches a workspace (its detail, its members, its avatar, and
@@ -57,6 +74,20 @@ A second copy drifts without anyone noticing: a rule added to one path, such as
 quietly becomes a side door around it. (Read-only covers the content, not who
 reaches it: excluding a member or removing a guest stays possible on an archived
 workspace, while a write that can grant or change access is refused.)
+
+## What outlasts a request reads the account again
+
+The session, the account and the role are looked at when a request comes in. For
+a request that ends within its 30 seconds, that is soon enough. An operation that
+can last longer reads **the account and the role again, in the transaction that
+writes its result**: an upload has fourteen minutes, in which its sender can be
+suspended, ask for the deletion of their account, or leave the team.
+
+- The account is read on its row and not in the gate's cache, which can be a few
+  seconds late (`suspension_cache::read`, from the end of an upload).
+- A blocked account gets the gate's `401`, and nothing is kept of what it sent.
+- A download only reads. It checks once, at its start, and one under way goes on
+  to its end: what it sends could already be read then.
 
 ## Leaving a team lifts no restriction
 
@@ -175,9 +206,10 @@ A rate limit counts requests over time, not what they hold at once, and a
 megabytes per request goes through a `services::work_slots::WorkSlots`, one per
 kind of work for the whole process: `HASHES` for every Argon2 computation,
 `UPLOADS` for the avatar bodies, `RENDERS` for the avatar renders. The files
-sent and received have theirs in `services::transfer_slots`. Their counts
-come from one budget, written in `work_slots`, and it is that budget a new kind
-of work, or a larger count, has to fit in.
+sent and received have theirs in `services::transfer_slots`, and so do the large
+texts, notes above all. Their counts come from one budget, written in
+`work_slots`, and it is that budget a new kind of work, or a larger count, has to
+fit in.
 
 - The slot moves into the blocking closure, so it is held for as long as the
   memory is, past the request's timeout included.
@@ -206,6 +238,28 @@ A transfer of a file lasts minutes, so its slot has rules of its own:
 - **Every wait is bounded** (`transfer::Pace`), on the client's side and on the
   store's: a silent one gives its place back after 30 seconds.
 
+A large text, a note of 100,000 characters for one, has rules of its own too
+(`api::large_text`):
+
+- **Under 64 KiB, it takes no place, whatever happens.** With every place taken,
+  an ordinary note is still read and written. The size a request announces
+  decides for a write, with that of the stored text, which comes back in the
+  answer; the size stored decides for a read, before the text is loaded. A
+  request that announces nothing counts as large.
+- **The place is held until the client has the last byte,** or for 30 seconds at
+  most. Given back when the handler ends, it would bound nothing: the text sits
+  in memory for as long as its client reads slowly.
+- **A note is escaped a piece at a time,** small ones included, never turned into
+  JSON whole: a control character takes six bytes there.
+- **A route that takes more than 64 KiB says so itself,** in axum
+  (`NOTE_BODY_BYTES`, `CHALLENGE_BODY_BYTES`) and in a `location` of
+  `frontend/nginx.conf` that matches it to its last character. `nginx-check`
+  holds both sides of each limit.
+
+An answer that lists has no place, and its size is bounded by the quotas alone.
+The notes of a challenge are the largest, 0.8 MiB. A new list, or a larger
+excerpt, has to be measured with clients that read slowly.
+
 nginx, in front, holds no slot but has a budget too. The bodies it is receiving
 sit in a sized `/tmp`, those of attachments aside, which it passes on as they
 come, and what each connection costs, in nginx and in the
@@ -233,8 +287,11 @@ deciding question is whether anything else bounds abuse of that route:
 | Nothing | Fail **closed** (`503`) | `register`, `password/forgot`, `contact`, `setup` |
 | A session any account can open, and nothing bounding the work | Fail **closed** (`503`) | avatar upload, attachment upload, password change |
 | A session on any team, and a mail to an address the caller names | Fail **closed** (`503`) | team and workspace invitations, by username or by address |
+| A seat in a workspace, and rows that stay | Fail **closed** (`503`) | creation of a workspace, of a challenge, of a tag, of a note |
+| A seat in a workspace, and secrets that come out | Fail **closed** (`503`) | reveal of a flag |
+| A role in a workspace, which an Admin can take away | Fail **open** | every other write under `/workspaces/{slug}` |
 
-The last three rows are the ones that matter. The routes in the second are
+All but the first and the last are the ones that matter. The routes in the second are
 reachable by anyone and most of them send mail to an address the caller never
 proved they own, so an unlimited one is a free mailer, and for `register`,
 unbounded account creation and an Argon2 CPU sink as well. The avatar upload
@@ -245,6 +302,23 @@ password underneath, but behind a session: whoever holds a stolen one could
 otherwise guess the current password as fast as the server runs Argon2, and
 make it run Argon2 as often. An invitation needs no more than a team of one's
 own, and each one mails the invitee.
+
+The last row is one limit for every write under a workspace, 120 a minute and
+2,000 an hour for an account, on top of what each route has of its own. The
+`WorkspaceMember` extractor counts it, so a new route cannot forget it, and
+`spec_walk` checks that each one does. It passes without Redis because nothing
+rests on it alone: refusing would stop everyone from working for as long as
+Redis is down. It then leaves one line a minute in the logs, with the number of
+writes that went uncounted.
+
+It counts methods, and a read may have to be a `POST`: a flag that comes out, or
+a search whose text must not reach nginx's log. Such a route takes
+`WorkspaceMember<role::Reading<R>>`, is not counted there, and needs a limit of
+its own.
+
+How many of anything an account, a team or a workspace may have is in
+`services::quotas`, all in one place, with the lock each is counted under:
+without it, creations sent at once all see room for one more.
 
 A client is one IPv4 address, or one IPv6 /64: whoever has an IPv6 connection
 has all of its addresses, and counted one by one they would be as many budgets.
@@ -632,8 +706,11 @@ feature is for. Nothing here looks inside one, and nothing may run it.
 - **When the outcome of that transaction is unknown, nothing is deleted.** The
   cleanup starts by updating the row: gone, the attachment was recorded, and its
   object must stay.
-- **The role is read again once the file has come.** Fourteen minutes are enough
-  to be removed from the workspace, or for the challenge to be deleted.
+- **The role and the account are read again once the file has come.** Fourteen
+  minutes are enough to be suspended, to be removed from the workspace, or for
+  the challenge to be deleted.
+- **Deleting one does not need the store.** The row goes and the object is queued
+  in one transaction; a store that does not answer delays the object alone.
 - **A quota is a sum, never a counter:** the files recorded plus the sizes
   reserved, in a single statement. In two, a file passing from one to the other
   could be in neither. Too many files on a challenge is a `422`; too many bytes,
@@ -671,7 +748,9 @@ from `PWNFORGE_FLAG_KEY` and the workspace's `key_salt`
   trace.
 
 A flag comes out through `flag_service::reveal` alone, for a Member and up. It
-commits a line of `flag_reveals` before it answers: no trace, no flag. That line
+commits a line of `flag_reveals` before it answers: no trace, no flag. An account
+gets 30 a minute and 200 an hour, none without Redis, and no cache keeps the
+answer (`no-store`). That line
 is kept 90 days and outlives the challenge; a deleted account leaves it without
 a name or an address. The privacy templates say all of this: change them with
 it.
