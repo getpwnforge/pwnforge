@@ -6,11 +6,6 @@
 //! In this crate because cargo only gives a test the path of the binaries of
 //! its own package. The services come from `test_env`.
 
-use std::io::{BufRead, BufReader, Read};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
-use std::time::Duration;
-
 use migration::MigratorTrait;
 use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
 
@@ -20,13 +15,13 @@ mod fixtures;
 mod flags;
 #[path = "../../services/tests/common/scratch.rs"]
 mod scratch;
+#[path = "common/server.rs"]
+mod server;
 
 use fixtures::{insert_user, insert_workspace};
 use flags::{FIRST, SECOND, insert_flag, keys};
 use scratch::{base_url, in_scratch_database};
-
-/// Long enough for a slow machine: the binary answers in about a second.
-const PATIENCE: Duration = Duration::from_secs(60);
+use server::{LISTENING, Server, until};
 
 async fn url_of(db: &DatabaseConnection) -> String {
     let name: String = db
@@ -44,76 +39,14 @@ async fn url_of(db: &DatabaseConnection) -> String {
     format!("{server}/{name}")
 }
 
-/// Killed when the test ends, a failed assertion included.
-struct Server(Child);
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-/// Starts the binary with this environment and no other, from a directory
-/// `.env` is not found from, on a port the system picks.
 fn start(database_url: &str, flag_key: &str, former_key: &str) -> Server {
-    let storage = test_env::object_storage();
-    Server(
-        Command::new(env!("CARGO_BIN_EXE_api"))
-            .env_clear()
-            .current_dir(std::env::temp_dir())
-            .env("BACKEND_ENV", "production")
-            .env("PORT", "0")
-            .env("DATABASE_URL", database_url)
-            .env("REDIS_URL", test_env::redis_url())
-            .env("PUBLIC_URL", "http://localhost")
-            .env("CORS_ORIGIN", "http://localhost")
-            .env("JWT_SECRET", "x".repeat(64))
-            .env("PWNFORGE_FLAG_KEY", flag_key)
-            .env("PWNFORGE_FLAG_KEY_PREVIOUS", former_key)
-            .env("EMAIL_BACKEND", "console")
-            .env("PWNFORGE_S3_ENDPOINT", storage.endpoint)
-            .env("PWNFORGE_S3_REGION", storage.region)
-            .env("PWNFORGE_S3_FORCE_PATH_STYLE", "true")
-            .env("PWNFORGE_S3_ACCESS_KEY_ID", storage.access_key_id)
-            .env("PWNFORGE_S3_SECRET_ACCESS_KEY", storage.secret_access_key)
-            .env("PWNFORGE_S3_BUCKET_ATTACHMENTS", storage.bucket_attachments)
-            .env("PWNFORGE_S3_BUCKET_AVATARS", storage.bucket_avatars)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("the server must run"),
-    )
+    server::start(&[
+        ("DATABASE_URL", database_url),
+        ("REDIS_URL", &test_env::redis_url()),
+        ("PWNFORGE_FLAG_KEY", flag_key),
+        ("PWNFORGE_FLAG_KEY_PREVIOUS", former_key),
+    ])
 }
-
-/// What the server says until all of `awaited` is said (`true`), in any order,
-/// or until it stops (`false`).
-fn until(server: &mut Server, awaited: &'static [&str]) -> (bool, String) {
-    let stdout = server.0.stdout.take().expect("piped");
-    let mut stderr = server.0.stderr.take().expect("piped");
-    let (send, receive) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut said = String::new();
-        for line in BufReader::new(stdout).lines() {
-            let line = line.expect("the log is text");
-            said.push_str(&line);
-            said.push('\n');
-            if awaited.iter().all(|text| said.contains(text)) {
-                let _ = send.send((true, said));
-                return;
-            }
-        }
-        // Its output is closed: it stopped, and stderr says why.
-        stderr.read_to_string(&mut said).expect("the error is text");
-        let _ = send.send((false, said));
-    });
-    receive
-        .recv_timeout(PATIENCE)
-        .expect("the server must say it or stop")
-}
-
-const LISTENING: &[&str] = &["listening on"];
 
 /// The URL of a database that holds a flag encrypted with the first key.
 async fn with_one_flag(db: &DatabaseConnection) -> String {
@@ -134,7 +67,7 @@ async fn another_flag_key_does_not_start() {
         let mut wrong = start(&url, SECOND, "");
         let (listening, said) = until(&mut wrong, LISTENING);
         assert!(!listening, "it listens with another key: {said}");
-        assert!(!wrong.0.wait().expect("it stopped").success());
+        assert!(!wrong.wait().expect("it stopped").success());
         assert!(
             said.contains("1 flag(s) in this database are encrypted with the key b8"),
             "{said}"

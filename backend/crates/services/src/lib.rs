@@ -90,5 +90,7 @@ const REDIS_STARTUP: Duration = Duration::from_secs(15);
 /// Opens the link to Redis from `config.redis_url`.
 pub async fn connect_redis(config: &Config) -> anyhow::Result<RedisLink> {
     let client = redis::Client::open(config.redis_url.as_str())?;
-    Ok(RedisLink::within(&client, REDIS_STARTUP).await?)
+    RedisLink::within(&client, REDIS_STARTUP)
+        .await
+        .map_err(|error| anyhow::anyhow!(redis_link::cause(&error)))
 }

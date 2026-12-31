@@ -3,10 +3,11 @@
 //! The one way to Redis, and how long it may keep a request.
 //!
 //! Nothing here holds data that would be missed: Redis has the rate limits and
-//! a cache. So a request never waits long for it, and never twice. The first
-//! command that Redis does not answer within `PATIENCE` closes the link, and
-//! from then on every command fails at once, while a task of its own connects
-//! again. What a failure means is each caller's to say: see
+//! a cache. So a request never waits long for it, and not once per command. The
+//! first command that Redis does not answer within `PATIENCE` closes the link,
+//! and from then on every command fails at once, while a task of its own
+//! connects again. A request waits a second time only if Redis comes back and
+//! goes again under it. What a failure means is each caller's to say: see
 //! docs/security-invariants.md.
 //!
 //! The connection manager of `redis` does not do this. While it reconnects,
@@ -34,11 +35,16 @@ use crate::log_error::brief;
 const PATIENCE: Duration = Duration::from_secs(1);
 
 /// How long one attempt to connect may take, the lookup of the name and the
-/// password included. No request waits for it.
+/// password included. The `PING` that follows has `PATIENCE`. No request waits
+/// for either.
 const CONNECTING: Duration = Duration::from_secs(5);
 
 /// Between two attempts.
 const PAUSE: Duration = Duration::from_millis(500);
+
+/// What to look at when Redis refuses the login. Names, never a value.
+const LOGIN_REFUSED: &str = "Redis refuses the login: REDIS_URL must carry the password of this \
+                             Redis, which is REDIS_PASSWORD under Docker Compose";
 
 /// A connection to Redis, shared by its clones, that opens itself again.
 #[derive(Clone)]
@@ -70,7 +76,7 @@ impl RedisLink {
     /// `new`, tried again for as long as `within`: at startup, Redis may
     /// come after us, or still be reading its data.
     ///
-    /// A password Redis refuses is not tried again.
+    /// A login Redis refuses is not tried again.
     pub(crate) async fn within(client: &Client, within: Duration) -> RedisResult<Self> {
         let started = Instant::now();
         loop {
@@ -78,14 +84,11 @@ impl RedisLink {
                 Ok(link) => return Ok(link),
                 Err(error) => error,
             };
-            let hopeless = matches!(
-                error.kind(),
-                ErrorKind::AuthenticationFailed | ErrorKind::InvalidClientConfig
-            );
+            let hopeless = refuses_login(&error) || error.kind() == ErrorKind::InvalidClientConfig;
             if hopeless || started.elapsed() + PAUSE >= within {
                 return Err(error);
             }
-            tracing::warn!(error = %brief(&error), "redis is not there yet, trying again");
+            tracing::warn!(error = %brief(&error), "redis is not ready yet, trying again");
             tokio::time::sleep(PAUSE).await;
         }
     }
@@ -95,7 +98,7 @@ impl RedisLink {
             State::Open(connection, number) => Ok((connection.clone(), *number)),
             State::Closed(_) => Err(std::io::Error::new(
                 std::io::ErrorKind::NotConnected,
-                "redis did not answer, and has not been reached since",
+                "redis is gone, and the link to it is not open again yet",
             )
             .into()),
         }
@@ -131,32 +134,67 @@ impl Shared {
     }
 }
 
-/// Connects until it can, or until nobody holds the link any more.
+/// Connects until it can, or until nobody holds the link any more. Says what
+/// prevents it once, not at each attempt, and again when that changes.
 async fn reopen(link: Weak<Shared>, closed_at: Instant) {
+    let mut told = String::new();
     loop {
         let Some(shared) = link.upgrade() else {
             return;
         };
-        if let Ok(connection) = connect(&shared.client).await {
-            let mut state = shared.state();
-            let (State::Open(_, number) | State::Closed(number)) = *state;
-            *state = State::Open(connection, number + 1);
-            drop(state);
-            tracing::info!(after_ms = closed_at.elapsed().as_millis(), "redis is back");
-            return;
+        match connect(&shared.client).await {
+            Ok(connection) => {
+                let mut state = shared.state();
+                let (State::Open(_, number) | State::Closed(number)) = *state;
+                *state = State::Open(connection, number + 1);
+                drop(state);
+                tracing::info!(after_ms = closed_at.elapsed().as_millis(), "redis is back");
+                return;
+            }
+            Err(error) => {
+                let cause = cause(&error);
+                if cause != told {
+                    tracing::error!(%cause, "redis cannot be used again yet, still trying");
+                    told = cause;
+                }
+            }
         }
         drop(shared);
         tokio::time::sleep(PAUSE).await;
     }
 }
 
+/// A connection that Redis answers on. To connect is not enough: the library
+/// reports a success on a Redis that wants a password it was not given, or that
+/// is still reading its data, where every command then fails.
 async fn connect(client: &Client) -> RedisResult<MultiplexedConnection> {
     let config = AsyncConnectionConfig::new()
         .set_connection_timeout(Some(CONNECTING))
         .set_response_timeout(Some(PATIENCE));
-    client
+    let mut connection = client
         .get_multiplexed_async_connection_with_config(&config)
-        .await
+        .await?;
+    let _: () = redis::cmd("PING").query_async(&mut connection).await?;
+    Ok(connection)
+}
+
+/// Why Redis cannot be used, for the logs and for who starts the process: the
+/// message of `error` and, for a refused login, what to look at.
+pub(crate) fn cause(error: &RedisError) -> String {
+    if refuses_login(error) {
+        format!("{LOGIN_REFUSED} ({})", brief(error))
+    } else {
+        brief(error).to_string()
+    }
+}
+
+/// Whether Redis wants a password it was not given, or not the one it was.
+fn refuses_login(error: &RedisError) -> bool {
+    error.kind() == ErrorKind::AuthenticationFailed
+        || matches!(error.code(), Some("NOAUTH" | "WRONGPASS"))
+        // `NOAUTH` again, answered to the `SELECT` of a database other than 0:
+        // the library keeps its text and not its code.
+        || error.detail() == Some("Authentication required.")
 }
 
 impl ConnectionLike for RedisLink {
@@ -189,6 +227,7 @@ impl ConnectionLike for RedisLink {
 mod tests {
     use super::*;
     use redis::AsyncCommands;
+    use test_env::fake_redis::{FakeRedis, Mood};
     use test_env::redis_door::RedisDoor;
     use uuid::Uuid;
 
@@ -337,35 +376,25 @@ mod tests {
         assert!(asked.elapsed() < PAUSE * 4, "{:?}", asked.elapsed());
     }
 
-    /// No attempt to come would do better. Of a server of its own, for the test
-    /// Redis has no password to refuse in CI.
+    /// Connected to, and of no use yet: the start waits, for as long as for a
+    /// Redis that is not there.
     #[tokio::test]
-    async fn starting_does_not_insist_on_a_password_redis_refuses() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn starting_waits_for_redis_to_read_its_data() {
+        let redis = FakeRedis::new(Mood::Loading).await;
+        let client = Client::open(format!("redis://{}", redis.address)).expect("a URL");
+        let ready = async {
+            tokio::time::sleep(PAUSE * 3).await;
+            redis.restart(Mood::Ready);
+        };
+        let (started, ()) =
+            tokio::join!(RedisLink::within(&client, Duration::from_secs(10)), ready);
+        assert!(is_open(&started.expect("Redis was ready in time")));
 
-        let server = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a port");
-        let port = server.local_addr().expect("bound").port();
-        let attempts = Arc::new(Mutex::new(0));
-        let counted = Arc::clone(&attempts);
-        tokio::spawn(async move {
-            loop {
-                let (mut socket, _) = server.accept().await.expect("a client");
-                *counted.lock().expect("whole") += 1;
-                let mut asked = [0; 1024];
-                let _ = socket.read(&mut asked).await;
-                let refused = b"-WRONGPASS invalid username-password pair\r\n".repeat(3);
-                let _ = socket.write_all(&refused).await;
-                let _ = socket.read(&mut asked).await;
-            }
-        });
-
-        let client = Client::open(format!("redis://:wrong@127.0.0.1:{port}")).expect("a URL");
-        let refused = RedisLink::within(&client, Duration::from_secs(10)).await;
-        let kind = refused.err().map(|error| error.kind());
-        assert_eq!(kind, Some(ErrorKind::AuthenticationFailed));
-        assert_eq!(*attempts.lock().expect("whole"), 1);
+        redis.restart(Mood::Loading);
+        let asked = Instant::now();
+        assert!(RedisLink::within(&client, PAUSE * 3).await.is_err());
+        assert!(asked.elapsed() > PAUSE, "{:?}", asked.elapsed());
+        assert!(asked.elapsed() < PAUSE * 4, "{:?}", asked.elapsed());
     }
 
     /// Once the last clone is dropped, nothing goes on connecting.
