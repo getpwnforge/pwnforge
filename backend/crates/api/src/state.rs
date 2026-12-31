@@ -30,6 +30,9 @@ pub struct AppState {
     /// `DOWNLOADS`, here for the same reason.
     pub uploads: &'static TransferSlots,
     pub downloads: &'static TransferSlots,
+    /// The texts of 64 KiB or more that may be in memory at once, on their way
+    /// in or out: `transfer_slots::LARGE_TEXTS`, here for the same reason.
+    pub large_texts: &'static TransferSlots,
     /// The writes that went through while Redis could not count them.
     pub uncounted_writes: Arc<UncountedWrites>,
     /// The work a request leaves running after its answer, tracked so that a

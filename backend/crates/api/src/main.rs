@@ -4,6 +4,7 @@ mod app;
 mod content_matrix;
 mod error;
 mod healthcheck;
+mod large_text;
 mod middleware;
 mod openapi;
 mod routes;
@@ -120,6 +121,7 @@ async fn main() -> anyhow::Result<()> {
         avatar_uploads: &avatar_service::UPLOADS,
         uploads: &transfer_slots::UPLOADS,
         downloads: &transfer_slots::DOWNLOADS,
+        large_texts: &transfer_slots::LARGE_TEXTS,
         uncounted_writes: Arc::default(),
         background: background.clone(),
     };

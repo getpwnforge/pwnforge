@@ -4183,7 +4183,7 @@
             }
           },
           "413": {
-            "description": "body_too_large: over 64 KiB",
+            "description": "body_too_large: over 256 KiB",
             "content": {
               "application/json": {
                 "schema": {
@@ -4213,7 +4213,7 @@
             }
           },
           "429": {
-            "description": "Rate limited: 300 challenges an hour, 120 writes a minute and 2,000 an hour under workspaces",
+            "description": "Rate limited: 300 challenges an hour, 120 writes a minute and 2,000 an hour under workspaces; too_many_transfers: four texts of 64 KiB or more of the account's are under way",
             "content": {
               "application/json": {
                 "schema": {
@@ -4223,7 +4223,7 @@
             }
           },
           "503": {
-            "description": "service_unavailable: the rate limiter cannot be reached",
+            "description": "service_unavailable: too many large texts under way, or the rate limiter cannot be reached",
             "content": {
               "application/json": {
                 "schema": {
@@ -4487,7 +4487,7 @@
             }
           },
           "413": {
-            "description": "body_too_large: over 64 KiB",
+            "description": "body_too_large: over 256 KiB",
             "content": {
               "application/json": {
                 "schema": {
@@ -4517,7 +4517,17 @@
             }
           },
           "429": {
-            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces; too_many_transfers: four texts of 64 KiB or more of the account's are under way",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "service_unavailable: too many large texts under way",
             "content": {
               "application/json": {
                 "schema": {
@@ -5303,6 +5313,746 @@
           },
           "503": {
             "description": "service_unavailable: the rate limiter cannot be reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/notes": {
+      "get": {
+        "tags": [
+          "Notes"
+        ],
+        "operationId": "list_notes",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The notes of the challenge, the latest first, with the start of each; 200 at most",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/NoteSummary"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Notes"
+        ],
+        "operationId": "create_note",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateNoteInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Note written, by whoever sends it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "malformed_json or invalid_body: the body is not JSON, or could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: a viewer of the workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "workspace_archived",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 640 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "unsupported_media_type: Content-Type is not application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_body, invalid_note_title, note_body_too_long: over 100,000 characters, or invalid_note_body: U+0000; note_quota_reached: the challenge has 200 notes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 200 notes an hour, 120 writes a minute and 2,000 an hour under workspaces; too_many_transfers: four texts of 64 KiB or more of the account's are under way",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "service_unavailable: too many large texts under way, or the rate limiter cannot be reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/notes/{id}": {
+      "get": {
+        "tags": [
+          "Notes"
+        ],
+        "operationId": "get_note",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the note",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The note, whole",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found; note_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_transfers: four texts of 64 KiB or more of the account's are under way",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "service_unavailable: too many large texts under way",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Notes"
+        ],
+        "operationId": "delete_note",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the note",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Note deleted"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: neither its author, as a member still, nor an Admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found; note_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "workspace_archived",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "Notes"
+        ],
+        "operationId": "update_note",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the note",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateNoteInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Note changed. Its revision moved, unless nothing changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "malformed_json or invalid_body: the body is not JSON, or could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: a viewer of the workspace; not_note_author",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found; note_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "workspace_archived; stale_revision: the note moved since the revision sent, current gives the one it has; revision_exhausted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 640 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "unsupported_media_type: Content-Type is not application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_body, invalid_note_title, note_body_too_long: over 100,000 characters, or invalid_note_body: U+0000",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces; too_many_transfers: four texts of 64 KiB or more of the account's are under way",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "service_unavailable: too many large texts under way",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/notes/{id}/tags": {
+      "patch": {
+        "tags": [
+          "Notes"
+        ],
+        "operationId": "set_note_tags",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the note",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetTagsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The tags given replace the ones it had. Its revision does not move",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "malformed_json or invalid_body: the body is not JSON, or could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "insufficient_role: a viewer of the workspace; not_note_author",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found; note_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "workspace_archived",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "unsupported_media_type: Content-Type is not application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_body, unknown_tag, or too_many_tags: over 20",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited: 120 writes a minute and 2,000 an hour under workspaces; too_many_transfers: four texts of 64 KiB or more of the account's are under way",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "service_unavailable: too many large texts under way",
             "content": {
               "application/json": {
                 "schema": {
@@ -8072,6 +8822,27 @@
         },
         "additionalProperties": false
       },
+      "CreateNoteInput": {
+        "type": "object",
+        "description": "Payload for writing a note on a challenge. The caller is its author. Its\ntags are set apart, with `SetTagsInput`.",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "body": {
+            "type": "string",
+            "description": "Markdown, stored as written, empty included."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/NoteKind"
+          },
+          "title": {
+            "type": "string",
+            "description": "Trimmed, and refused without a visible character (422\n`invalid_note_title`)."
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateTeamRequest": {
         "type": "object",
         "required": [
@@ -8728,6 +9499,145 @@
           "member",
           "viewer"
         ]
+      },
+      "NoteKind": {
+        "type": "string",
+        "description": "What a note is for. `other` when nobody says.",
+        "enum": [
+          "analysis",
+          "plan",
+          "gotcha",
+          "idea",
+          "finding",
+          "reference",
+          "other"
+        ]
+      },
+      "NoteResponse": {
+        "type": "object",
+        "description": "One note, whole, as every operation but the list returns it.",
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "body",
+          "tags",
+          "revision",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "author": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Person",
+                "description": "`null` once the author's account is gone."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "body": {
+            "type": "string",
+            "description": "Markdown as it was written: whoever renders it sanitises it."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/NoteKind"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32",
+            "description": "To send back with a change. Moves with the title, the kind and the\nbody, and with nothing else: not with the tags."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TagResponse"
+            },
+            "description": "By slug."
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "NoteSummary": {
+        "type": "object",
+        "description": "A note as a list shows it: the start of its body, never the whole.",
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "excerpt",
+          "excerpt_truncated",
+          "tags",
+          "revision",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "author": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Person",
+                "description": "`null` once the author's account is gone."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "excerpt": {
+            "type": "string",
+            "description": "The first 280 characters of the body. Markdown cut anywhere, so to be\nshown as plain text."
+          },
+          "excerpt_truncated": {
+            "type": "boolean",
+            "description": "Whether the body goes on after the excerpt."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/NoteKind"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TagResponse"
+            },
+            "description": "By slug."
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       },
       "OpenStatus": {
         "type": "string",
@@ -9602,6 +10512,43 @@
         },
         "additionalProperties": false
       },
+      "UpdateNoteInput": {
+        "type": "object",
+        "description": "Payload for changing a note. Absent leaves a field unchanged.",
+        "required": [
+          "revision"
+        ],
+        "properties": {
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NoteKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The `revision` the change was made from, as the note was read. When the\nnote has moved since, nothing is written (409 `stale_revision`)."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "UpdateWorkspaceInput": {
         "type": "object",
         "description": "Payload for PATCH /workspaces/{slug}. The mode, the team and the owner\ncannot be changed, and the avatar is changed through\nPOST /api/v1/avatars/workspaces/{id}.",
@@ -10191,6 +11138,10 @@
     {
       "name": "Flags",
       "description": "Solving a challenge, and the flag kept with the solve"
+    },
+    {
+      "name": "Notes",
+      "description": "Notes written on a challenge"
     },
     {
       "name": "Attachments",

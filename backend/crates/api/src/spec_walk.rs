@@ -91,6 +91,8 @@ fn accepted(route: &str, schema: &str) -> Value {
         "SetStatusInput" => json!({ "status": "in_progress" }),
         "SolveInput" => json!({}),
         "SetFlagInput" => json!({ "flag": null }),
+        "CreateNoteInput" => json!({ "title": "Walk" }),
+        "UpdateNoteInput" => json!({ "revision": 1 }),
         "SetTagsInput" => json!({ "tag_ids": [] }),
         "TagInput" => json!({ "name": format!("walk-{}", &id.simple().to_string()[20..]) }),
         other => panic!("{route}: add a valid {other} here"),

@@ -34,11 +34,10 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Largest request body the API accepts.
 ///
 /// Axum applies a 2 MiB default; this states the real figure instead of
-/// inheriting one. Nothing the API takes today comes close: the biggest is
-/// the contact form's 5000-character message, roughly 20 KiB at worst in
-/// UTF-8. Routes that legitimately need more (writeup bodies, file uploads)
-/// should raise it for themselves with their own `DefaultBodyLimit`, so the
-/// generous limit stays scoped to the routes that earn it.
+/// inheriting one. The routes that need more raise it for themselves with a
+/// `DefaultBodyLimit` of their own: the files, and the notes and challenges of
+/// `large_text`, whose bodies take a place past this very size. `nginx.conf`
+/// has each of these bounds too.
 const MAX_BODY_BYTES: usize = 64 * 1024;
 
 /// In-flight requests allowed per database connection in the pool.
@@ -114,6 +113,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(routes::challenges::router())
         .merge(routes::contact::router())
         .merge(routes::flags::router())
+        .merge(routes::notes::router())
         .merge(routes::tags::router())
         .merge(routes::teams::router())
         .merge(routes::workspaces::router())

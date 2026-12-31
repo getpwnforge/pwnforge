@@ -270,6 +270,7 @@ pub(crate) async fn app_with_avatar_uploads(
 pub(crate) struct TransferSlotsPair {
     pub(crate) uploads: &'static TransferSlots,
     pub(crate) downloads: &'static TransferSlots,
+    pub(crate) large_texts: &'static TransferSlots,
 }
 
 impl Default for TransferSlotsPair {
@@ -281,6 +282,7 @@ impl Default for TransferSlotsPair {
         Self {
             uploads: slots(8, 2),
             downloads: slots(16, 4),
+            large_texts: slots(8, 4),
         }
     }
 }
@@ -303,6 +305,27 @@ pub(crate) async fn app_with_transfers(
     .await
 }
 
+/// The state of `app`, with places for large texts of the test's own: for what
+/// is tested below the router.
+pub(crate) async fn state_with_large_texts(
+    db: &sea_orm::DatabaseConnection,
+    large_texts: &'static TransferSlots,
+) -> AppState {
+    let transfers = TransferSlotsPair {
+        large_texts,
+        ..Default::default()
+    };
+    build_state(
+        db,
+        config(),
+        BackgroundTasks::new(),
+        BootToken::default(),
+        &avatar_service::UPLOADS,
+        transfers,
+    )
+    .await
+}
+
 async fn build_app(
     db: &sea_orm::DatabaseConnection,
     config: Config,
@@ -311,6 +334,27 @@ async fn build_app(
     avatar_uploads: &'static WorkSlots,
     transfers: TransferSlotsPair,
 ) -> axum::Router {
+    crate::app::build_router(
+        build_state(
+            db,
+            config,
+            background,
+            setup_token,
+            avatar_uploads,
+            transfers,
+        )
+        .await,
+    )
+}
+
+async fn build_state(
+    db: &sea_orm::DatabaseConnection,
+    config: Config,
+    background: BackgroundTasks,
+    setup_token: BootToken,
+    avatar_uploads: &'static WorkSlots,
+    transfers: TransferSlotsPair,
+) -> AppState {
     let db = db.clone();
 
     let redis_url = test_env::redis_url();
@@ -337,7 +381,7 @@ async fn build_app(
 
     let storage = ObjectStore::S3(S3Store::new(&config.storage));
 
-    crate::app::build_router(AppState {
+    AppState {
         db,
         redis,
         config: Arc::new(config),
@@ -350,9 +394,10 @@ async fn build_app(
         avatar_uploads,
         uploads: transfers.uploads,
         downloads: transfers.downloads,
+        large_texts: transfers.large_texts,
         uncounted_writes: Arc::default(),
         background,
-    })
+    }
 }
 
 /// A documentation address (RFC 3849) in a /64 of its own per call, so that no

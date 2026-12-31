@@ -976,6 +976,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/notes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_notes"];
+        put?: never;
+        post: operations["create_note"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/notes/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_note"];
+        put?: never;
+        post?: never;
+        delete: operations["delete_note"];
+        options?: never;
+        head?: never;
+        patch: operations["update_note"];
+        trace?: never;
+    };
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/notes/{id}/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["set_note_tags"];
+        trace?: never;
+    };
     "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/solve": {
         parameters: {
             query?: never;
@@ -1482,6 +1530,20 @@ export interface components {
              */
             username?: string | null;
         };
+        /**
+         * @description Payload for writing a note on a challenge. The caller is its author. Its
+         *     tags are set apart, with `SetTagsInput`.
+         */
+        CreateNoteInput: {
+            /** @description Markdown, stored as written, empty included. */
+            body?: string;
+            kind?: components["schemas"]["NoteKind"];
+            /**
+             * @description Trimmed, and refused without a visible character (422
+             *     `invalid_note_title`).
+             */
+            title: string;
+        };
         CreateTeamRequest: {
             color: components["schemas"]["AccentColor"];
             name: string;
@@ -1761,6 +1823,56 @@ export interface components {
          * @enum {string}
          */
         Membership: "owner" | "captain" | "admin" | "member" | "viewer";
+        /**
+         * @description What a note is for. `other` when nobody says.
+         * @enum {string}
+         */
+        NoteKind: "analysis" | "plan" | "gotcha" | "idea" | "finding" | "reference" | "other";
+        /** @description One note, whole, as every operation but the list returns it. */
+        NoteResponse: {
+            author?: components["schemas"]["Person"] | null;
+            /** @description Markdown as it was written: whoever renders it sanitises it. */
+            body: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            kind: components["schemas"]["NoteKind"];
+            /**
+             * Format: int32
+             * @description To send back with a change. Moves with the title, the kind and the
+             *     body, and with nothing else: not with the tags.
+             */
+            revision: number;
+            /** @description By slug. */
+            tags: components["schemas"]["TagResponse"][];
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description A note as a list shows it: the start of its body, never the whole. */
+        NoteSummary: {
+            author?: components["schemas"]["Person"] | null;
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * @description The first 280 characters of the body. Markdown cut anywhere, so to be
+             *     shown as plain text.
+             */
+            excerpt: string;
+            /** @description Whether the body goes on after the excerpt. */
+            excerpt_truncated: boolean;
+            /** Format: uuid */
+            id: string;
+            kind: components["schemas"]["NoteKind"];
+            /** Format: int32 */
+            revision: number;
+            /** @description By slug. */
+            tags: components["schemas"]["TagResponse"][];
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
         /**
          * @description The statuses a challenge can be moved to freely. Not `solved`: a type
          *     without it is what keeps a status change from claiming a solve.
@@ -2152,6 +2264,18 @@ export interface components {
             name?: string | null;
             /** Format: int32 */
             points?: number | null;
+        };
+        /** @description Payload for changing a note. Absent leaves a field unchanged. */
+        UpdateNoteInput: {
+            body?: string | null;
+            kind?: components["schemas"]["NoteKind"] | null;
+            /**
+             * Format: int32
+             * @description The `revision` the change was made from, as the note was read. When the
+             *     note has moved since, nothing is written (409 `stale_revision`).
+             */
+            revision: number;
+            title?: string | null;
         };
         /**
          * @description Payload for PATCH /workspaces/{slug}. The mode, the team and the owner
@@ -5754,7 +5878,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description body_too_large: over 64 KiB */
+            /** @description body_too_large: over 256 KiB */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -5781,7 +5905,7 @@ export interface operations {
                     "application/json": components["schemas"]["UnprocessableErrorResponse"];
                 };
             };
-            /** @description Rate limited: 300 challenges an hour, 120 writes a minute and 2,000 an hour under workspaces */
+            /** @description Rate limited: 300 challenges an hour, 120 writes a minute and 2,000 an hour under workspaces; too_many_transfers: four texts of 64 KiB or more of the account's are under way */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -5790,7 +5914,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description service_unavailable: the rate limiter cannot be reached */
+            /** @description service_unavailable: too many large texts under way, or the rate limiter cannot be reached */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -5984,7 +6108,7 @@ export interface operations {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
-            /** @description body_too_large: over 64 KiB */
+            /** @description body_too_large: over 256 KiB */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -6011,8 +6135,17 @@ export interface operations {
                     "application/json": components["schemas"]["UnprocessableErrorResponse"];
                 };
             };
-            /** @description Rate limited: 120 writes a minute and 2,000 an hour under workspaces */
+            /** @description Rate limited: 120 writes a minute and 2,000 an hour under workspaces; too_many_transfers: four texts of 64 KiB or more of the account's are under way */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description service_unavailable: too many large texts under way */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6569,6 +6702,543 @@ export interface operations {
                 };
             };
             /** @description service_unavailable: the rate limiter cannot be reached */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+        };
+    };
+    list_notes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace slug */
+                slug: string;
+                /** @description Challenge slug */
+                challenge_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The notes of the challenge, the latest first, with the start of each; 200 at most */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoteSummary"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Workspace not found, or no access to it; challenge_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+        };
+    };
+    create_note: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace slug */
+                slug: string;
+                /** @description Challenge slug */
+                challenge_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateNoteInput"];
+            };
+        };
+        responses: {
+            /** @description Note written, by whoever sends it */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoteResponse"];
+                };
+            };
+            /** @description malformed_json or invalid_body: the body is not JSON, or could not be read */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description insufficient_role: a viewer of the workspace */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Workspace not found, or no access to it; challenge_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description workspace_archived */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 640 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description unsupported_media_type: Content-Type is not application/json */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description invalid_body, invalid_note_title, note_body_too_long: over 100,000 characters, or invalid_note_body: U+0000; note_quota_reached: the challenge has 200 notes */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnprocessableErrorResponse"];
+                };
+            };
+            /** @description Rate limited: 200 notes an hour, 120 writes a minute and 2,000 an hour under workspaces; too_many_transfers: four texts of 64 KiB or more of the account's are under way */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description service_unavailable: too many large texts under way, or the rate limiter cannot be reached */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+        };
+    };
+    get_note: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace slug */
+                slug: string;
+                /** @description Challenge slug */
+                challenge_slug: string;
+                /** @description Id of the note */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The note, whole */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoteResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Workspace not found, or no access to it; challenge_not_found; note_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description too_many_transfers: four texts of 64 KiB or more of the account's are under way */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description service_unavailable: too many large texts under way */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_note: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace slug */
+                slug: string;
+                /** @description Challenge slug */
+                challenge_slug: string;
+                /** @description Id of the note */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Note deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description insufficient_role: neither its author, as a member still, nor an Admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Workspace not found, or no access to it; challenge_not_found; note_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description workspace_archived */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Rate limited: 120 writes a minute and 2,000 an hour under workspaces */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+        };
+    };
+    update_note: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace slug */
+                slug: string;
+                /** @description Challenge slug */
+                challenge_slug: string;
+                /** @description Id of the note */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateNoteInput"];
+            };
+        };
+        responses: {
+            /** @description Note changed. Its revision moved, unless nothing changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoteResponse"];
+                };
+            };
+            /** @description malformed_json or invalid_body: the body is not JSON, or could not be read */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description insufficient_role: a viewer of the workspace; not_note_author */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Workspace not found, or no access to it; challenge_not_found; note_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description workspace_archived; stale_revision: the note moved since the revision sent, current gives the one it has; revision_exhausted */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 640 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description unsupported_media_type: Content-Type is not application/json */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description invalid_body, invalid_note_title, note_body_too_long: over 100,000 characters, or invalid_note_body: U+0000 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnprocessableErrorResponse"];
+                };
+            };
+            /** @description Rate limited: 120 writes a minute and 2,000 an hour under workspaces; too_many_transfers: four texts of 64 KiB or more of the account's are under way */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description service_unavailable: too many large texts under way */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+        };
+    };
+    set_note_tags: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace slug */
+                slug: string;
+                /** @description Challenge slug */
+                challenge_slug: string;
+                /** @description Id of the note */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetTagsInput"];
+            };
+        };
+        responses: {
+            /** @description The tags given replace the ones it had. Its revision does not move */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoteResponse"];
+                };
+            };
+            /** @description malformed_json or invalid_body: the body is not JSON, or could not be read */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description insufficient_role: a viewer of the workspace; not_note_author */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Workspace not found, or no access to it; challenge_not_found; note_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description workspace_archived */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 64 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description unsupported_media_type: Content-Type is not application/json */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description invalid_body, unknown_tag, or too_many_tags: over 20 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnprocessableErrorResponse"];
+                };
+            };
+            /** @description Rate limited: 120 writes a minute and 2,000 an hour under workspaces; too_many_transfers: four texts of 64 KiB or more of the account's are under way */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description service_unavailable: too many large texts under way */
             503: {
                 headers: {
                     [name: string]: unknown;

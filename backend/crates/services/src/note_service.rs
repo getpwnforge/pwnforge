@@ -36,7 +36,7 @@ use sea_orm::sea_query::{Expr, Func};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ActiveValue::Unchanged, ColumnTrait, ConnectionTrait,
     DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, QuerySelect, TransactionTrait,
+    QueryOrder, QuerySelect, QueryTrait, TransactionTrait,
 };
 use uuid::Uuid;
 
@@ -52,8 +52,8 @@ use crate::tag_service::{self, TagSetError};
 const TITLE_MAX_CHARS: usize = 200;
 const BODY_MAX_CHARS: usize = 100_000;
 
-/// The HTTP answer each variant is meant for is noted on it; the routes of
-/// Phase 4.7 do the mapping. None holds anything of the note's text.
+/// The HTTP answer each variant is meant for is noted on it; the routes do the
+/// mapping. None holds anything of the note's text.
 #[derive(Debug, thiserror::Error)]
 pub enum NoteError {
     /// 500, as `AppError::Db` answers it: the driver's message is logged,
@@ -270,6 +270,35 @@ pub async fn list_notes(
                 .ok_or(NoteError::DataIntegrity(id))
         })
         .collect()
+}
+
+/// The bytes of a note's body, zero when there is no such note.
+///
+/// For what may be held in memory, before the body is read: it says nothing to
+/// anyone, and checks nobody's access. `get_note` does.
+pub async fn body_bytes(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    slug: &str,
+    note_id: Uuid,
+) -> Result<u64, NoteError> {
+    let Ok(challenge) = challenge_service::challenge_by_slug(workspace_id, slug) else {
+        return Ok(0);
+    };
+    let challenge = challenge
+        .select_only()
+        .column(challenges::Column::Id)
+        .into_query();
+    let bytes: Option<i32> = challenge_notes::Entity::find_by_id(note_id)
+        .select_only()
+        .expr(Expr::expr(
+            Func::cust("octet_length").arg(Expr::col(challenge_notes::Column::Body)),
+        ))
+        .filter(challenge_notes::Column::ChallengeId.in_subquery(challenge))
+        .into_tuple()
+        .one(db)
+        .await?;
+    Ok(bytes.map_or(0, |bytes| u64::from(bytes.unsigned_abs())))
 }
 
 /// One note, whole. Any member.

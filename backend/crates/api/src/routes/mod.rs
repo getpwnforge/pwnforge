@@ -8,6 +8,7 @@ pub mod flags;
 pub mod health;
 pub mod instance;
 pub mod legal;
+pub mod notes;
 pub mod setup;
 pub mod tags;
 pub mod teams;

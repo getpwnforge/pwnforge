@@ -10,7 +10,10 @@
 
 use axum::http::StatusCode;
 use domain::dto::team::TeamRole;
-use domain::entities::{challenge_assignments, challenges, tags, workspace_members, workspaces};
+use domain::entities::{
+    challenge_assignments, challenge_note_tags, challenge_notes, challenges, tags,
+    workspace_members, workspaces,
+};
 use domain::flag::{Flag, FlagInput};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
@@ -88,6 +91,8 @@ enum Who {
     Members,
     /// Whoever made the thing, while they may still write, and the Admins.
     AuthorOrAdmin,
+    /// Whoever wrote the note, and nobody else.
+    Author,
     Admins,
 }
 
@@ -151,7 +156,7 @@ impl Action {
     fn signature_admits(&self, caller: Caller) -> bool {
         let least = match self.who {
             Who::Viewers => TeamRole::Viewer,
-            Who::Members | Who::AuthorOrAdmin => TeamRole::Member,
+            Who::Members | Who::AuthorOrAdmin | Who::Author => TeamRole::Member,
             Who::Admins => TeamRole::Admin,
         };
         caller.role().level() >= least.level()
@@ -171,8 +176,20 @@ impl Action {
         if state == State::Ended && self.locks {
             return (StatusCode::CONFLICT, Some("challenge_locked"));
         }
-        if self.who == Who::AuthorOrAdmin && !caller.is_admin() && caller != Caller::Author {
-            return forbidden;
+        let author = matches!(caller, Caller::Author | Caller::Owner);
+        let admitted = match self.who {
+            Who::AuthorOrAdmin => author || caller.is_admin(),
+            Who::Author => author,
+            _ => true,
+        };
+        if !admitted {
+            // No role would do.
+            let code = if self.who == Who::Author {
+                "not_note_author"
+            } else {
+                "insufficient_role"
+            };
+            return (StatusCode::FORBIDDEN, Some(code));
         }
         (self.ok, None)
     }
@@ -180,7 +197,7 @@ impl Action {
 
 fn actions() -> Vec<Action> {
     use StatusCode as S;
-    use Who::{Admins, AuthorOrAdmin, Members, Viewers};
+    use Who::{Admins, Author, AuthorOrAdmin, Members, Viewers};
     let new_challenge = |_: &Subject| json!({ "name": "Baby heap", "category": "pwn" });
     let new_tag = |_: &Subject| json!({ "name": short("new") });
 
@@ -256,6 +273,46 @@ fn actions() -> Vec<Action> {
             )
         },
         Action::new("get", "/flag-reveals", Admins, S::OK),
+        Action::new("get", "/challenges/{challenge_slug}/notes", Viewers, S::OK),
+        Action::new(
+            "post",
+            "/challenges/{challenge_slug}/notes",
+            Members,
+            S::CREATED,
+        )
+        .with(|_| json!({ "title": "x" }), json!({ "title": "" })),
+        Action::new(
+            "get",
+            "/challenges/{challenge_slug}/notes/{id}",
+            Viewers,
+            S::OK,
+        ),
+        Action::new(
+            "patch",
+            "/challenges/{challenge_slug}/notes/{id}",
+            Author,
+            S::OK,
+        )
+        .with(
+            |_| json!({ "revision": 1, "title": "x" }),
+            json!({ "revision": 1, "title": "" }),
+        ),
+        Action::new(
+            "delete",
+            "/challenges/{challenge_slug}/notes/{id}",
+            AuthorOrAdmin,
+            S::NO_CONTENT,
+        ),
+        Action::new(
+            "patch",
+            "/challenges/{challenge_slug}/notes/{id}/tags",
+            Author,
+            S::OK,
+        )
+        .with(
+            |subject| json!({ "tag_ids": [subject.tag] }),
+            json!({ "tag_ids": [Uuid::nil()] }),
+        ),
         Action::new("get", "/tags", Viewers, S::OK),
         Action::new("post", "/tags", Members, S::CREATED).with(new_tag, json!({ "name": "" })),
         Action::new("patch", "/tags/{id}", Admins, S::OK).with(new_tag, json!({ "name": "" })),
@@ -368,6 +425,7 @@ async fn solo_world(db: &DatabaseConnection, state: State) -> World {
 struct Subject {
     challenge: challenges::Model,
     tag: Uuid,
+    note: Uuid,
     assignee: Uuid,
 }
 
@@ -401,6 +459,18 @@ async fn subject(db: &DatabaseConnection, world: &World, author: Uuid, solved: b
     .await
     .expect("the tag must insert")
     .id;
+    let note = challenge_notes::ActiveModel {
+        challenge_id: Set(challenge.id),
+        author_id: Set(Some(author)),
+        kind: Set("other".to_owned()),
+        title: Set("Fixture".to_owned()),
+        body: Set(String::new()),
+        revision: Set(1),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("the note must insert");
     let assignee = world
         .callers
         .iter()
@@ -408,6 +478,7 @@ async fn subject(db: &DatabaseConnection, world: &World, author: Uuid, solved: b
         .map(|(_, user)| *user)
         .expect("someone who can work on it");
     Subject {
+        note: note.id,
         challenge,
         tag,
         assignee,
@@ -418,6 +489,7 @@ impl Subject {
     fn uri(&self, world: &World, action: &Action) -> String {
         let id = match action.path {
             path if path.starts_with("/tags/") => self.tag.to_string(),
+            path if path.contains("/notes/") => self.note.to_string(),
             _ => String::new(),
         };
         let uri = format!("{WORKSPACE}{}", action.path)
@@ -437,13 +509,20 @@ impl Subject {
             .order_by_asc(tags::Column::Id);
         let assignments = challenge_assignments::Entity::find()
             .filter(challenge_assignments::Column::ChallengeId.eq(self.challenge.id));
+        let notes = challenge_notes::Entity::find()
+            .filter(challenge_notes::Column::ChallengeId.eq(self.challenge.id))
+            .order_by_asc(challenge_notes::Column::Id);
+        let links = challenge_note_tags::Entity::find()
+            .filter(challenge_note_tags::Column::NoteId.eq(self.note));
         let count = challenges::Entity::find()
             .filter(challenges::Column::WorkspaceId.eq(world.workspace.id));
         format!(
-            "{:?} {:?} {:?} {}",
+            "{:?} {:?} {:?} {:?} {:?} {}",
             challenge.one(db).await.expect("the challenge must load"),
             tags.all(db).await.expect("the tags must load"),
             assignments.all(db).await.expect("the assignees must load"),
+            notes.all(db).await.expect("the notes must load"),
+            links.all(db).await.expect("the tags must load"),
             count.all(db).await.expect("the challenges must load").len(),
         )
     }

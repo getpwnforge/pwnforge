@@ -1,6 +1,6 @@
 // backend/crates/services/src/transfer_slots.rs
 
-//! How many files may be on their way at once, for the whole process and for
+//! How many files, and large texts, may be on their way at once, for the whole process and for
 //! one account.
 //!
 //! A transfer lasts minutes when its client is slow, and holds buffers all
@@ -27,6 +27,11 @@ const WAIT: Duration = Duration::from_secs(1);
 
 pub static UPLOADS: TransferSlots = TransferSlots::new(8, 2, WAIT);
 pub static DOWNLOADS: TransferSlots = TransferSlots::new(16, 4, WAIT);
+
+/// The notes and descriptions of 64 KiB or more, on their way in or out. A
+/// smaller text never takes one, so that these full keep nobody from an
+/// ordinary note.
+pub static LARGE_TEXTS: TransferSlots = TransferSlots::new(8, 4, WAIT);
 
 #[derive(Debug, thiserror::Error)]
 pub enum TransferSlotError {

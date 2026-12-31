@@ -206,10 +206,30 @@ expect "not one byte more" "413" "$(post post "$FILES" $((50 * MIB + 1)))"
 expect "it is passed on as it comes" "answered" "$(post early "$FILES" $((40 * MIB)))"
 # The control of the line above.
 expect "an avatar is not" "nothing" "$(post early /api/v1/avatars/me $((4 * MIB)))"
-for path in /api/v1/x "$FILES/x" "$FILES/" /api/v1/workspaces/w/challenges/c-1/notes \
-    /api/v1/workspaces/w/attachments; do
+CHALLENGES=/api/v1/workspaces/w/challenges
+for path in /api/v1/x "$FILES/x" "$FILES/" /api/v1/workspaces/w/attachments \
+    "$CHALLENGES/" "$CHALLENGES/c-1/" "$CHALLENGES/c-1/flag" "$CHALLENGES/c-1/tags" \
+    "$CHALLENGES/c-1/notes/" "$CHALLENGES/c-1/notes/n/tags" /api/v1/workspaces/w/tags; do
     expect "the rest keeps its 64 KiB: $path" "413" "$(post post "$path" 65537)"
 done
+while read -r path size; do
+    expect "a text of $((size / 1024)) KiB goes through: $path" \
+        "200 $size 0" "$(post post "$path" "$size")"
+    expect "not one byte more" "413" "$(post post "$path" $((size + 1)))"
+    expect "it is not passed on before its end" "nothing" "$(post early "$path" "$size")"
+    expect "one client may hold as few" \
+        "10 got 429, the other client 200" \
+        "$(CROWD_PATH=$path CROWD_SIZE=110 crowd 198.51.100.8 198.51.100.7)"
+    expect "the client's address is passed on" \
+        "198.51.100.7 | 198.51.100.7" \
+        "$(docker exec -e "SEEN_PATH=$path" "$RUN-proxy" \
+            python -I /check.py seen "$RUN-site" 'X-Forwarded-For: 6.6.6.6, 198.51.100.7')"
+done <<EOF
+$CHALLENGES 262144
+$CHALLENGES/c-1 262144
+$CHALLENGES/c-1/notes 655360
+$CHALLENGES/c-1/notes/n 655360
+EOF
 expect "the client's address is passed on as elsewhere" \
     "198.51.100.7 | 198.51.100.7" \
     "$(docker exec -e "SEEN_PATH=$FILES" "$RUN-proxy" \

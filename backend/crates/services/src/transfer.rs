@@ -399,6 +399,31 @@ pub async fn send(
     }
 }
 
+/// Feeds `client` with `pieces`, and returns once it has taken the last one, or
+/// `within` after the start: however slowly it reads, what the pieces are cut
+/// from is not kept longer. Its body then ends short of its size, which cuts
+/// the connection.
+pub async fn send_pieces(
+    pieces: impl Iterator<Item = Bytes>,
+    client: mpsc::Sender<Bytes>,
+    within: Duration,
+) -> Result<(), TransferError> {
+    let taken = async {
+        for piece in pieces {
+            if client.send(piece).await.is_err() {
+                return Err(TransferError::ClientGone);
+            }
+        }
+        // The last one still waits in the channel. The connection drops the
+        // body once it has it.
+        client.closed().await;
+        Ok(())
+    };
+    tokio::time::timeout(within, taken)
+        .await
+        .unwrap_or(Err(TransferError::ClientStalled))
+}
+
 async fn hand_over(
     client: &mpsc::Sender<Bytes>,
     chunk: Bytes,
@@ -415,6 +440,50 @@ async fn hand_over(
 mod tests {
     use super::*;
     use crate::storage_service::MemoryStore;
+
+    /// The pieces are let go of with the last one taken, or at the deadline
+    /// for a client that does not read, or at once for one that left.
+    #[tokio::test]
+    async fn pieces_are_held_no_longer_than_their_client_takes() {
+        let pieces = || (0..50).map(|_| Bytes::from_static(&[7; 1024]));
+        let long = Duration::from_secs(20);
+
+        let (client, body) = channel_body(50 * 1024);
+        let feed = tokio::spawn(send_pieces(pieces(), client, long));
+        let read = read_whole(body).await.expect("the whole");
+        assert_eq!(read, 50 * 1024);
+        feed.await.expect("no panic").expect("all taken");
+
+        // Until the last one is taken, not only sent.
+        let (client, body) = channel_body(1024);
+        let mut feed = tokio::spawn(send_pieces(pieces().take(1), client, long));
+        let early = tokio::time::timeout(Duration::from_millis(100), &mut feed).await;
+        assert!(early.is_err(), "nobody has read it");
+        assert_eq!(read_whole(body).await.expect("the whole"), 1024);
+        feed.await.expect("no panic").expect("taken");
+
+        let (client, body) = channel_body(50 * 1024);
+        let started = std::time::Instant::now();
+        let stalled = send_pieces(pieces(), client, Duration::from_millis(200)).await;
+        assert!(matches!(stalled, Err(TransferError::ClientStalled)));
+        assert!(started.elapsed() < long);
+        assert!(read_whole(body).await.is_err(), "it ends short");
+
+        let (client, body) = channel_body(50 * 1024);
+        drop(body);
+        let gone = tokio::time::timeout(long / 2, send_pieces(pieces(), client, long)).await;
+        assert!(matches!(gone, Ok(Err(TransferError::ClientGone))));
+    }
+
+    /// The bytes of a body, to its end.
+    async fn read_whole(mut body: ChannelBody) -> Result<usize, BoxError> {
+        let mut read = 0;
+        while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await
+        {
+            read += frame?.into_data().map_or(0, |data| data.len());
+        }
+        Ok(read)
+    }
 
     /// Short enough for a test to wait for, long enough for a busy machine.
     const BRISK: Pace = Pace {

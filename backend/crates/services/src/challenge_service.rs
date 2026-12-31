@@ -82,8 +82,8 @@ const DESCRIPTION_MAX_CHARS: usize = 20_000;
 const CONNECTION_INFO_MAX_CHARS: usize = 2_000;
 const EXTERNAL_URL_MAX_CHARS: usize = 2_048;
 
-/// The HTTP answer each variant is meant for is noted on it; the routes of
-/// Phase 4.6 do the mapping.
+/// The HTTP answer each variant is meant for is noted on it; the routes
+/// do the mapping.
 #[derive(Debug, thiserror::Error)]
 pub enum ChallengeError {
     /// 500, as `AppError::Db` answers it: the driver's message is logged,

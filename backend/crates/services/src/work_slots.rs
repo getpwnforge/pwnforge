@@ -21,10 +21,18 @@
 //! | Avatar renders, 190 MiB each (`avatar_service::RENDERS`) | 1 | 190 |
 //! | Files received, 2.5 MiB each (`transfer_slots::UPLOADS`) | 8 | 20 |
 //! | Files sent, 2.5 MiB each (`transfer_slots::DOWNLOADS`) | 16 | 40 |
+//! | Large texts, 3 MiB each (`transfer_slots::LARGE_TEXTS`) | 8 | 24 |
 //!
-//! That is 411 MiB. The rest is for the other connections and the admin CLI,
+//! That is 435 MiB. The rest is for the other connections and the admin CLI,
 //! which runs in the same container and hashes once. A second render does not
 //! fit in it.
+//!
+//! One thing has no slot: an answer whose client reads it slowly. A list of
+//! 200 notes, each with the longest excerpt and tags, is about 0.8 MiB, and
+//! 125 of those took 106 MiB. Added to the table, that is more than the limit.
+//! What keeps it under in practice is that few of these reach their size at
+//! once: with every kind of work above at the same time, but avatars of an
+//! ordinary size, the most measured is 221 MiB.
 //!
 //! What a file takes is mostly the kernel's buffers of its two connections, to
 //! the client and to the store. The `sysctls` of `docker-compose.yml` keep them

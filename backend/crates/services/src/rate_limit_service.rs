@@ -117,6 +117,7 @@ const WORKSPACE_CREATION_WINDOW_SECS: i64 = 60 * 60;
 // all day, stay far below.
 const CHALLENGE_CREATION_LIMIT: isize = 300;
 const TAG_CREATION_LIMIT: isize = 100;
+const NOTE_CREATION_LIMIT: isize = 200;
 const CONTENT_CREATION_WINDOW_SECS: i64 = 60 * 60;
 
 // A flag read in clear, per account. Enough to go through a finished event by
@@ -608,6 +609,20 @@ pub async fn check_tag_creation(
     .await
 }
 
+/// A note written, per account. The caller fails closed.
+pub async fn check_note_creation(
+    redis: &mut ConnectionManager,
+    user_id: Uuid,
+) -> Result<RateLimitDecision, redis::RedisError> {
+    check_window(
+        redis,
+        &note_creation_key(user_id),
+        NOTE_CREATION_LIMIT,
+        CONTENT_CREATION_WINDOW_SECS,
+    )
+    .await
+}
+
 /// A flag read in clear, per account. The caller fails closed.
 pub async fn check_flag_reveal(
     redis: &mut ConnectionManager,
@@ -950,6 +965,10 @@ fn flag_reveal_burst_key(user_id: Uuid) -> String {
 
 fn flag_reveal_hourly_key(user_id: Uuid) -> String {
     format!("ratelimit:flag:reveal:hourly:user:{user_id}")
+}
+
+fn note_creation_key(user_id: Uuid) -> String {
+    format!("ratelimit:note:create:user:{user_id}")
 }
 
 fn workspace_write_burst_key(user_id: Uuid) -> String {

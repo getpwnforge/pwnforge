@@ -949,6 +949,7 @@ mod tests {
         let slots = TransferSlotsPair {
             uploads: one(),
             downloads: one(),
+            ..Default::default()
         };
         let app = app_with_transfers(&db, config(), BackgroundTasks::new(), slots).await;
         let (_, file) = send(&app, &w, w.member, b"content").await;

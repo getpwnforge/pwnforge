@@ -6,11 +6,12 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{DefaultBodyLimit, FromRequest, Path, Request, State},
     http::StatusCode,
     routing::{get, patch, post},
 };
 
+use crate::large_text::{self, CHALLENGE_BODY_BYTES, announced};
 use crate::middleware::workspace::{WorkspaceMember, role};
 use crate::middleware::{auth::AuthUser, json::JsonBody, path::PathId};
 use crate::routes::enforce_limit;
@@ -27,12 +28,16 @@ use services::{challenge_service, rate_limit_service};
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/categories", get(list_categories))
-        .route("/workspaces/{slug}/challenges", post(create_challenge))
+        .route(
+            "/workspaces/{slug}/challenges",
+            post(create_challenge).layer(DefaultBodyLimit::max(CHALLENGE_BODY_BYTES)),
+        )
         .route(
             "/workspaces/{slug}/challenges/{challenge_slug}",
             get(get_challenge)
                 .patch(update_challenge)
-                .delete(delete_challenge),
+                .delete(delete_challenge)
+                .layer(DefaultBodyLimit::max(CHALLENGE_BODY_BYTES)),
         )
         .route(
             "/workspaces/{slug}/challenges/{challenge_slug}/status",
@@ -81,18 +86,21 @@ async fn list_categories(
         (status = 403, description = "insufficient_role: a viewer of the workspace", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it", body = SimpleErrorResponse),
         (status = 409, description = "workspace_archived; challenge_locked: the event has ended, and the workspace locks its challenges then", body = SimpleErrorResponse),
-        (status = 413, description = "body_too_large: over 64 KiB", body = SimpleErrorResponse),
+        (status = 413, description = "body_too_large: over 256 KiB", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "invalid_body, invalid_challenge_name, challenge_name_not_sluggable, challenge_name_reserved, unknown_category, invalid_points, description_too_long, invalid_description, connection_info_too_long, invalid_connection_info, invalid_external_url, or challenge_quota_reached: the workspace has 2,000 challenges", body = UnprocessableErrorResponse),
-        (status = 429, description = "Rate limited: 300 challenges an hour, 120 writes a minute and 2,000 an hour under workspaces", body = SimpleErrorResponse),
-        (status = 503, description = "service_unavailable: the rate limiter cannot be reached", body = SimpleErrorResponse),
+        (status = 429, description = "Rate limited: 300 challenges an hour, 120 writes a minute and 2,000 an hour under workspaces; too_many_transfers: four texts of 64 KiB or more of the account's are under way", body = SimpleErrorResponse),
+        (status = 503, description = "service_unavailable: too many large texts under way, or the rate limiter cannot be reached", body = SimpleErrorResponse),
     )
 )]
 async fn create_challenge(
     State(state): State<AppState>,
     member: WorkspaceMember<role::Member>,
-    JsonBody(input): JsonBody<CreateChallengeInput>,
+    request: Request,
 ) -> Result<(StatusCode, Json<ChallengeResponse>), AppError> {
+    // Until the answer, whose size the budget counts apart.
+    let _place = large_text::place_for(&state, member.user_id, announced(&request), 0).await?;
+    let JsonBody(input) = JsonBody::<CreateChallengeInput>::from_request(request, &state).await?;
     let mut redis = state.redis.clone();
     enforce_limit(
         "challenge creation",
@@ -151,18 +159,21 @@ async fn get_challenge(
         (status = 403, description = "insufficient_role: a viewer of the workspace", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it; challenge_not_found", body = SimpleErrorResponse),
         (status = 409, description = "workspace_archived; challenge_locked: the event has ended, and the workspace locks its challenges then", body = SimpleErrorResponse),
-        (status = 413, description = "body_too_large: over 64 KiB", body = SimpleErrorResponse),
+        (status = 413, description = "body_too_large: over 256 KiB", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "invalid_body, invalid_challenge_name, unknown_category, invalid_points, description_too_long, invalid_description, connection_info_too_long, invalid_connection_info, invalid_external_url", body = UnprocessableErrorResponse),
-        (status = 429, description = "Rate limited: 120 writes a minute and 2,000 an hour under workspaces", body = SimpleErrorResponse),
+        (status = 429, description = "Rate limited: 120 writes a minute and 2,000 an hour under workspaces; too_many_transfers: four texts of 64 KiB or more of the account's are under way", body = SimpleErrorResponse),
+        (status = 503, description = "service_unavailable: too many large texts under way", body = SimpleErrorResponse),
     )
 )]
 async fn update_challenge(
     State(state): State<AppState>,
     member: WorkspaceMember<role::Member>,
     Path((_slug, challenge)): Path<(String, String)>,
-    JsonBody(input): JsonBody<UpdateChallengeInput>,
+    request: Request,
 ) -> Result<Json<ChallengeResponse>, AppError> {
+    let _place = large_text::place_for(&state, member.user_id, announced(&request), 0).await?;
+    let JsonBody(input) = JsonBody::<UpdateChallengeInput>::from_request(request, &state).await?;
     let challenge = challenge_service::update_challenge(
         &state.db,
         member.workspace.id,
