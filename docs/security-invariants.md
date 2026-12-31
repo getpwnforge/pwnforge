@@ -275,6 +275,28 @@ open tab, all the time: both numbers are to be set again with it. nginx counts a
 request once its headers are read, and one whose headers never end is not
 counted: only a proxy in front stops those.
 
+## A Redis that is gone keeps nobody waiting
+
+Redis holds the rate limits and a cache of who is suspended, nothing that would
+be missed. So its absence costs a request one second at most, once, and never
+the thirty after which a request is given up. `services::redis_link` is the only
+way to it:
+
+- **One command waits, not each.** The first that has no answer within a second
+  closes the link, and every other fails at once until Redis is back. A sign-in
+  sends five commands one after the other: a bound on each would be a bound on
+  nothing. The `ConnectionManager` of the `redis` crate makes each of them wait
+  for its attempts to connect, 9.5 seconds with its defaults: its feature stays
+  off.
+- **Connecting has a longer bound, and no request waits for it.** A task of its
+  own tries again until Redis answers, so a restart of Redis takes no restart of
+  the backend.
+- **Slow is not gone.** A Redis that answers in 300 ms is waited for. An error it
+  answers with, about a key or a command, does not close the link.
+- **What a failure means is the caller's to say:** a limit refuses or lets
+  through by the table below, the suspension is read from the database, a mail
+  that cannot be counted is not sent, and `/health` answers `503`.
+
 ## Rate limits fail open only where a secret sits underneath
 
 When the limiter itself is unavailable, whether Redis is down or the network
@@ -308,14 +330,22 @@ The last row is one limit for every write under a workspace, 120 a minute and
 `WorkspaceMember` extractor counts it, so a new route cannot forget it, and
 `spec_walk` checks that each one does. It passes without Redis because nothing
 rests on it alone: refusing would stop everyone from working for as long as
-Redis is down. A write waits half a second for its count, no more, since the
-connection manager would try to reach Redis again for ten. It then leaves one
-line a minute in the logs, with the number of writes that went uncounted.
+Redis is down. It then leaves one line a minute in the logs, with the number of
+writes that went uncounted.
 
 It counts methods, and a read may have to be a `POST`: a flag that comes out, or
 a search whose text must not reach nginx's log. Such a route takes
 `WorkspaceMember<role::Reading<R>>`, is not counted there, and needs a limit of
 its own.
+
+A count and what is left of its window come in one answer
+(`rate_limit_service::check_windows`), and two windows in one as well. Asked for
+apart, Redis could go in between, and a limit that fails open would let through
+a request it had just found over the limit. When the answer has no delay, the
+client is told the whole window.
+
+`api::redis_outage` sends a request to every row of the table, and to every
+other use of Redis, with it there, gone and frozen. A new use goes in both.
 
 How many of anything an account, a team or a workspace may have is in
 `services::quotas`, all in one place, with the lock each is counted under:
