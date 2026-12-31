@@ -1,7 +1,7 @@
 // crates/services/src/rate_limit_service.rs
 use crate::token_service::hash_opaque_token;
-use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
+use redis::{AsyncCommands, ExistenceCheck, SetExpiry, SetOptions};
 use std::net::{IpAddr, Ipv6Addr};
 use uuid::Uuid;
 
@@ -1067,10 +1067,18 @@ async fn check_window(
     limit: isize,
     window_secs: i64,
 ) -> Result<RateLimitDecision, redis::RedisError> {
-    let count: isize = redis.incr(key, 1).await?;
-    if count == 1 {
-        let _: () = redis.expire(key, window_secs).await?;
-    }
+    // In one transaction, so that no count is left without an expiry when the
+    // caller stops waiting halfway: it would refuse for good once full.
+    let opening = SetOptions::default()
+        .conditional_set(ExistenceCheck::NX)
+        .with_expiration(SetExpiry::EX(window_secs.unsigned_abs()));
+    let (count,): (isize,) = redis::pipe()
+        .atomic()
+        .set_options(key, 0, opening)
+        .ignore()
+        .incr(key, 1)
+        .query_async(redis)
+        .await?;
 
     if count > limit {
         let ttl: i64 = redis.ttl(key).await?;
@@ -1150,5 +1158,27 @@ mod tests {
         ] {
             assert_eq!(mailbox(address), name, "{address}");
         }
+    }
+
+    /// A count expires with its window, which starts with the first request
+    /// and which the next ones do not move.
+    #[tokio::test]
+    async fn a_window_ends_when_it_was_to() {
+        let client = redis::Client::open(test_env::redis_url()).expect("a Redis URL");
+        let mut redis = ConnectionManager::new(client).await.expect("a Redis");
+        let key = format!("test:window:{}", Uuid::now_v7());
+        let allowed = check_window(&mut redis, &key, 2, 60).await;
+        assert!(matches!(allowed, Ok(RateLimitDecision::Allowed)));
+        let ttl: i64 = redis.ttl(&key).await.expect("a ttl");
+        assert!((1..=60).contains(&ttl), "{ttl}");
+
+        let _: () = redis.expire(&key, 30).await.expect("written");
+        let allowed = check_window(&mut redis, &key, 2, 60).await;
+        assert!(matches!(allowed, Ok(RateLimitDecision::Allowed)));
+        let refused = check_window(&mut redis, &key, 2, 60).await;
+        let Ok(RateLimitDecision::Limited { retry_after_secs }) = refused else {
+            panic!("the third of two is refused");
+        };
+        assert!((1..=30).contains(&retry_after_secs), "{retry_after_secs}");
     }
 }

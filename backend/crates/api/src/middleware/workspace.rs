@@ -114,28 +114,37 @@ impl<R: RequiredRole> FromRequestParts<AppState> for WorkspaceMember<R> {
     }
 }
 
+/// How long a write waits to be counted. Without a bound, it would wait for
+/// each attempt to reach a Redis that is gone, 9.5 seconds in all.
+const COUNTING: Duration = Duration::from_millis(500);
+
 /// Counts one write against the account. Lets it through when the limiter
-/// cannot answer, alone among the limits on an account: see
+/// cannot answer in time, alone among the limits on an account: see
 /// docs/security-invariants.md.
 async fn count_write(state: &AppState, user_id: Uuid) -> Result<(), AppError> {
     let mut redis = state.redis.clone();
-    match rate_limit_service::check_workspace_write(&mut redis, user_id).await {
-        Ok(RateLimitDecision::Allowed) => Ok(()),
-        Ok(RateLimitDecision::Limited { retry_after_secs }) => {
-            Err(AppError::RateLimited { retry_after_secs })
+    let counted = tokio::time::timeout(
+        COUNTING,
+        rate_limit_service::check_workspace_write(&mut redis, user_id),
+    )
+    .await;
+    let error = match counted {
+        Ok(Ok(RateLimitDecision::Allowed)) => return Ok(()),
+        Ok(Ok(RateLimitDecision::Limited { retry_after_secs })) => {
+            return Err(AppError::RateLimited { retry_after_secs });
         }
-        Err(error) => {
-            if let Some(uncounted) = state.uncounted_writes.one_more(Instant::now()) {
-                tracing::error!(
-                    limiter = "workspace writes",
-                    uncounted,
-                    error = %brief(&error),
-                    "rate limiter unavailable, writes go uncounted"
-                );
-            }
-            Ok(())
-        }
+        Ok(Err(error)) => brief(&error).to_string(),
+        Err(late) => brief(&late).to_string(),
+    };
+    if let Some(uncounted) = state.uncounted_writes.one_more(Instant::now()) {
+        tracing::error!(
+            limiter = "workspace writes",
+            uncounted,
+            error,
+            "rate limiter unavailable, writes go uncounted"
+        );
     }
+    Ok(())
 }
 
 /// The writes let through without a count, said once a minute at most: while
@@ -198,6 +207,49 @@ async fn extract_slug(parts: &mut Parts, state: &AppState) -> Result<String, App
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{create_user, db, state_with_large_texts};
+    use services::transfer_slots::LARGE_TEXTS;
+    use tokio::net::{TcpListener, TcpStream};
+
+    /// Redis gone, a write goes on at once. The connection manager alone would
+    /// have it wait for all of its attempts.
+    #[tokio::test]
+    async fn a_write_does_not_wait_for_a_redis_that_is_gone() {
+        let db = db().await;
+        let mut state = state_with_large_texts(&db, &LARGE_TEXTS).await;
+        let url = test_env::redis_url();
+        let (before, address) = url.rsplit_once('@').expect("a password in the URL");
+        // Without the number of the database.
+        let address = address.split('/').next().unwrap_or(address).to_owned();
+        let door = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let port = door.local_addr().expect("bound").port();
+        let through = tokio::spawn(async move {
+            let (mut near, _) = door.accept().await.expect("a client");
+            let mut far = TcpStream::connect(address).await.expect("the test Redis");
+            let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+        });
+        let client = redis::Client::open(format!("{before}@127.0.0.1:{port}")).expect("a URL");
+        state.redis = redis::aio::ConnectionManager::new(client)
+            .await
+            .expect("through the door");
+        let user = create_user(&db).await;
+        assert!(count_write(&state, user).await.is_ok());
+        assert_eq!(
+            state.uncounted_writes.0.lock().expect("whole").said_at,
+            None
+        );
+
+        through.abort();
+        for _ in 0..3 {
+            let asked = Instant::now();
+            assert!(count_write(&state, user).await.is_ok());
+            let waited = asked.elapsed();
+            assert!(waited < Duration::from_secs(2), "{waited:?}");
+        }
+        let uncounted = state.uncounted_writes.0.lock().expect("whole");
+        assert!(uncounted.said_at.is_some());
+        assert_eq!(uncounted.since, 2);
+    }
 
     #[test]
     fn uncounted_writes_are_said_once_a_minute() {

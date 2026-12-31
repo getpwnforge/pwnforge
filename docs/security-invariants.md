@@ -308,8 +308,9 @@ The last row is one limit for every write under a workspace, 120 a minute and
 `WorkspaceMember` extractor counts it, so a new route cannot forget it, and
 `spec_walk` checks that each one does. It passes without Redis because nothing
 rests on it alone: refusing would stop everyone from working for as long as
-Redis is down. It then leaves one line a minute in the logs, with the number of
-writes that went uncounted.
+Redis is down. A write waits half a second for its count, no more, since the
+connection manager would try to reach Redis again for ten. It then leaves one
+line a minute in the logs, with the number of writes that went uncounted.
 
 It counts methods, and a read may have to be a `POST`: a flag that comes out, or
 a search whose text must not reach nginx's log. Such a route takes
