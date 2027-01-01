@@ -8918,6 +8918,31 @@
           "workspace_archived"
         ]
       },
+      "CategoryCounts": {
+        "type": "object",
+        "description": "How many challenges of a workspace are in a category, and how many of them\nare solved.",
+        "required": [
+          "category",
+          "total",
+          "solved"
+        ],
+        "properties": {
+          "category": {
+            "type": "string",
+            "description": "The slug of the category."
+          },
+          "solved": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "CategoryResponse": {
         "type": "object",
         "description": "A category a challenge may have. The instance seeds them, nobody edits them.",
@@ -9376,6 +9401,16 @@
           "items"
         ],
         "properties": {
+          "category_counts": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/CategoryCounts"
+            },
+            "description": "As `counts`, by category: one entry for each category that holds a\nchallenge, in the order of the slugs."
+          },
           "counts": {
             "oneOf": [
               {

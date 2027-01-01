@@ -340,6 +340,16 @@ pub struct ChallengeCounts {
     pub blocked: u64,
 }
 
+/// How many challenges of a workspace are in a category, and how many of them
+/// are solved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct CategoryCounts {
+    /// The slug of the category.
+    pub category: String,
+    pub total: u64,
+    pub solved: u64,
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ChallengePage {
     pub items: Vec<ChallengeSummary>,
@@ -348,6 +358,9 @@ pub struct ChallengePage {
     /// Over the whole workspace, whatever the filters. With the first page
     /// only, `null` on the others.
     pub counts: Option<ChallengeCounts>,
+    /// As `counts`, by category: one entry for each category that holds a
+    /// challenge, in the order of the slugs.
+    pub category_counts: Option<Vec<CategoryCounts>>,
 }
 
 #[cfg(test)]
@@ -480,6 +493,16 @@ mod tests {
             items: vec![item; ChallengeSearchInput::MAX_LIMIT as usize],
             next_cursor: Some("c".repeat(1_200)),
             counts: Some(ChallengeCounts::default()),
+            // Nothing bounds the categories of an instance. Fifty is what the
+            // list filters by at most.
+            category_counts: Some(vec![
+                CategoryCounts {
+                    category: "c".repeat(32),
+                    total: 2_000,
+                    solved: 2_000,
+                };
+                50
+            ]),
         };
         let bytes = serde_json::to_vec(&page).expect("serializable").len();
         assert!(bytes <= 512 * 1024, "{bytes} bytes");

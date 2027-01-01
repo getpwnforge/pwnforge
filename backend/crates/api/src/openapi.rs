@@ -213,6 +213,7 @@ impl Modify for SecurityAddon {
         domain::dto::challenge_list::SortOrder,
         domain::dto::challenge_list::ChallengePage,
         domain::dto::challenge_list::ChallengeSummary,
+        domain::dto::challenge_list::CategoryCounts,
         domain::dto::challenge_list::ChallengeCounts,
         domain::dto::activity::ChallengeHistoryPage,
         domain::dto::activity::ChallengeActivity,

@@ -13,7 +13,9 @@ use std::time::Instant;
 
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use domain::dto::challenge::{ChallengeStatus, Difficulty};
-use domain::dto::challenge_list::{ChallengeCounts, ChallengePage, ChallengeSearchInput};
+use domain::dto::challenge_list::{
+    CategoryCounts, ChallengeCounts, ChallengePage, ChallengeSearchInput,
+};
 use domain::dto::team::TeamRole;
 use domain::dto::workspace::Membership;
 use domain::entities::{
@@ -644,35 +646,70 @@ async fn an_item_is_the_challenge_without_its_long_texts() {
     assert!(bare.created_by.is_none() && bare.solved_by.is_none());
 }
 
-/// The counts are of the whole workspace, whatever is filtered, and come with
-/// the first page alone.
+/// The counts are of the whole workspace and of no other, whatever is filtered
+/// or searched, and come with the first page alone.
 #[tokio::test]
 async fn the_counts_ignore_the_filters() {
     let db = connect().await;
     let w = world(&db).await;
     let elsewhere = create_workspace(&db, w.team).await;
-    insert(&db, elsewhere, "theirs", |_| {}).await;
-    for status in ["todo", "todo", "in_progress", "blocked", "solved"] {
+    insert(&db, elsewhere, "theirs", |row| {
+        row.category = Set("rev".to_owned());
+    })
+    .await;
+    for (status, category) in [
+        ("todo", "web"),
+        ("todo", "pwn"),
+        ("in_progress", "web"),
+        ("blocked", "web"),
+        ("solved", "web"),
+        ("solved", "pwn"),
+    ] {
         insert(&db, w.workspace, status, |row| {
+            row.category = Set(category.to_owned());
             row.status = Set(status.to_owned());
             row.solved_at = Set((status == "solved").then(|| Utc::now().into()));
         })
         .await;
     }
-    let expected = ChallengeCounts {
+    let by_status = ChallengeCounts {
         todo: 2,
         in_progress: 1,
-        solved: 1,
+        solved: 2,
         blocked: 1,
     };
+    let by_category = [("pwn", 2, 1), ("web", 4, 1)].map(|(category, total, solved)| {
+        // `rev` holds nothing here: it has no entry.
+        CategoryCounts {
+            category: category.to_owned(),
+            total,
+            solved,
+        }
+    });
     for body in [
         json!({}),
         json!({ "statuses": ["solved"] }),
+        json!({ "categories": ["web"] }),
         json!({ "categories": ["no-such"] }),
+        json!({ "q": "todo" }),
     ] {
         let page = list(&db, w.workspace, w.viewer, body.clone()).await;
-        assert_eq!(page.expect("readable").counts, Some(expected), "{body}");
+        let page = page.expect("readable");
+        assert_eq!(page.counts, Some(by_status), "{body}");
+        assert_eq!(
+            page.category_counts.as_deref(),
+            Some(&by_category[..]),
+            "{body}"
+        );
     }
+
+    let first = list(&db, w.workspace, w.viewer, json!({ "limit": 2 })).await;
+    let cursor = first.expect("readable").next_cursor.expect("another page");
+    let body = json!({ "limit": 2, "cursor": cursor });
+    let next = list(&db, w.workspace, w.viewer, body)
+        .await
+        .expect("readable");
+    assert_eq!((next.counts, next.category_counts), (None, None));
 }
 
 /// The access comes first, whatever is sent, and an archived workspace is read
@@ -1014,7 +1051,7 @@ async fn a_page_costs_a_fixed_number_of_queries() {
         }
         // The access takes three, the page one, and what goes with it seven:
         // tags, assignments, two for who has access, notes, files, people. The
-        // counts are one more, on the first page.
+        // counts, by status and by category, are one more, on the first page.
         assert_eq!(costs[..4], [12, 11, 12, 11], "{costs:?}");
         assert_eq!(costs[4], costs[5], "{costs:?}");
         assert_eq!(costs[6], costs[7], "{costs:?}");

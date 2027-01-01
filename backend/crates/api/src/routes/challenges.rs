@@ -785,15 +785,18 @@ mod tests {
             page["counts"],
             json!({ "todo": 2, "in_progress": 0, "solved": 0, "blocked": 0 })
         );
+        assert_eq!(
+            page["category_counts"],
+            json!([{ "category": first.category, "total": 2, "solved": 0 }])
+        );
         let (_, next) = ask(json!({
             "sort": "name", "order": "asc", "limit": 1, "cursor": page["next_cursor"],
         }))
         .await;
         assert_eq!(next["items"], json!([whole["items"][1]]));
-        assert_eq!(
-            (&next["counts"], &next["next_cursor"]),
-            (&Value::Null, &Value::Null)
-        );
+        for absent in ["counts", "category_counts", "next_cursor"] {
+            assert_eq!(next[absent], Value::Null, "{absent}");
+        }
         let shown = whole["items"][0].as_object().expect("an item");
         for left_out in ["description", "connection_info", "external_url"] {
             assert!(!shown.contains_key(left_out), "{left_out}");

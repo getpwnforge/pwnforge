@@ -15,13 +15,13 @@
 //! A search is one more filter. It reads the long texts, so it is bounded in
 //! time, and what it looks for stays out of every log.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use domain::dto::challenge::{ChallengeAssignee, ChallengeStatus, Difficulty};
 use domain::dto::challenge_list::{
-    AssigneeFilter, ChallengeCounts, ChallengeExtras, ChallengeHead, ChallengePage,
+    AssigneeFilter, CategoryCounts, ChallengeCounts, ChallengeExtras, ChallengeHead, ChallengePage,
     ChallengeSearchInput, ChallengeSort, ChallengeSummary, SortOrder,
 };
 use domain::dto::person::Person;
@@ -193,8 +193,8 @@ impl ListCursor {
     }
 }
 
-/// The challenges `input` asks for, and how many there are in each status with
-/// the first page.
+/// The challenges `input` asks for, and how many there are in each status and
+/// each category with the first page.
 ///
 /// `input` has been through `validate()`, for the names of the fields. What
 /// bounds the work is held here all the same.
@@ -228,14 +228,16 @@ pub async fn search_challenges(
         ListCursor { key, id: last.id }.encode(sort, order)
     });
     let items = summaries(db, &workspace, heads).await?;
-    let counts = match first_page {
-        true => Some(count_by_status(db, workspace.id).await?),
+    let (counts, category_counts) = match first_page {
+        true => Some(count_challenges(db, workspace.id).await?),
         false => None,
-    };
+    }
+    .unzip();
     Ok(ChallengePage {
         items,
         next_cursor,
         counts,
+        category_counts,
     })
 }
 
@@ -575,36 +577,58 @@ async fn load_assigned<C: ConnectionTrait>(
     Ok(by_challenge)
 }
 
-/// How many challenges the workspace has in each status.
-async fn count_by_status(
+/// How many challenges the workspace has, by status and by category. One query
+/// for both, so the second adds none.
+async fn count_challenges(
     db: &DatabaseConnection,
     workspace_id: Uuid,
-) -> Result<ChallengeCounts, DbErr> {
+) -> Result<(ChallengeCounts, Vec<CategoryCounts>), DbErr> {
     use challenges::Column;
 
-    let rows: Vec<(String, i64)> = challenges::Entity::find()
+    // Grouped as text: on the citext column, which lowers every value it
+    // compares, the same query takes twice as long. It splits no category, a
+    // challenge holds its slug as `categories` spells it.
+    let category = || Column::Category.into_expr().cast_as("text");
+    let rows: Vec<(String, String, i64)> = challenges::Entity::find()
         .select_only()
+        .column_as(category(), "category_slug")
         .column(Column::Status)
         .column_as(Column::Id.count(), "count")
         .filter(Column::WorkspaceId.eq(workspace_id))
+        .group_by(category())
         .group_by(Column::Status)
         .into_tuple()
         .all(db)
         .await?;
     let mut counts = ChallengeCounts::default();
-    for (status, count) in rows {
+    let mut by_category = BTreeMap::<String, (u64, u64)>::new();
+    for (category, status, count) in rows {
         // `ck_challenges_status` admits no other.
         let Some(status) = ChallengeStatus::parse(&status) else {
             continue;
         };
+        let count = count.unsigned_abs();
         *match status {
             ChallengeStatus::Todo => &mut counts.todo,
             ChallengeStatus::InProgress => &mut counts.in_progress,
             ChallengeStatus::Solved => &mut counts.solved,
             ChallengeStatus::Blocked => &mut counts.blocked,
-        } = count.unsigned_abs();
+        } += count;
+        let (total, solved) = by_category.entry(category).or_default();
+        *total += count;
+        if status == ChallengeStatus::Solved {
+            *solved += count;
+        }
     }
-    Ok(counts)
+    let by_category = by_category
+        .into_iter()
+        .map(|(category, (total, solved))| CategoryCounts {
+            category,
+            total,
+            solved,
+        })
+        .collect();
+    Ok((counts, by_category))
 }
 
 #[cfg(test)]

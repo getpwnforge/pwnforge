@@ -1415,6 +1415,18 @@ export interface components {
          * @enum {string}
          */
         CancelReason: "revoked" | "workspace_archived";
+        /**
+         * @description How many challenges of a workspace are in a category, and how many of them
+         *     are solved.
+         */
+        CategoryCounts: {
+            /** @description The slug of the category. */
+            category: string;
+            /** Format: int64 */
+            solved: number;
+            /** Format: int64 */
+            total: number;
+        };
         /** @description A category a challenge may have. The instance seeds them, nobody edits them. */
         CategoryResponse: {
             /** @description The name of a colour of the interface, not a CSS value. */
@@ -1535,6 +1547,11 @@ export interface components {
             next_cursor?: string | null;
         };
         ChallengePage: {
+            /**
+             * @description As `counts`, by category: one entry for each category that holds a
+             *     challenge, in the order of the slugs.
+             */
+            category_counts?: components["schemas"]["CategoryCounts"][] | null;
             counts?: components["schemas"]["ChallengeCounts"] | null;
             items: components["schemas"]["ChallengeSummary"][];
             /** @description Asks for the page that follows; `null` on the last one. */
