@@ -79,10 +79,16 @@ what the software does; keep it in your policy:
   and the avatar stay on what the person created there, and in the history,
   which also says to whom a challenge was assigned. The person is no longer
   shown among the members, nor among those currently assigned to a challenge.
+- **When a guest joins a workspace, its activity feed records it**: who joined,
+  when, with which role, and who invited them. An email address the invitation
+  was sent to is not recorded there. The entry stays after the guest or the
+  person who invited them has left.
 - **Deleting the account removes them.** The content created in a team stays
   with the team, without a name or an avatar: it is shown as coming from a
   deleted account. A challenge's history can keep the account's internal
-  identifier, which no longer leads to anyone. What the person typed into a
+  identifier, which no longer leads to anyone. The entry of a guest's arrival
+  stays, without the identifier of the deleted account, whether it was the
+  guest's or that of the person who invited them. What the person typed into a
   text, their own name included, is not searched for nor removed.
 - **Until the deletion is carried out** (see section 6), the name and the avatar
   stay visible.

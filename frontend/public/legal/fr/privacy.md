@@ -86,11 +86,17 @@ votre politique :
   restent sur ce que la personne y a créé, et dans l'historique, qui dit aussi à
   qui un challenge a été assigné. La personne n'apparaît plus parmi les membres,
   ni parmi les personnes actuellement assignées à un challenge.
+- **Quand un invité rejoint un workspace, le fil d'activité l'enregistre** : qui
+  est arrivé, quand, avec quel rôle et qui l'a invité. L'adresse email à
+  laquelle l'invitation a été envoyée n'y figure pas. La ligne reste après le
+  départ de l'invité ou de la personne qui l'a invité.
 - **Supprimer le compte les efface.** Le contenu créé dans une équipe reste à
   l'équipe, sans nom ni avatar : il est présenté comme venant d'un compte
   supprimé. L'historique d'un challenge peut garder l'identifiant interne du
-  compte, qui ne mène plus à personne. Ce que la personne a écrit dans un texte,
-  son propre nom compris, n'est ni recherché ni effacé.
+  compte, qui ne mène plus à personne. La ligne d'arrivée d'un invité reste,
+  sans l'identifiant du compte supprimé, que ce soit celui de l'invité ou celui
+  de la personne qui l'a invité. Ce que la personne a écrit dans un texte, son
+  propre nom compris, n'est ni recherché ni effacé.
 - **Tant que la suppression n'est pas effective** (voir section 6), le nom et
   l'avatar restent visibles.
 
