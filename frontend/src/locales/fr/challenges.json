@@ -1,9 +1,10 @@
 {
   "list": {
     "title": "Challenges",
-    "subtitle": "{{total}} challenges · {{solved}} résolus · {{inProgress}} en cours · {{stuck}} bloqués",
+    "subtitle": "{{total}} challenges · {{solved}} résolus · {{in_progress}} en cours · {{blocked}} bloqués",
     "newChallenge": "Nouveau challenge",
     "searchPlaceholder": "Filtrer par nom, tag, contenu...",
+    "loadMore": "Afficher plus",
     "viewModes": {
       "list": "Liste",
       "kanban": "Kanban"
@@ -30,23 +31,22 @@
     "web": "Web",
     "pwn": "Pwn",
     "crypto": "Crypto",
-    "reversing": "Reverse",
-    "forensics": "Forensic",
-    "forensicsShort": "Foren.",
-    "osint": "OSINT",
+    "rev": "Reverse",
+    "forensic": "Forensic",
     "misc": "Misc"
   },
   "status": {
     "todo": "À faire",
-    "inProgress": "En cours",
-    "stuck": "Bloqué",
+    "in_progress": "En cours",
+    "blocked": "Bloqué",
     "solved": "Résolu"
   },
   "difficulty": {
     "easy": "Facile",
     "medium": "Moyen",
     "hard": "Difficile",
-    "insane": "Insane"
+    "insane": "Insane",
+    "none": "Non précisée"
   },
   "detail": {
     "viewWriteup": "Voir le writeup",

@@ -66,25 +66,29 @@ export function UserAvatar({
   )
 }
 
-type GroupPerson = { name: string; src?: string | null }
+/** `id` tells apart two people of the same name. */
+export type GroupPerson = { id: string; name: string; src?: string | null }
 
 export function UserAvatarGroup({
   people,
+  total = people.length,
   max = 4,
   size = "default",
   tinted = true,
 }: Readonly<{
-  people: GroupPerson[]
+  people: readonly GroupPerson[]
+  /** How many there are, when `people` holds only the first ones. */
+  total?: number
   max?: number
   size?: Size
   tinted?: boolean
 }>) {
   const shown = people.slice(0, max)
-  const extra = people.length - shown.length
+  const extra = total - shown.length
   return (
     <AvatarGroup>
       {shown.map((p) => (
-        <UserAvatar key={p.name} name={p.name} src={p.src} size={size} tinted={tinted} />
+        <UserAvatar key={p.id} name={p.name} src={p.src} size={size} tinted={tinted} />
       ))}
       {extra > 0 ? <AvatarGroupCount>+{extra}</AvatarGroupCount> : null}
     </AvatarGroup>

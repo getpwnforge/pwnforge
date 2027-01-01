@@ -66,7 +66,7 @@
   --color-warning-soft: oklch(24% 0.052 85);
   --color-warning-text: oklch(80% 0.14 85);
 
-  /* Base at 56% so it separates from ember, --color-ws-rose and --color-cat-pwn. */
+  /* Base at 56% so it separates from ember and --color-ws-rose. */
   --color-danger: oklch(56% 0.22 22);
   --color-danger-soft: oklch(22% 0.09 22);
   --color-danger-text: oklch(72% 0.18 22);
@@ -77,15 +77,9 @@
   --color-info-text: oklch(76% 0.14 240);
 
   /* =========================================================================
-     4. CTF CATEGORY COLORS — badge and dot only, never background fills
+     4. CTF CATEGORIES — the API names their colour, one of section 5. Badge
+        and dot only, never background fills.
      ========================================================================= */
-  --color-cat-web: #3b82f6;
-  --color-cat-pwn: #ef4444;
-  --color-cat-crypto: #a855f7;
-  --color-cat-reversing: #14b8a6;
-  --color-cat-forensics: #f59e0b;
-  --color-cat-osint: #ec4899;
-  --color-cat-misc: #64748b;
 
   /* =========================================================================
      5. WORKSPACE TILE COLORS — user-selectable

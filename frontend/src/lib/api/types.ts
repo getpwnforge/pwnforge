@@ -83,3 +83,13 @@ export type WorkspaceInvitationPreview = Schemas["WorkspaceInvitationPreview"];
 export type InvitationStatus = Schemas["InvitationStatus"];
 /** The role a workspace invitation grants: never above `member`. */
 export type GuestRole = Schemas["GuestRole"];
+
+// Challenges
+export type ChallengeStatus = Schemas["ChallengeStatus"];
+/** How hard a challenge is. Not every event says it, hence the `null` of the answers. */
+export type ChallengeDifficulty = Schemas["Difficulty"];
+/** Who a challenge, a note or an event names. */
+export type Person = Schemas["Person"];
+export type CategoryResponse = Schemas["CategoryResponse"];
+/** One line of a challenge's history: twelve kinds, told apart by `type`. */
+export type ChallengeActivity = Schemas["ChallengeActivity"];
