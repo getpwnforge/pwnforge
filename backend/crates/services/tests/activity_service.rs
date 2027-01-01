@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use chrono::{TimeZone, Utc};
 use domain::dto::activity::ChallengeField;
 use domain::dto::challenge::ChallengeStatus;
+use domain::dto::workspace::GuestRole;
 use domain::entities::{activity_log, users, workspaces};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set,
@@ -170,6 +171,14 @@ async fn every_event_is_admitted_and_reads_back_as_written() {
             },
             json!({"challenge_id": challenge, "author_id": user}),
         ),
+        (
+            ActivityEvent::MemberJoined {
+                user_id: Some(user),
+                role: GuestRole::Member,
+                invited_by: Some(actor),
+            },
+            json!({"role": "member", "invited_by": actor}),
+        ),
     ];
 
     // Long before the transaction: the line is dated by its caller, not by the
@@ -198,6 +207,7 @@ async fn every_event_is_admitted_and_reads_back_as_written() {
         let target = match event.kind().split('.').next() {
             Some("tag") => ("tag", tag),
             Some("note") => ("note", note),
+            Some("member") => ("member", user),
             _ => ("challenge", challenge),
         };
         assert_eq!(

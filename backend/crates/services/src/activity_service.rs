@@ -16,8 +16,10 @@
 //! alone, and neither its title nor its name: a flag typed there would stay in
 //! the feed once the note or the file is deleted, with no way to take it out.
 //!
-//! The events of challenges, tags, notes and attachments exist here;
-//! `member.joined` comes with the lot that writes it.
+//! The arrival of a guest names people by id, never by the address they were
+//! invited at, and loses the id of an account that is deleted
+//! (`forget_arrivals`). Joining the team has no line here: that is about all of
+//! its workspaces.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -25,15 +27,23 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 use domain::dto::activity::ChallengeField;
 use domain::dto::challenge::ChallengeStatus;
+use domain::dto::workspace::GuestRole;
 use domain::entities::activity_log;
-use sea_orm::{DatabaseTransaction, DbErr, EntityTrait, Set};
+use sea_orm::sea_query::extension::postgres::PgExpr;
+use sea_orm::sea_query::{CaseStatement, Expr, ExprTrait, Func};
+use sea_orm::{
+    ColumnTrait, Condition, ConnectionTrait, DatabaseTransaction, DbErr, EntityTrait, QueryFilter,
+    Set,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+const MEMBER_JOINED: &str = "member.joined";
+
 /// One line of a workspace's feed. The id of the challenge, of the tag, of the
-/// note or of the attachment becomes the row's `target_id`, not part of the
-/// payload.
+/// note, of the attachment or of the guest becomes the row's `target_id`, not
+/// part of the payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActivityEvent {
     /// The name and category the challenge had then, so the line stays
@@ -121,6 +131,14 @@ pub enum ActivityEvent {
         challenge_id: Uuid,
         uploader_id: Option<Uuid>,
     },
+    /// A guest came in. The role is the one they got, which can be lower than
+    /// the one offered; who invited them is not who acted. Each of the two
+    /// people is `None` once their account is gone.
+    MemberJoined {
+        user_id: Option<Uuid>,
+        role: GuestRole,
+        invited_by: Option<Uuid>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -199,6 +217,13 @@ struct DeletedAttachment {
     uploader_id: Option<Uuid>,
 }
 
+/// `forget_arrivals` names `invited_by` in SQL: rename them together.
+#[derive(Serialize, Deserialize)]
+struct Arrival {
+    role: GuestRole,
+    invited_by: Option<Uuid>,
+}
+
 impl ActivityEvent {
     /// The `type` column, one of those `ck_activity_log_type` admits.
     pub fn kind(&self) -> &'static str {
@@ -218,13 +243,15 @@ impl ActivityEvent {
             ActivityEvent::NoteDeleted { .. } => "note.deleted",
             ActivityEvent::AttachmentAdded { .. } => "attachment.added",
             ActivityEvent::AttachmentDeleted { .. } => "attachment.deleted",
+            ActivityEvent::MemberJoined { .. } => MEMBER_JOINED,
         }
     }
 
     /// The `target_type` and `target_id` columns. The target is what the type
     /// starts with, as `ck_activity_log_type_matches_target` requires.
-    fn target(&self) -> (&'static str, Uuid) {
-        match self {
+    fn target(&self) -> (&'static str, Option<Uuid>) {
+        let (kind, id) = match self {
+            ActivityEvent::MemberJoined { user_id, .. } => return ("member", *user_id),
             ActivityEvent::ChallengeCreated { challenge_id, .. }
             | ActivityEvent::ChallengeUpdated { challenge_id, .. }
             | ActivityEvent::ChallengeStatusChanged { challenge_id, .. }
@@ -242,7 +269,8 @@ impl ActivityEvent {
             | ActivityEvent::AttachmentDeleted { attachment_id, .. } => {
                 ("attachment", *attachment_id)
             }
-        }
+        };
+        (kind, Some(id))
     }
 
     /// The `payload` column.
@@ -320,6 +348,12 @@ impl ActivityEvent {
                 challenge_id: *challenge_id,
                 uploader_id: *uploader_id,
             }),
+            ActivityEvent::MemberJoined {
+                role, invited_by, ..
+            } => serde_json::to_value(Arrival {
+                role: *role,
+                invited_by: *invited_by,
+            }),
         };
         value.expect("a payload of strings, numbers and ids always serializes")
     }
@@ -333,6 +367,16 @@ impl ActivityEvent {
     ) -> Option<Self> {
         fn of<T: DeserializeOwned>(payload: serde_json::Value) -> Option<T> {
             serde_json::from_value(payload).ok()
+        }
+
+        // The one target that is taken out of its line.
+        if kind == MEMBER_JOINED {
+            let Arrival { role, invited_by } = of(payload)?;
+            return Some(ActivityEvent::MemberJoined {
+                user_id: target_id,
+                role,
+                invited_by,
+            });
         }
 
         let id = target_id?;
@@ -459,13 +503,61 @@ pub async fn record(
         actor_id: Set(Some(actor_id)),
         r#type: Set(event.kind().to_owned()),
         target_type: Set(target_type.to_owned()),
-        target_id: Set(Some(target_id)),
+        target_id: Set(target_id),
         payload: Set(event.payload()),
         created_at: Set(at.into()),
         ..Default::default()
     })
     .exec_without_returning(txn)
     .await?;
+    Ok(())
+}
+
+/// Takes `user_id` out of the arrivals that name them, as the guest or as who
+/// invited them, in the transaction that deletes their account. The lines stay.
+/// The foreign key does it for the actor only.
+///
+/// Called once the account's row is gone:
+/// - an acceptance holds that row, so one that came first has committed its
+///   line, and none can come later;
+/// - the deletion of a workspace takes the members, then the feed. So does the
+///   deletion of the account, members by cascade and then this, and the two
+///   wait for each other in one order.
+///
+/// Reads the whole feed of the instance: no index leads to a name in a payload.
+pub(crate) async fn forget_arrivals<C: ConnectionTrait>(
+    conn: &C,
+    user_id: Uuid,
+) -> Result<(), DbErr> {
+    use activity_log::Column;
+
+    let invited_by_them = Expr::col(Column::Payload)
+        .cast_json_field("invited_by")
+        .eq(user_id.to_string());
+    let without_them = CaseStatement::new()
+        .case(
+            invited_by_them.clone(),
+            Expr::col(Column::Payload).concatenate(serde_json::json!({ "invited_by": null })),
+        )
+        .finally(Expr::col(Column::Payload));
+
+    activity_log::Entity::update_many()
+        .col_expr(
+            Column::TargetId,
+            Func::cust("NULLIF")
+                .arg(Expr::col(Column::TargetId))
+                .arg(user_id)
+                .into(),
+        )
+        .col_expr(Column::Payload, without_them.into())
+        .filter(Column::Type.eq(MEMBER_JOINED))
+        .filter(
+            Condition::any()
+                .add(Column::TargetId.eq(user_id))
+                .add(invited_by_them),
+        )
+        .exec(conn)
+        .await?;
     Ok(())
 }
 
@@ -616,6 +708,15 @@ mod tests {
                 "attachment.deleted",
                 json!({"challenge_id": challenge, "uploader_id": user}),
             ),
+            (
+                ActivityEvent::MemberJoined {
+                    user_id: Some(id),
+                    role: GuestRole::Viewer,
+                    invited_by: Some(user),
+                },
+                "member.joined",
+                json!({"role": "viewer", "invited_by": user}),
+            ),
         ]
     }
 
@@ -626,13 +727,14 @@ mod tests {
         for (event, kind, payload) in every_event() {
             assert_eq!(event.kind(), kind);
             let target = kind.split('.').next().expect("a type has a prefix");
-            assert_eq!(event.target(), (target, Uuid::nil()), "{kind}");
+            assert_eq!(event.target(), (target, Some(Uuid::nil())), "{kind}");
             assert_eq!(event.payload(), payload, "{kind}");
         }
     }
 
     /// What `record` writes, `read` takes back, a line older than the files
-    /// included. Anything else is no event.
+    /// included. Anything else is no event, a line without its target too, save
+    /// an arrival.
     #[test]
     fn every_event_reads_back() {
         let id = Some(Uuid::nil());
@@ -642,7 +744,9 @@ mod tests {
                 Some(event),
                 "{kind}"
             );
-            assert_eq!(ActivityEvent::read(kind, None, payload), None, "{kind}");
+            if kind != MEMBER_JOINED {
+                assert_eq!(ActivityEvent::read(kind, None, payload), None, "{kind}");
+            }
             assert_eq!(ActivityEvent::read(kind, id, json!(null)), None, "{kind}");
         }
         assert_eq!(
@@ -659,7 +763,29 @@ mod tests {
                 attachments: 0,
             })
         );
-        assert_eq!(ActivityEvent::read("member.joined", id, json!({})), None);
+        assert_eq!(ActivityEvent::read("member.left", id, json!({})), None);
+    }
+
+    /// An arrival reads back without the people whose account is gone, and not
+    /// without its role.
+    #[test]
+    fn an_arrival_reads_back_without_its_people() {
+        assert_eq!(
+            ActivityEvent::read(
+                MEMBER_JOINED,
+                None,
+                json!({"role": "member", "invited_by": null})
+            ),
+            Some(ActivityEvent::MemberJoined {
+                user_id: None,
+                role: GuestRole::Member,
+                invited_by: None,
+            })
+        );
+        assert_eq!(
+            ActivityEvent::read(MEMBER_JOINED, None, json!({"invited_by": null})),
+            None
+        );
     }
 
     /// No payload has a top-level key naming the flag, which is what

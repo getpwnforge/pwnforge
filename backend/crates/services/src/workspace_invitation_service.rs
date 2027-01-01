@@ -24,6 +24,7 @@ use domain::dto::workspace::{
 };
 use domain::entities::{team_members, teams, workspace_invitations, workspace_members, workspaces};
 
+use crate::activity_service::{self, ActivityEvent};
 use crate::background::Shutdown;
 use crate::config::Config;
 use crate::email_service::InvitationKind;
@@ -972,7 +973,8 @@ async fn ensure_author_may_invite<C: ConnectionTrait>(
 /// Accepts an invitation as its invitee, from the pending list or by the
 /// mail's link: adds `user_id` as a guest with the invited role, recording
 /// the author, and closes the invitation as accepted by them. Someone who
-/// left the team held to a lower role here gets that role instead.
+/// left the team held to a lower role here gets that role instead. The feed
+/// gets their arrival, with the role they got.
 ///
 /// The workspace row is locked before the invitation, as creation and
 /// archiving lock it, so of two acceptances only one finds it pending, and
@@ -1053,7 +1055,13 @@ pub async fn accept(
         }
     })?;
 
+    let arrival = ActivityEvent::MemberJoined {
+        user_id: Some(user_id),
+        role,
+        invited_by: row.invited_by,
+    };
     close(&txn, row, InvitationStatus::Accepted, None, Some(user_id)).await?;
+    activity_service::record(&txn, workspace.id, user_id, Utc::now(), &arrival).await?;
     txn.commit().await?;
 
     Ok((workspace, Membership::Active(role.into())))

@@ -2,6 +2,7 @@ use crate::log_error::brief;
 use crate::redis_link::RedisLink;
 use crate::{
     account_password::{self, PasswordProof, PasswordWriteError},
+    activity_service,
     audit_service::{self, AuditContext, AuditError},
     auth_service,
     auth_token_service::{self, AuthTokenError},
@@ -1072,7 +1073,8 @@ async fn delete_account(
 /// other members, but the team may have changed since. A team the account
 /// merely belongs to is not touched; its membership goes with the account
 /// through the cascade, and the invitations to it the account issued are
-/// deleted. The flags it read stay traced, without its name or its address.
+/// deleted. The flags it read stay traced, without its name or its address,
+/// and the arrivals of guests that name it stay in the feeds, without its id.
 async fn delete_account_rows<C: ConnectionTrait>(
     conn: &C,
     user_id: Uuid,
@@ -1134,6 +1136,8 @@ async fn delete_account_rows<C: ConnectionTrait>(
 
     objects.add(ObjectsToPurge::avatar(AvatarKind::User, user_id));
     users::Entity::delete_by_id(user_id).exec(conn).await?;
+    // After the row, not before: `forget_arrivals` says why.
+    activity_service::forget_arrivals(conn, user_id).await?;
 
     Ok(objects)
 }

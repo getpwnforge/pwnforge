@@ -186,7 +186,8 @@ impl Shown {
             },
             ActivityEvent::TagCreated { .. }
             | ActivityEvent::TagRenamed { .. }
-            | ActivityEvent::TagDeleted { .. } => return None,
+            | ActivityEvent::TagDeleted { .. }
+            | ActivityEvent::MemberJoined { .. } => return None,
         })
     }
 }
