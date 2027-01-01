@@ -96,6 +96,8 @@ const cases: Case[] = [
     `PATCH /workspaces/${W}/challenges/${C}/tags`, { tag_ids: [ID] }],
   ["createNote", () => challenges.createNote(W, C, { title: "Leak" }),
     `POST /workspaces/${W}/challenges/${C}/notes`, { title: "Leak" }],
+  ["updateNote", () => challenges.updateNote(W, C, ID, { revision: 2, title: "Leak" }),
+    `PATCH /workspaces/${W}/challenges/${C}/notes/${ID}`, { revision: 2, title: "Leak" }],
   ["deleteNote", () => challenges.deleteNote(W, C, ID),
     `DELETE /workspaces/${W}/challenges/${C}/notes/${ID}`, null],
   ["setNoteTags", () => challenges.setNoteTags(W, C, ID, []),

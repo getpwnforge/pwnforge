@@ -16,6 +16,7 @@ import type {
   OpenStatus,
   RevealedFlag,
   UpdateChallengeInput,
+  UpdateNoteInput,
 } from "@/lib/api/types";
 import type { ChallengeFilters } from "@/lib/challenge-filters";
 import type { Wire } from "@/lib/transfer";
@@ -161,6 +162,20 @@ export async function setChallengeTags(
 /** A new note of the caller, at revision 1. */
 export async function createNote(slug: string, challenge: string, body: CreateNoteInput): Promise<NoteResponse> {
   const { data } = await api.post<NoteResponse>(`${one(slug, challenge)}/notes`, body);
+  return data;
+}
+
+/**
+ * Changes a note from the revision it was read at. Refused as `stale_revision`
+ * if it has changed since.
+ */
+export async function updateNote(
+  slug: string,
+  challenge: string,
+  id: string,
+  patch: UpdateNoteInput,
+): Promise<NoteResponse> {
+  const { data } = await api.patch<NoteResponse>(`${one(slug, challenge)}/notes/${segment(id)}`, patch);
   return data;
 }
 

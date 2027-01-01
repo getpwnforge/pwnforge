@@ -121,6 +121,8 @@ export type NoteSummary = Schemas["NoteSummary"];
 export type NoteResponse = Schemas["NoteResponse"];
 export type NotePage = Schemas["NotePage"];
 export type CreateNoteInput = Schemas["CreateNoteInput"];
+/** Absent leaves a field unchanged. `revision` is the one the change was made from. */
+export type UpdateNoteInput = Schemas["UpdateNoteInput"];
 export type AttachmentResponse = Schemas["AttachmentResponse"];
 export type TagResponse = Schemas["TagResponse"];
 /** The bytes a workspace uses and the most it may. */
