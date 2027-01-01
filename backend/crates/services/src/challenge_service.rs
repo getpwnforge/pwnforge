@@ -41,6 +41,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, SubsecRound, Utc};
+use domain::dto::activity::ChallengeField;
 use domain::dto::challenge::{
     CategoryResponse, ChallengeAssignee, ChallengeResponse, ChallengeStatus, CreateChallengeInput,
     OpenStatus, UpdateChallengeInput,
@@ -61,7 +62,7 @@ use sea_orm::{
 };
 use uuid::Uuid;
 
-use crate::activity_service::{self, ActivityEvent, ChallengeField};
+use crate::activity_service::{self, ActivityEvent};
 use crate::attachment_service;
 use crate::flag_cipher::{CipherError, FlagKeys};
 use crate::note_service;
@@ -222,6 +223,10 @@ pub enum ChallengeError {
     /// another workspace on the challenge.
     #[error("challenge {0} has an unrecognized status or difficulty, or a foreign tag")]
     DataIntegrity(Uuid),
+
+    /// 500: a line of the feed this code did not write.
+    #[error("activity {0} does not read as an event of a challenge")]
+    UnreadableActivity(Uuid),
 }
 
 /// What a write may change: metadata is frozen once the event has ended on a

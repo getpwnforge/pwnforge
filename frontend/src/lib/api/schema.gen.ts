@@ -901,6 +901,27 @@ export interface paths {
         patch: operations["update_challenge"];
         trace?: never;
     };
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Tells what happened to a challenge, to its notes and to its files.
+         * @description The latest first. Someone who left is still named; someone whose account is
+         *     deleted is `null`.
+         */
+        get: operations["get_history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/assignees/{user_id}": {
         parameters: {
             query?: never;
@@ -1400,6 +1421,14 @@ export interface components {
             color: string;
             slug: string;
         };
+        /** @description One line of a challenge's history. */
+        ChallengeActivity: components["schemas"]["ChallengeEvent"] & {
+            actor?: components["schemas"]["Person"] | null;
+            /** Format: date-time */
+            at: string;
+            /** Format: uuid */
+            id: string;
+        };
         /**
          * @description Someone assigned to a challenge, who still has access to its workspace.
          *     Same contract as `EffectiveMember` for the person.
@@ -1428,6 +1457,82 @@ export interface components {
             solved: number;
             /** Format: int64 */
             todo: number;
+        };
+        /**
+         * @description What happened, under the name the feed gives it. Someone whose account is
+         *     deleted is `null`; someone who left is still named.
+         */
+        ChallengeEvent: {
+            category: string;
+            name: string;
+            /** @enum {string} */
+            type: "challenge.created";
+        } | {
+            fields: components["schemas"]["ChallengeField"][];
+            /** @enum {string} */
+            type: "challenge.updated";
+        } | {
+            from: components["schemas"]["ChallengeStatus"];
+            to: components["schemas"]["ChallengeStatus"];
+            /** @enum {string} */
+            type: "challenge.status_changed";
+        } | {
+            /** Format: int32 */
+            points: number;
+            /** @enum {string} */
+            type: "challenge.solved";
+        } | {
+            solved_by?: components["schemas"]["Person"] | null;
+            /** @enum {string} */
+            type: "challenge.unsolved";
+        } | {
+            /** @enum {string} */
+            type: "challenge.assigned";
+            user?: components["schemas"]["Person"] | null;
+        } | {
+            /** @enum {string} */
+            type: "challenge.unassigned";
+            user?: components["schemas"]["Person"] | null;
+        } | {
+            /** @enum {string} */
+            type: "challenge.deleted";
+        } | {
+            /** Format: uuid */
+            note_id: string;
+            title?: string | null;
+            /** @enum {string} */
+            type: "note.added";
+        } | {
+            author?: components["schemas"]["Person"] | null;
+            /** Format: uuid */
+            note_id: string;
+            /** @enum {string} */
+            type: "note.deleted";
+        } | {
+            /** Format: uuid */
+            attachment_id: string;
+            filename?: string | null;
+            /** @enum {string} */
+            type: "attachment.added";
+        } | {
+            /** Format: uuid */
+            attachment_id: string;
+            /** @enum {string} */
+            type: "attachment.deleted";
+            uploader?: components["schemas"]["Person"] | null;
+        };
+        /**
+         * @description What a change of a challenge can name: a metadata field, its tags or its
+         *     flag. By name only: nothing says which tags, nor whether the flag was
+         *     replaced or erased.
+         * @enum {string}
+         */
+        ChallengeField: "name" | "description" | "connection_info" | "external_url" | "category" | "difficulty" | "points" | "tags" | "flag";
+        /** @description A page of a challenge's history, the latest first. */
+        ChallengeHistoryPage: {
+            items: components["schemas"]["ChallengeActivity"][];
+            /** @description Asks for the next page. `null` on the last one. */
+            next_cursor?: string | null;
         };
         ChallengePage: {
             counts?: components["schemas"]["ChallengeCounts"] | null;
@@ -6425,6 +6530,63 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+        };
+    };
+    get_history: {
+        parameters: {
+            query?: {
+                /** @description next_cursor of the page before */
+                cursor?: string;
+                /** @description How many to a page: 50 when absent, 100 at most */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Workspace slug */
+                slug: string;
+                /** @description Challenge slug */
+                challenge_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of the history */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChallengeHistoryPage"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Workspace not found, or no access to it; challenge_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description validation_failed: limit out of its bounds; invalid_cursor; invalid_query: another parameter */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnprocessableErrorResponse"];
                 };
             };
         };

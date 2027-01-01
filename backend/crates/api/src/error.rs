@@ -697,7 +697,9 @@ fn challenge_response(err: ChallengeError) -> Response {
         ChallengeError::Slug(slug_service::SlugError::Db(err)) => {
             return AppError::Db(err).into_response();
         }
-        ChallengeError::Cipher(_) | ChallengeError::DataIntegrity(_) => {
+        ChallengeError::Cipher(_)
+        | ChallengeError::DataIntegrity(_)
+        | ChallengeError::UnreadableActivity(_) => {
             tracing::error!(error = %brief(&err), "challenge operation failed");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
         }

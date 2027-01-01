@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 
 use chrono::{TimeZone, Utc};
+use domain::dto::activity::ChallengeField;
 use domain::dto::challenge::ChallengeStatus;
 use domain::entities::{activity_log, users, workspaces};
 use sea_orm::{
@@ -15,7 +16,7 @@ use sea_orm::{
     TransactionTrait,
 };
 use serde_json::json;
-use services::activity_service::{self, ActivityEvent, ChallengeField};
+use services::activity_service::{self, ActivityEvent};
 use uuid::Uuid;
 
 #[path = "common/shared.rs"]

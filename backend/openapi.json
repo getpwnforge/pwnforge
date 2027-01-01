@@ -4672,6 +4672,103 @@
         ]
       }
     },
+    "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/activity": {
+      "get": {
+        "tags": [
+          "Challenges"
+        ],
+        "summary": "Tells what happened to a challenge, to its notes and to its files.",
+        "description": "The latest first. Someone who left is still named; someone whose account is\ndeleted is `null`.",
+        "operationId": "get_history",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "challenge_slug",
+            "in": "path",
+            "description": "Challenge slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "next_cursor of the page before",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many to a page: 50 when absent, 100 at most",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of the history",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChallengeHistoryPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it; challenge_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "validation_failed: limit out of its bounds; invalid_cursor; invalid_query: another parameter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      }
+    },
     "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/assignees/{user_id}": {
       "post": {
         "tags": [
@@ -8838,6 +8935,42 @@
           }
         }
       },
+      "ChallengeActivity": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ChallengeEvent"
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "at"
+            ],
+            "properties": {
+              "actor": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Person",
+                    "description": "Who did it. `null` once their account is deleted."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          }
+        ],
+        "description": "One line of a challenge's history."
+      },
       "ChallengeAssignee": {
         "type": "object",
         "description": "Someone assigned to a challenge, who still has access to its workspace.\nSame contract as `EffectiveMember` for the person.",
@@ -8905,6 +9038,335 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "ChallengeEvent": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The name and the category it had then.",
+            "required": [
+              "name",
+              "category",
+              "type"
+            ],
+            "properties": {
+              "category": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "challenge.created"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Which fields changed, not what they hold.",
+            "required": [
+              "fields",
+              "type"
+            ],
+            "properties": {
+              "fields": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ChallengeField"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "challenge.updated"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "from",
+              "to",
+              "type"
+            ],
+            "properties": {
+              "from": {
+                "$ref": "#/components/schemas/ChallengeStatus"
+              },
+              "to": {
+                "$ref": "#/components/schemas/ChallengeStatus"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "challenge.status_changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The points it was worth then.",
+            "required": [
+              "points",
+              "type"
+            ],
+            "properties": {
+              "points": {
+                "type": "integer",
+                "format": "int32"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "challenge.solved"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Whose solve was taken back.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "solved_by": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Person"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "challenge.unsolved"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "challenge.assigned"
+                ]
+              },
+              "user": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Person"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "challenge.unassigned"
+                ]
+              },
+              "user": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Person"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Seen only by a request that crosses the deletion: the challenge has no\nhistory to ask for afterwards.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "challenge.deleted"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`title` is the one it has now, `null` once the note is deleted.",
+            "required": [
+              "note_id",
+              "type"
+            ],
+            "properties": {
+              "note_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "note.added"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Whose note it was.",
+            "required": [
+              "note_id",
+              "type"
+            ],
+            "properties": {
+              "author": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Person"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "note_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "note.deleted"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`filename` is `null` once the file is deleted.",
+            "required": [
+              "attachment_id",
+              "type"
+            ],
+            "properties": {
+              "attachment_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "filename": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "attachment.added"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Whose file it was.",
+            "required": [
+              "attachment_id",
+              "type"
+            ],
+            "properties": {
+              "attachment_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "attachment.deleted"
+                ]
+              },
+              "uploader": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Person"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "description": "What happened, under the name the feed gives it. Someone whose account is\ndeleted is `null`; someone who left is still named."
+      },
+      "ChallengeField": {
+        "type": "string",
+        "description": "What a change of a challenge can name: a metadata field, its tags or its\nflag. By name only: nothing says which tags, nor whether the flag was\nreplaced or erased.",
+        "enum": [
+          "name",
+          "description",
+          "connection_info",
+          "external_url",
+          "category",
+          "difficulty",
+          "points",
+          "tags",
+          "flag"
+        ]
+      },
+      "ChallengeHistoryPage": {
+        "type": "object",
+        "description": "A page of a challenge's history, the latest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChallengeActivity"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Asks for the next page. `null` on the last one."
           }
         }
       },

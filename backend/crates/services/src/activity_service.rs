@@ -19,31 +19,17 @@
 //! The events of challenges, tags, notes and attachments exist here;
 //! `member.joined` comes with the lot that writes it.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
+use domain::dto::activity::ChallengeField;
 use domain::dto::challenge::ChallengeStatus;
 use domain::entities::activity_log;
 use sea_orm::{DatabaseTransaction, DbErr, EntityTrait, Set};
-use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-
-/// What `challenge.updated` can name: a metadata field of a challenge, its
-/// tags or its flag. By name only: the feed does not say which tags, nor
-/// whether the flag was replaced or erased.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChallengeField {
-    Name,
-    Description,
-    ConnectionInfo,
-    ExternalUrl,
-    Category,
-    Difficulty,
-    Points,
-    Tags,
-    Flag,
-}
 
 /// One line of a workspace's feed. The id of the challenge, of the tag, of the
 /// note or of the attachment becomes the row's `target_id`, not part of the
@@ -137,75 +123,77 @@ pub enum ActivityEvent {
     },
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Named<'a> {
-    name: &'a str,
-    category: &'a str,
+    name: Cow<'a, str>,
+    category: Cow<'a, str>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct DeletedChallenge<'a> {
-    name: &'a str,
-    category: &'a str,
+    name: Cow<'a, str>,
+    category: Cow<'a, str>,
     notes: u64,
+    /// Not in the lines older than the files.
+    #[serde(default)]
     attachments: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Fields<'a> {
-    fields: &'a BTreeSet<ChallengeField>,
+    fields: Cow<'a, BTreeSet<ChallengeField>>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct StatusChange {
     from: ChallengeStatus,
     to: ChallengeStatus,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Points {
     points: i32,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct PreviousSolver {
     solved_by: Option<Uuid>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Person {
     user_id: Uuid,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Tag<'a> {
-    slug: &'a str,
+    slug: Cow<'a, str>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Rename<'a> {
-    from: &'a str,
-    to: &'a str,
+    from: Cow<'a, str>,
+    to: Cow<'a, str>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct DeletedTag<'a> {
-    slug: &'a str,
+    slug: Cow<'a, str>,
     challenges: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct OnChallenge {
     challenge_id: Uuid,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct DeletedNote {
     challenge_id: Uuid,
     author_id: Option<Uuid>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct DeletedAttachment {
     challenge_id: Uuid,
     uploader_id: Option<Uuid>,
@@ -260,9 +248,10 @@ impl ActivityEvent {
     /// The `payload` column.
     fn payload(&self) -> serde_json::Value {
         let value = match self {
-            ActivityEvent::ChallengeCreated { name, category, .. } => {
-                serde_json::to_value(Named { name, category })
-            }
+            ActivityEvent::ChallengeCreated { name, category, .. } => serde_json::to_value(Named {
+                name: name.into(),
+                category: category.into(),
+            }),
             ActivityEvent::ChallengeDeleted {
                 name,
                 category,
@@ -270,14 +259,14 @@ impl ActivityEvent {
                 attachments,
                 ..
             } => serde_json::to_value(DeletedChallenge {
-                name,
-                category,
+                name: name.into(),
+                category: category.into(),
                 notes: *notes,
                 attachments: *attachments,
             }),
-            ActivityEvent::ChallengeUpdated { fields, .. } => {
-                serde_json::to_value(Fields { fields })
-            }
+            ActivityEvent::ChallengeUpdated { fields, .. } => serde_json::to_value(Fields {
+                fields: Cow::Borrowed(fields),
+            }),
             ActivityEvent::ChallengeStatusChanged { from, to, .. } => {
                 serde_json::to_value(StatusChange {
                     from: *from,
@@ -296,12 +285,17 @@ impl ActivityEvent {
             | ActivityEvent::ChallengeUnassigned { user_id, .. } => {
                 serde_json::to_value(Person { user_id: *user_id })
             }
-            ActivityEvent::TagCreated { slug, .. } => serde_json::to_value(Tag { slug }),
-            ActivityEvent::TagRenamed { from, to, .. } => serde_json::to_value(Rename { from, to }),
+            ActivityEvent::TagCreated { slug, .. } => {
+                serde_json::to_value(Tag { slug: slug.into() })
+            }
+            ActivityEvent::TagRenamed { from, to, .. } => serde_json::to_value(Rename {
+                from: from.into(),
+                to: to.into(),
+            }),
             ActivityEvent::TagDeleted {
                 slug, challenges, ..
             } => serde_json::to_value(DeletedTag {
-                slug,
+                slug: slug.into(),
                 challenges: *challenges,
             }),
             ActivityEvent::NoteAdded { challenge_id, .. }
@@ -328,6 +322,113 @@ impl ActivityEvent {
             }),
         };
         value.expect("a payload of strings, numbers and ids always serializes")
+    }
+
+    /// The event a row holds, from its `type`, `target_id` and `payload`.
+    /// `None` when it is none of those `record` writes.
+    pub(crate) fn read(
+        kind: &str,
+        target_id: Option<Uuid>,
+        payload: serde_json::Value,
+    ) -> Option<Self> {
+        fn of<T: DeserializeOwned>(payload: serde_json::Value) -> Option<T> {
+            serde_json::from_value(payload).ok()
+        }
+
+        let id = target_id?;
+        Some(match kind {
+            "challenge.created" => {
+                let Named { name, category } = of(payload)?;
+                ActivityEvent::ChallengeCreated {
+                    challenge_id: id,
+                    name: name.into_owned(),
+                    category: category.into_owned(),
+                }
+            }
+            "challenge.updated" => ActivityEvent::ChallengeUpdated {
+                challenge_id: id,
+                fields: of::<Fields>(payload)?.fields.into_owned(),
+            },
+            "challenge.status_changed" => {
+                let StatusChange { from, to } = of(payload)?;
+                ActivityEvent::ChallengeStatusChanged {
+                    challenge_id: id,
+                    from,
+                    to,
+                }
+            }
+            "challenge.solved" => ActivityEvent::ChallengeSolved {
+                challenge_id: id,
+                points: of::<Points>(payload)?.points,
+            },
+            "challenge.unsolved" => ActivityEvent::ChallengeUnsolved {
+                challenge_id: id,
+                solved_by: of::<PreviousSolver>(payload)?.solved_by,
+            },
+            "challenge.assigned" => ActivityEvent::ChallengeAssigned {
+                challenge_id: id,
+                user_id: of::<Person>(payload)?.user_id,
+            },
+            "challenge.unassigned" => ActivityEvent::ChallengeUnassigned {
+                challenge_id: id,
+                user_id: of::<Person>(payload)?.user_id,
+            },
+            "challenge.deleted" => {
+                let gone: DeletedChallenge = of(payload)?;
+                ActivityEvent::ChallengeDeleted {
+                    challenge_id: id,
+                    name: gone.name.into_owned(),
+                    category: gone.category.into_owned(),
+                    notes: gone.notes,
+                    attachments: gone.attachments,
+                }
+            }
+            "tag.created" => ActivityEvent::TagCreated {
+                tag_id: id,
+                slug: of::<Tag>(payload)?.slug.into_owned(),
+            },
+            "tag.renamed" => {
+                let Rename { from, to } = of(payload)?;
+                ActivityEvent::TagRenamed {
+                    tag_id: id,
+                    from: from.into_owned(),
+                    to: to.into_owned(),
+                }
+            }
+            "tag.deleted" => {
+                let DeletedTag { slug, challenges } = of(payload)?;
+                ActivityEvent::TagDeleted {
+                    tag_id: id,
+                    slug: slug.into_owned(),
+                    challenges,
+                }
+            }
+            "note.added" => ActivityEvent::NoteAdded {
+                note_id: id,
+                challenge_id: of::<OnChallenge>(payload)?.challenge_id,
+            },
+            "note.deleted" => {
+                let gone: DeletedNote = of(payload)?;
+                ActivityEvent::NoteDeleted {
+                    note_id: id,
+                    challenge_id: gone.challenge_id,
+                    author_id: gone.author_id,
+                }
+            }
+            "attachment.added" => ActivityEvent::AttachmentAdded {
+                attachment_id: id,
+                challenge_id: of::<OnChallenge>(payload)?.challenge_id,
+            },
+            "attachment.deleted" => {
+                let gone: DeletedAttachment = of(payload)?;
+                ActivityEvent::AttachmentDeleted {
+                    attachment_id: id,
+                    challenge_id: gone.challenge_id,
+                    uploader_id: gone.uploader_id,
+                }
+            }
+            _ => return None,
+        })
     }
 }
 
@@ -528,6 +629,37 @@ mod tests {
             assert_eq!(event.target(), (target, Uuid::nil()), "{kind}");
             assert_eq!(event.payload(), payload, "{kind}");
         }
+    }
+
+    /// What `record` writes, `read` takes back, a line older than the files
+    /// included. Anything else is no event.
+    #[test]
+    fn every_event_reads_back() {
+        let id = Some(Uuid::nil());
+        for (event, kind, payload) in every_event() {
+            assert_eq!(
+                ActivityEvent::read(kind, id, payload.clone()),
+                Some(event),
+                "{kind}"
+            );
+            assert_eq!(ActivityEvent::read(kind, None, payload), None, "{kind}");
+            assert_eq!(ActivityEvent::read(kind, id, json!(null)), None, "{kind}");
+        }
+        assert_eq!(
+            ActivityEvent::read(
+                "challenge.deleted",
+                id,
+                json!({"name": "a", "category": "pwn", "notes": 2})
+            ),
+            Some(ActivityEvent::ChallengeDeleted {
+                challenge_id: Uuid::nil(),
+                name: "a".to_owned(),
+                category: "pwn".to_owned(),
+                notes: 2,
+                attachments: 0,
+            })
+        );
+        assert_eq!(ActivityEvent::read("member.joined", id, json!({})), None);
     }
 
     /// No payload has a top-level key naming the flag, which is what

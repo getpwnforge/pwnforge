@@ -212,6 +212,12 @@ fn actions() -> Vec<Action> {
         }
         .with(|_| json!({ "sort": "name" }), json!({ "limit": 101 })),
         Action::new("get", "/challenges/{challenge_slug}", Viewers, S::OK),
+        Action::new(
+            "get",
+            "/challenges/{challenge_slug}/activity",
+            Viewers,
+            S::OK,
+        ),
         Action::new("patch", "/challenges/{challenge_slug}", Members, S::OK)
             .locks()
             .with(|_| json!({ "points": 5 }), json!({ "points": -1 })),

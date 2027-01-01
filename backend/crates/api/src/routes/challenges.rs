@@ -2,8 +2,8 @@
 //
 // No handler that writes calls `validate()`: the services check every bound,
 // after the state of the workspace. A 422 for what the body holds would
-// otherwise come before the 409 of an archived one. The list only reads, which
-// an archive does not refuse.
+// otherwise come before the 409 of an archived one. The list and the history
+// only read, which an archive does not refuse.
 
 use axum::{
     Json, Router,
@@ -14,9 +14,10 @@ use axum::{
 
 use crate::large_text::{self, CHALLENGE_BODY_BYTES, announced};
 use crate::middleware::workspace::{WorkspaceMember, role};
-use crate::middleware::{auth::AuthUser, json::JsonBody, path::PathId};
+use crate::middleware::{auth::AuthUser, json::JsonBody, path::PathId, query::QueryParams};
 use crate::routes::enforce_limit;
 use crate::{error::AppError, state::AppState};
+use domain::dto::activity::{ChallengeHistoryPage, HistoryQuery};
 use domain::dto::challenge::{
     CategoryResponse, ChallengeResponse, CreateChallengeInput, SetStatusInput, UpdateChallengeInput,
 };
@@ -24,7 +25,7 @@ use domain::dto::challenge_list::{ChallengePage, ChallengeSearchInput};
 use domain::dto::error_responses::{SimpleErrorResponse, UnprocessableErrorResponse};
 use domain::dto::tag::SetTagsInput;
 use services::transfer_slots::TransferSlotError;
-use services::{challenge_list, challenge_service, rate_limit_service};
+use services::{challenge_history, challenge_list, challenge_service, rate_limit_service};
 use tokio::sync::oneshot;
 use tracing::Instrument;
 use uuid::Uuid;
@@ -54,6 +55,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/workspaces/{slug}/challenges/{challenge_slug}/status",
             patch(set_status),
+        )
+        .route(
+            "/workspaces/{slug}/challenges/{challenge_slug}/activity",
+            get(get_history),
         )
         .route(
             "/workspaces/{slug}/challenges/{challenge_slug}/assignees/{user_id}",
@@ -122,6 +127,46 @@ async fn create_challenge(
         challenge_service::create_challenge(&state.db, member.workspace.id, member.user_id, input)
             .await?;
     Ok((StatusCode::CREATED, Json(challenge)))
+}
+
+/// Tells what happened to a challenge, to its notes and to its files.
+///
+/// The latest first. Someone who left is still named; someone whose account is
+/// deleted is `null`.
+#[utoipa::path(
+    get,
+    path = "/api/v1/workspaces/{slug}/challenges/{challenge_slug}/activity",
+    tag = "Challenges",
+    params(
+        ("slug" = String, Path, description = "Workspace slug"),
+        ("challenge_slug" = String, Path, description = "Challenge slug"),
+        ("cursor" = Option<String>, Query, description = "next_cursor of the page before"),
+        ("limit" = Option<u64>, Query, description = "How many to a page: 50 when absent, 100 at most"),
+    ),
+    security(("access_token" = [])),
+    responses(
+        (status = 200, description = "A page of the history", body = ChallengeHistoryPage),
+        (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
+        (status = 404, description = "Workspace not found, or no access to it; challenge_not_found", body = SimpleErrorResponse),
+        (status = 422, description = "validation_failed: limit out of its bounds; invalid_cursor; invalid_query: another parameter", body = UnprocessableErrorResponse),
+    )
+)]
+async fn get_history(
+    State(state): State<AppState>,
+    member: WorkspaceMember<role::Viewer>,
+    Path((_slug, challenge)): Path<(String, String)>,
+    QueryParams(query): QueryParams<HistoryQuery>,
+) -> Result<Json<ChallengeHistoryPage>, AppError> {
+    query.validate()?;
+    let page = challenge_history::challenge_history(
+        &state.db,
+        member.workspace.id,
+        member.user_id,
+        &challenge,
+        &query,
+    )
+    .await?;
+    Ok(Json(page))
 }
 
 /// Lists the challenges of a workspace: filtered, searched, sorted, a page at a
@@ -822,6 +867,103 @@ mod tests {
         }
     }
 
+    /// The history over HTTP, from what the routes write to what this one
+    /// shows, and the reason of each refusal.
+    #[tokio::test]
+    async fn the_history_tells_what_the_routes_did() {
+        let db = db().await;
+        let app = app(&db).await;
+        let w = world(&db).await;
+        create_challenge(&db, w.workspace.id).await;
+        let send = async |method: &str, uri: &str, body: Value| {
+            let (status, answer) = request_as(&app, method, uri, Some(w.member), Some(body)).await;
+            assert!(status.is_success(), "{method} {uri}: {answer}");
+            answer
+        };
+        let input = json!({ "name": "Heap", "category": "pwn" });
+        let created = send("POST", &w.path(), input).await;
+        let uri = format!("{}/{}", w.path(), created["slug"].as_str().expect("a slug"));
+        send(
+            "PATCH",
+            &uri,
+            json!({ "points": 5, "description": "canary" }),
+        )
+        .await;
+        send(
+            "PATCH",
+            &format!("{uri}/status"),
+            json!({ "status": "in_progress" }),
+        )
+        .await;
+        send("POST", &format!("{uri}/assignees/{}", w.captain), json!({})).await;
+        let note = send("POST", &format!("{uri}/notes"), json!({ "title": "Leak" })).await;
+        let body = json!({ "flag": "canary{flag}" });
+        send("POST", &format!("{uri}/solve"), body).await;
+
+        let history = format!("{uri}/activity");
+        let read = async |end: &str| {
+            let uri = format!("{history}{end}");
+            request_as(&app, "GET", &uri, Some(w.viewer), None).await
+        };
+        let (status, page) = read("").await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert!(!page.to_string().contains("canary"), "{page}");
+        let items = page["items"].as_array().expect("a list");
+        let types: Vec<&str> = items
+            .iter()
+            .filter_map(|item| item["type"].as_str())
+            .collect();
+        assert_eq!(
+            types,
+            [
+                "challenge.solved",
+                "note.added",
+                "challenge.assigned",
+                "challenge.status_changed",
+                "challenge.updated",
+                "challenge.created",
+            ]
+        );
+        assert!(
+            items
+                .iter()
+                .all(|item| item["actor"]["user_id"] == json!(w.member))
+        );
+        assert_eq!(items[0]["points"], 5);
+        assert_eq!(
+            (&items[1]["note_id"], &items[1]["title"]),
+            (&note["id"], &json!("Leak"))
+        );
+        assert_eq!(items[2]["user"]["user_id"], json!(w.captain));
+        assert_eq!(
+            (&items[3]["from"], &items[3]["to"]),
+            (&json!("todo"), &json!("in_progress"))
+        );
+        assert_eq!(items[4]["fields"], json!(["description", "points"]));
+        assert_eq!(items[5]["name"], "Heap");
+
+        let (_, first) = read("?limit=4").await;
+        let cursor = first["next_cursor"].as_str().expect("another page");
+        let (_, second) = read(&format!("?limit=4&cursor={cursor}")).await;
+        assert_eq!(second["next_cursor"], Value::Null);
+        assert_eq!(
+            (&first["items"], &second["items"]),
+            (&json!(items[..4]), &json!(items[4..]))
+        );
+
+        let out_of_bounds =
+            json!({ "error": "validation_failed", "fields": { "limit": ["range"] } });
+        for (end, answer) in [
+            ("?limit=0", out_of_bounds.clone()),
+            ("?limit=101", out_of_bounds),
+            ("?cursor=x", json!({ "error": "invalid_cursor" })),
+            ("?type=note.added", json!({ "error": "invalid_query" })),
+        ] {
+            let refused = (StatusCode::UNPROCESSABLE_ENTITY, answer);
+            assert_eq!(read(end).await, refused, "{end}");
+        }
+    }
+
     /// Sixty searches a minute, and none when nothing can count them. A list
     /// that searches nothing is not counted, a blank `q` included.
     #[tokio::test]
@@ -1041,6 +1183,7 @@ mod tests {
             ("GET", "/notes".to_owned(), None),
             ("POST", "/notes".to_owned(), Some(json!({ "title": "x" }))),
             ("GET", "/attachments".to_owned(), None),
+            ("GET", "/activity".to_owned(), None),
             ("POST", "/solve".to_owned(), Some(json!({}))),
             ("DELETE", "/solve".to_owned(), None),
             ("PATCH", "/flag".to_owned(), Some(json!({ "flag": null }))),
