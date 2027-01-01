@@ -176,6 +176,111 @@ describe("before a byte is sent", () => {
   });
 });
 
+describe("the files a challenge may have", () => {
+  const FILES = challengeKeys.attachments("ws", "heap");
+  const ids = (...names: string[]) => names.map((id) => attachmentResponse({ id }));
+  /** A challenge that may have `limit` files and has those of `ids`. */
+  function setupFiles(limit: number, listed: string[], heap?: FakeRoute) {
+    const all = setup(heap);
+    all.client.setQueryData(STORAGE, { used_bytes: 0, limit_bytes: 1e9, files_per_challenge: limit });
+    all.client.setQueryData(FILES, ids(...listed));
+    return all;
+  }
+  const codes = () => uploads().map(({ errorCode }) => errorCode);
+  const FULL = "attachment_limit_reached";
+
+  it("count those it has and those ahead in the queue, and nothing is sent past them", async () => {
+    const { reply } = byHand();
+    const { server, client, add } = setupFiles(4, ["f1"], reply);
+    add([file("a"), file("b"), file("c"), file("d")]);
+    await pass();
+    expect(statuses()).toEqual(["sending", "sending", "queued", "failed"]);
+    expect(codes()).toEqual([null, null, null, FULL]);
+    expect(server.requests).toHaveLength(2);
+    // The list is read again, for the retry.
+    expect(client.getQueryState(FILES)?.isInvalidated).toBe(true);
+  });
+
+  it("count one waiting for the server, but none that failed, nor of another challenge", async () => {
+    let answer: FakeReply = { status: 502 };
+    const { add } = setupFiles(1, [], () => answer);
+    add([file("failed")]);
+    await pass();
+    add([file("elsewhere")], ROP);
+    answer = unavailable;
+    add([file("waits")]);
+    await pass();
+    add([file("late")]);
+    expect(statuses()).toEqual(["failed", "done", "waiting", "failed"]);
+    expect(codes()[3]).toBe(FULL);
+  });
+
+  it("count a stored one once, whether the list has it yet or not", async () => {
+    const { client, add } = setupFiles(2, [], { status: 201, data: attachmentResponse({ id: "new" }) });
+    await pass(10);
+    add([file("a")]);
+    await pass(10);
+    // The list read before it was stored: one place is left, not two.
+    const { reply } = byHand();
+    fakeApi({ [route(HEAP)]: reply });
+    add([file("b"), file("c")]);
+    expect(codes()).toEqual([null, null, FULL]);
+    cancelUpload(second().id);
+    // Read since, with it: still one place.
+    client.setQueryData(FILES, ids("new"));
+    add([file("d"), file("e")]);
+    expect(codes().slice(3)).toEqual([null, FULL]);
+  });
+
+  it("count a stored one once in a list read at the same instant", async () => {
+    const { client, add } = setupFiles(2, [], { status: 201, data: attachmentResponse({ id: "new" }) });
+    add([file("a")]);
+    await pass();
+    client.setQueryData(FILES, ids("new"));
+    add([file("b")]);
+    expect(codes()).toEqual([null, null]);
+  });
+
+  it("give back the place of one deleted since", async () => {
+    const { client, add } = setupFiles(1, [], { status: 201, data: attachmentResponse({ id: "new" }) });
+    add([file("a")]);
+    await pass(10);
+    client.setQueryData(FILES, []);
+    add([file("b")]);
+    expect(codes()).toEqual([null, null]);
+  });
+
+  it("are checked again on a retry, which does not count itself", async () => {
+    const { client, server, add } = setupFiles(1, ["f1"]);
+    add([file()]);
+    retryUpload(first().id);
+    await pass();
+    expect(first()).toMatchObject({ status: "failed", errorCode: FULL });
+    expect(server.requests).toHaveLength(0);
+    client.setQueryData(FILES, []);
+    retryUpload(first().id);
+    await pass();
+    expect(first().status).toBe("done");
+  });
+
+  it("are left to the server while the limit or the list is unknown", async () => {
+    for (const unknown of [STORAGE, FILES]) {
+      const { client, server, add } = setupFiles(0, ["f1"]);
+      client.removeQueries({ queryKey: unknown });
+      add([file()]);
+      await pass();
+      expect(server.requests).toHaveLength(1);
+    }
+    // A backend from before the limit was given.
+    const { space, client, server, add } = setup();
+    space(1_000);
+    client.setQueryData(FILES, ids("f1"));
+    add([file()]);
+    await pass();
+    expect(server.requests).toHaveLength(1);
+  });
+});
+
 describe("a refusal that passes", () => {
   it("is tried again after 1, 2 and 4 seconds on a 503, then fails", async () => {
     const { server, add } = setup(unavailable);

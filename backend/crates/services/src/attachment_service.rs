@@ -225,7 +225,7 @@ async fn usage(txn: &DatabaseTransaction, challenge: &challenges::Model) -> Resu
 }
 
 /// The space the files of the workspace take, counted as its quota counts it,
-/// and that quota. Any member.
+/// that quota, and how many files a challenge may have. Any member.
 pub async fn storage(
     db: &DatabaseConnection,
     quotas: AttachmentQuotas,
@@ -245,6 +245,7 @@ pub async fn storage(
     Ok(StorageResponse {
         used_bytes: row.try_get("", "used_bytes")?,
         limit_bytes: quotas.workspace_bytes,
+        files_per_challenge: quotas.files_per_challenge,
     })
 }
 

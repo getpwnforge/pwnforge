@@ -8297,7 +8297,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The space its files take, and the most they may",
+            "description": "The space its files take, the most they may, and the most files one challenge may have",
             "content": {
               "application/json": {
                 "schema": {
@@ -11233,9 +11233,15 @@
         "description": "The space the files of a workspace take, out of what it may have.",
         "required": [
           "used_bytes",
-          "limit_bytes"
+          "limit_bytes",
+          "files_per_challenge"
         ],
         "properties": {
+          "files_per_challenge": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The most files one challenge may have, those on their way included."
+          },
           "limit_bytes": {
             "type": "integer",
             "format": "int64"

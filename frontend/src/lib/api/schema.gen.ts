@@ -2334,6 +2334,11 @@ export interface components {
         SortOrder: "asc" | "desc";
         /** @description The space the files of a workspace take, out of what it may have. */
         StorageResponse: {
+            /**
+             * Format: int64
+             * @description The most files one challenge may have, those on their way included.
+             */
+            files_per_challenge: number;
             /** Format: int64 */
             limit_bytes: number;
             /**
@@ -9220,7 +9225,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The space its files take, and the most they may */
+            /** @description The space its files take, the most they may, and the most files one challenge may have */
             200: {
                 headers: {
                     [name: string]: unknown;

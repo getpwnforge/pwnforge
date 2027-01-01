@@ -112,7 +112,7 @@ export function useWorkspaceExclusions(slug: string | undefined) {
   });
 }
 
-/** The bytes the files of the workspace take, and the most they may. */
+/** The bytes the files of the workspace take, the most they may, and the most files one challenge may have. */
 export function useWorkspaceStorage(slug: string | undefined) {
   return useQuery({
     queryKey: workspaceKeys.storage(slug ?? ""),

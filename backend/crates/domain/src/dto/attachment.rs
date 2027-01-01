@@ -63,4 +63,6 @@ pub struct StorageResponse {
     /// The files on their way included, from their first byte.
     pub used_bytes: i64,
     pub limit_bytes: i64,
+    /// The most files one challenge may have, those on their way included.
+    pub files_per_challenge: i64,
 }

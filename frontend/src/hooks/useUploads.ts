@@ -3,6 +3,7 @@ import { useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useShallow } from "zustand/react/shallow";
 
+import { useAttachments } from "@/hooks/useChallenges";
 import { useWorkspaceStorage } from "@/hooks/useWorkspaces";
 import { addUploads, cancelUpload, dismissUpload, retryUpload, useUploadStore, type Upload } from "@/stores/uploads";
 
@@ -25,8 +26,9 @@ export type Uploads = Readonly<{
  */
 export function useUploads(slug: string, challenge: string): Uploads {
   const queryClient = useQueryClient();
-  // Read ahead, for a file too large to be refused before it is sent.
+  // Read ahead, for a file there is no room for to be refused before it is sent.
   useWorkspaceStorage(slug);
+  useAttachments(slug, challenge);
   const uploads = useUploadStore(
     useShallow((state) =>
       state.uploads.filter((upload) => upload.slug === slug && upload.challenge === challenge),

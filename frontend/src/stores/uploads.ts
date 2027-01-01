@@ -2,10 +2,10 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { create } from "zustand";
 
-import { uploadAttachment } from "@/api/challenges";
+import { challengeKeys, uploadAttachment } from "@/api/challenges";
 import { workspaceKeys } from "@/api/workspaces";
 import { toApiError } from "@/lib/api-error";
-import type { StorageResponse } from "@/lib/api/types";
+import type { AttachmentResponse, StorageResponse } from "@/lib/api/types";
 import { refreshFiles, type ChallengeTarget } from "@/lib/challenge-cache";
 import { onSessionEnd } from "@/lib/session-end";
 import { withStallLimit } from "@/lib/transfer";
@@ -54,6 +54,8 @@ type Job = {
   timer?: ReturnType<typeof setTimeout>;
   /** When it was last sent. */
   startedAt: number;
+  /** What it became, and when. */
+  stored?: { id: string; at: number };
   /** When the server first had no room for it. */
   busySince?: number;
 };
@@ -99,24 +101,53 @@ function bytesLeft(slug: string, queryClient: QueryClient, id?: string): number 
   return left;
 }
 
-/** Why the server would refuse the file, known before a byte of it is sent. */
-function refusal(slug: string, file: File, queryClient: QueryClient, id?: string): string | null {
+/**
+ * How many files the challenge may still get once everything ahead of `id` is
+ * stored, or null while its files or the limit are unknown. The list holds the
+ * files once stored: an upload under way is not in it yet.
+ */
+function filesLeft({ slug, challenge }: ChallengeTarget, queryClient: QueryClient, id?: string): number | null {
+  const limit = queryClient.getQueryData<StorageResponse>(workspaceKeys.storage(slug))?.files_per_challenge;
+  const state = queryClient.getQueryState<AttachmentResponse[]>(challengeKeys.attachments(slug, challenge));
+  if (limit === undefined || !state?.data) return null;
+  const listed = state.data;
+  const ahead = all().filter((upload) => {
+    if (upload.slug !== slug || upload.challenge !== challenge || upload.id === id) return false;
+    const stored = jobs.get(upload.id)?.stored;
+    // Stored since the list was read. One that is no longer in a later list was deleted.
+    if (stored) return stored.at >= state.dataUpdatedAt && !listed.some((file) => file.id === stored.id);
+    return isActive(upload);
+  });
+  return limit - listed.length - ahead.length;
+}
+
+/** Why the server would refuse the file, known before a byte of it is sent. In the order of its own checks. */
+function refusal(target: ChallengeTarget, file: File, queryClient: QueryClient, id?: string): string | null {
+  const { slug, challenge } = target;
   if (file.size > MAX_FILE_BYTES) return "attachment_too_large";
+  // Someone may have made room since. What was read is read again, for a retry.
+  const files = filesLeft(target, queryClient, id);
+  if (files !== null && files < 1) {
+    void queryClient.invalidateQueries({ queryKey: challengeKeys.attachments(slug, challenge) });
+    return "attachment_limit_reached";
+  }
   const left = bytesLeft(slug, queryClient, id);
-  if (left === null || file.size <= left) return null;
-  // Someone may have made room since: a retry is checked against what it is now.
-  void queryClient.invalidateQueries({ queryKey: workspaceKeys.storage(slug) });
-  return "workspace_quota_exceeded";
+  if (left !== null && file.size > left) {
+    void queryClient.invalidateQueries({ queryKey: workspaceKeys.storage(slug) });
+    return "workspace_quota_exceeded";
+  }
+  return null;
 }
 
 /** Queues files for a challenge. One the server would refuse is there too, as `failed`. */
 export function addUploads(
-  { slug, challenge }: ChallengeTarget,
+  target: ChallengeTarget,
   files: readonly File[],
   queryClient: QueryClient,
 ): void {
+  const { slug, challenge } = target;
   for (const file of files) {
-    const errorCode = refusal(slug, file, queryClient);
+    const errorCode = refusal(target, file, queryClient);
     // Not `randomUUID`, which a page served over plain HTTP does not have.
     const id = `upload-${++lastId}`;
     jobs.set(id, { file, queryClient, startedAt: 0 });
@@ -144,12 +175,13 @@ async function send(id: string): Promise<void> {
   job.startedAt = Date.now();
   patch(id, { status: "sending", sent: 0, errorCode: null });
   try {
-    await withStallLimit((wire) => uploadAttachment(upload.slug, upload.challenge, file, wire), {
+    const { id: storedId } = await withStallLimit((wire) => uploadAttachment(upload.slug, upload.challenge, file, wire), {
       size: file.size,
       signal: abort.signal,
       onProgress: (sent) => patch(id, { sent: Math.min(sent, file.size) }),
     });
     job.file = null;
+    job.stored = { id: storedId, at: Date.now() };
     patch(id, { status: "done", sent: file.size });
   } catch (raw) {
     // Canceled, dismissed or signed out: whoever did it has seen to the rest.
@@ -211,7 +243,7 @@ export function retryUpload(id: string): void {
   const job = jobs.get(id);
   if (upload?.status !== "failed" || !job?.file) return;
   job.busySince = undefined;
-  const errorCode = refusal(upload.slug, job.file, job.queryClient, id);
+  const errorCode = refusal(upload, job.file, job.queryClient, id);
   patch(id, { status: errorCode ? "failed" : "queued", sent: 0, retries: 0, errorCode });
   sendNext();
 }

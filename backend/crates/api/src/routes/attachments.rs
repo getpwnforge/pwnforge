@@ -332,7 +332,7 @@ async fn delete_attachment(
     ),
     security(("access_token" = [])),
     responses(
-        (status = 200, description = "The space its files take, and the most they may", body = StorageResponse),
+        (status = 200, description = "The space its files take, the most they may, and the most files one challenge may have", body = StorageResponse),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it", body = SimpleErrorResponse),
     )
@@ -1264,6 +1264,28 @@ mod tests {
                 assert!(!text.contains(secret), "{secret} in {text}");
             }
         }
+    }
+
+    /// The client checks the limits before it sends a file: they are those of
+    /// this instance, not the defaults.
+    #[tokio::test]
+    async fn the_storage_gives_the_limits_of_the_instance() {
+        let db = db().await;
+        let w = world(&db).await;
+        let mut config = config();
+        config.attachments = AttachmentQuotas {
+            files_per_challenge: 7,
+            workspace_bytes: 1234,
+            ..AttachmentQuotas::default()
+        };
+        let app = app_with_config(&db, config).await;
+        let uri = format!("/api/v1/workspaces/{}/storage", w.workspace.slug);
+        let (status, answer) = request_as(&app, "GET", &uri, Some(w.viewer), None).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            answer,
+            json!({ "used_bytes": 0, "limit_bytes": 1234, "files_per_challenge": 7 })
+        );
     }
 
     /// `app`, whose object store does not answer.
