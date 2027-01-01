@@ -107,6 +107,14 @@ in the feed: they are read as they are now, and are `null` once the note or the
 file is deleted. The privacy templates say who stays named: change them with
 this.
 
+The arrival of a guest (`member.joined`) names two people by id, the guest and
+who invited them, and never the address of the invitation: guests and viewers
+read the feed. Deleting either account takes its id out of the line, and the
+line stays (`activity_service::forget_arrivals`). That runs **after** the
+account's row is deleted. Before it, an arrival being committed would keep the
+id, and the deletion of a workspace, which takes its members and then its feed,
+could deadlock with this one.
+
 ## What outlasts a request reads the account again
 
 The session, the account and the role are looked at when a request comes in. For
