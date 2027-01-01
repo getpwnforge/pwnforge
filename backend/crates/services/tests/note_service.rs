@@ -26,7 +26,7 @@ use sea_orm::{
 use serde_json::{Value, json};
 use services::challenge_service::{self, ChallengeError};
 use services::log_error::brief;
-use services::note_service::{self, NoteError};
+use services::note_service::{self, NOTES_PER_PAGE, NoteError};
 use services::quotas::{MAX_NOTES_PER_CHALLENGE, MAX_TAGS_PER_NOTE};
 use services::revision::RevisionError;
 use services::tag_service::TagSetError;
@@ -408,7 +408,7 @@ async fn the_permission_matrix_holds() {
     ] {
         let theirs = add(&db, &w, w.member).await.id;
         let got = [
-            status(note_service::list_notes(&db, ws, actor, slug).await),
+            status(note_service::list_notes(&db, ws, actor, slug, None).await),
             status(note_service::get_note(&db, ws, actor, slug, theirs).await),
             status(
                 note_service::update_note(&db, ws, actor, slug, theirs, body_from(1, "mine")).await,
@@ -479,8 +479,8 @@ async fn a_note_without_an_author_is_deleted_by_an_admin_only() {
 
     let read = note_service::get_note(&db, ws, w.viewer, slug, note).await;
     assert_eq!(read.expect("readable").author, None);
-    let listed = note_service::list_notes(&db, ws, w.viewer, slug).await;
-    assert_eq!(listed.expect("readable")[0].author, None);
+    let listed = note_service::list_notes(&db, ws, w.viewer, slug, None).await;
+    assert_eq!(listed.expect("readable").notes[0].author, None);
     for actor in [w.member, w.admin] {
         let change = body_from(1, "mine");
         let changed = note_service::update_note(&db, ws, actor, slug, note, change).await;
@@ -592,7 +592,7 @@ async fn refusals_come_in_the_documented_order() {
     // Reads: the workspace, the challenge, the note.
     let read =
         async |actor, slug| refusal(note_service::get_note(&db, ws, actor, slug, nowhere).await);
-    let list = async |actor| refusal(note_service::list_notes(&db, ws, actor, "nope").await);
+    let list = async |actor| refusal(note_service::list_notes(&db, ws, actor, "nope", None).await);
     assert!(hidden(read(stranger, "nope").await));
     assert!(hidden(list(stranger).await));
     assert!(no_challenge(read(w.viewer, "nope").await));
@@ -722,8 +722,8 @@ async fn an_archive_refuses_writes_and_the_end_of_the_event_does_not() {
     let kept = add(&db, &w, w.member).await.id;
     archive(&db, ws).await;
     assert_eq!(writes(kept, w.member).await, [409; 4]);
-    let listed = note_service::list_notes(&db, ws, w.viewer, slug).await;
-    assert_eq!(listed.expect("readable").len(), 2);
+    let listed = note_service::list_notes(&db, ws, w.viewer, slug, None).await;
+    assert_eq!(listed.expect("readable").notes.len(), 2);
     assert_eq!(
         status(note_service::get_note(&db, ws, w.viewer, slug, kept).await),
         200
@@ -859,9 +859,10 @@ async fn a_set_of_tags_replaces_the_one_before() {
     assert!(set(&[heap, heap]).await == second, "nothing changes");
     assert!(row(&db, note.id).await == before, "nothing is written");
 
-    let listed = note_service::list_notes(&db, ws, w.viewer, slug)
+    let listed = note_service::list_notes(&db, ws, w.viewer, slug, None)
         .await
-        .expect("readable");
+        .expect("readable")
+        .notes;
     let shown: Vec<Vec<&str>> = listed
         .iter()
         .map(|note| note.tags.iter().map(|tag| tag.slug.as_str()).collect())
@@ -929,7 +930,7 @@ async fn a_tag_of_another_workspace_is_never_shown() {
     link(&db, note, foreign).await;
     let read = refusal(note_service::get_note(&db, ws, w.member, slug, note).await);
     assert!(matches!(read, NoteError::DataIntegrity(id) if id == note));
-    let listed = refusal(note_service::list_notes(&db, ws, w.member, slug).await);
+    let listed = refusal(note_service::list_notes(&db, ws, w.member, slug, None).await);
     assert!(matches!(listed, NoteError::DataIntegrity(id) if id == note));
 
     // A write that could not show its note does not keep it either.
@@ -1040,9 +1041,10 @@ async fn a_list_shows_the_start_of_each_note() {
         made.push(note);
     }
 
-    let listed = note_service::list_notes(&db, ws, w.viewer, slug)
+    let listed = note_service::list_notes(&db, ws, w.viewer, slug, None)
         .await
-        .expect("readable");
+        .expect("readable")
+        .notes;
     assert_eq!(listed.len(), 3);
     for (summary, (note, excerpt, truncated)) in listed.iter().zip([
         (&made[2], exact.as_str(), true),
@@ -1077,9 +1079,58 @@ async fn a_list_shows_the_start_of_each_note() {
         .exec(&db)
         .await
         .expect("the notes must update");
-    let again = note_service::list_notes(&db, ws, w.viewer, slug).await;
-    let ids: Vec<Uuid> = again.expect("readable").iter().map(|n| n.id).collect();
+    let again = note_service::list_notes(&db, ws, w.viewer, slug, None).await;
+    let ids: Vec<Uuid> = again
+        .expect("readable")
+        .notes
+        .iter()
+        .map(|n| n.id)
+        .collect();
     assert_eq!(ids, [made[2].id, made[1].id, made[0].id]);
+}
+
+/// Fifty at a time, each note once, those of one instant included. What is
+/// written meanwhile neither repeats one nor hides one.
+#[tokio::test]
+async fn the_notes_come_in_pages() {
+    let db = connect().await;
+    let w = world(&db).await;
+    let slug = w.challenge.slug.as_str();
+    let page = async |slug: &str, cursor: Option<&str>| {
+        note_service::list_notes(&db, w.workspace, w.viewer, slug, cursor).await
+    };
+    // One statement, so one instant for all of them: more than two pages.
+    fill(&db, w.challenge.id, w.member, 2 * NOTES_PER_PAGE + 10).await;
+    let mut expected = note_ids(&db, w.challenge.id).await;
+    expected.reverse();
+
+    let mut seen = Vec::new();
+    let mut sizes = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let read = page(slug, cursor.as_deref()).await.expect("readable");
+        sizes.push(read.notes.len() as u64);
+        seen.extend(read.notes.iter().map(|note| note.id));
+        add(&db, &w, w.member).await;
+        let Some(next) = read.next_cursor else { break };
+        cursor = Some(next);
+    }
+    assert_eq!(sizes, [NOTES_PER_PAGE, NOTES_PER_PAGE, 10]);
+    assert_eq!(seen, expected);
+
+    // The cursor of another challenge only names a place in this one.
+    let elsewhere = create_challenge(&db, w.workspace, w.member).await;
+    let there = page(&elsewhere.slug, cursor.as_deref()).await;
+    assert!(there.expect("readable").notes.is_empty());
+
+    // Who has no access learns that first.
+    let stranger = create_user(&db).await;
+    let bad = |actor| note_service::list_notes(&db, w.workspace, actor, slug, Some("nonsense"));
+    assert_eq!(status(bad(stranger).await), 404);
+    assert!(matches!(
+        refusal(bad(w.viewer).await),
+        NoteError::InvalidCursor(_)
+    ));
 }
 
 /// One line for a note written, one for a note deleted, whoever deletes it,
@@ -1202,10 +1253,10 @@ async fn a_note_s_text_stays_out_of_the_logs_the_feed_and_the_errors() {
         };
         let made = create(NoteKind::Plan, title, &body).await.expect("written");
         assert_eq!((made.title.as_str(), &made.body), (title, &body));
-        let listed = note_service::list_notes(&db, ws, w.viewer, slug)
+        let listed = note_service::list_notes(&db, ws, w.viewer, slug, None)
             .await
             .expect("readable");
-        assert!(listed[0].excerpt.starts_with("canary-start"));
+        assert!(listed.notes[0].excerpt.starts_with("canary-start"));
         let by_the_database = refusal(create(NoteKind::Gotcha, title, &body).await);
         assert!(
             format!("{by_the_database:?}").contains("canary"),

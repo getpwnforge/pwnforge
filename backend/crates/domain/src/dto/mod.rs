@@ -10,6 +10,7 @@ pub mod instance;
 pub mod invitation;
 pub mod legal;
 pub mod note;
+pub mod page;
 pub mod person;
 pub mod setup;
 pub mod tag;
@@ -56,6 +57,7 @@ mod tests {
         super::note::UpdateNoteInput,
         super::note::NoteHead,
         super::note::NoteSummary,
+        super::note::NotePage,
         super::note::NoteResponse,
         crate::flag::FlagInput,
         super::setup::SetupRequest,

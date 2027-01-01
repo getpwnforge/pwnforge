@@ -19,7 +19,8 @@ use crate::routes::enforce_limit;
 use crate::{error::AppError, state::AppState};
 use domain::dto::challenge::{ChallengeResponse, SetFlagInput, SolveInput};
 use domain::dto::error_responses::{SimpleErrorResponse, UnprocessableErrorResponse};
-use domain::dto::flag::{FlagRevealPage, FlagRevealQuery, RevealedFlag};
+use domain::dto::flag::{FlagRevealPage, RevealedFlag};
+use domain::dto::page::CursorQuery;
 use services::{challenge_service, flag_service, rate_limit_service};
 
 pub fn router() -> Router<AppState> {
@@ -238,7 +239,7 @@ async fn reveal_flag(
 async fn list_reveals(
     State(state): State<AppState>,
     member: WorkspaceMember<role::Admin>,
-    QueryParams(query): QueryParams<FlagRevealQuery>,
+    QueryParams(query): QueryParams<CursorQuery>,
 ) -> Result<Json<FlagRevealPage>, AppError> {
     let page = flag_service::list_reveals(
         &state.db,

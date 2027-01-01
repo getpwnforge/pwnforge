@@ -750,6 +750,7 @@ fn note_response(err: NoteError) -> Response {
         NoteError::BodyTooLong => (StatusCode::UNPROCESSABLE_ENTITY, "note_body_too_long"),
         NoteError::InvalidBody => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_note_body"),
         NoteError::NoteQuotaReached => (StatusCode::UNPROCESSABLE_ENTITY, "note_quota_reached"),
+        NoteError::InvalidCursor(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_cursor"),
         NoteError::DataIntegrity(_) => {
             tracing::error!(error = %brief(&err), "note operation failed");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
@@ -763,7 +764,7 @@ fn reveal_response(err: RevealError) -> Response {
         RevealError::Db(err) => return AppError::Db(err).into_response(),
         RevealError::Challenge(err) => return challenge_response(err),
         RevealError::FlagNotSet => (StatusCode::NOT_FOUND, "flag_not_set"),
-        RevealError::InvalidCursor => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_cursor"),
+        RevealError::InvalidCursor(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_cursor"),
         // Logged by the service, with the challenge and the id of the key.
         RevealError::FlagUnreadable => (StatusCode::INTERNAL_SERVER_ERROR, "flag_unreadable"),
     };
@@ -1192,6 +1193,7 @@ fn workspace_invitation_response(err: WorkspaceInvitationError) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use services::page_cursor::InvalidCursor;
 
     async fn body_of(response: Response) -> serde_json::Value {
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -1363,7 +1365,16 @@ mod tests {
             ),
             (NoteError::DataIntegrity(id).into(), 500, "internal_error"),
             (RevealError::FlagNotSet.into(), 404, "flag_not_set"),
-            (RevealError::InvalidCursor.into(), 422, "invalid_cursor"),
+            (
+                RevealError::InvalidCursor(InvalidCursor).into(),
+                422,
+                "invalid_cursor",
+            ),
+            (
+                NoteError::InvalidCursor(InvalidCursor).into(),
+                422,
+                "invalid_cursor",
+            ),
             (RevealError::FlagUnreadable.into(), 500, "flag_unreadable"),
         ]) {
             let response = error.into_response();

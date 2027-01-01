@@ -112,6 +112,14 @@ pub struct NoteSummary {
     pub updated_at: DateTime<Utc>,
 }
 
+/// Notes of a challenge, the latest first.
+#[derive(Serialize, ToSchema)]
+pub struct NotePage {
+    pub notes: Vec<NoteSummary>,
+    /// Asks for the page that follows; `null` on the last one.
+    pub next_cursor: Option<String>,
+}
+
 /// One note, whole, as every operation but the list returns it.
 #[derive(Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct NoteResponse {

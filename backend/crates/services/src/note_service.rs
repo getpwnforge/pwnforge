@@ -28,7 +28,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use domain::dto::note::{CreateNoteInput, NoteHead, NoteResponse, NoteSummary, UpdateNoteInput};
+use domain::dto::note::{
+    CreateNoteInput, NoteHead, NotePage, NoteResponse, NoteSummary, UpdateNoteInput,
+};
 use domain::dto::team::TeamRole;
 use domain::entities::{challenge_note_tags, challenge_notes, challenges, tags, workspaces};
 use domain::text::normalize_display_name;
@@ -36,12 +38,13 @@ use sea_orm::sea_query::{Expr, Func};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ActiveValue::Unchanged, ColumnTrait, ConnectionTrait,
     DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, QuerySelect, QueryTrait, TransactionTrait,
+    QuerySelect, QueryTrait, TransactionTrait,
 };
 use uuid::Uuid;
 
 use crate::activity_service::{self, ActivityEvent};
 use crate::challenge_service::{self, ChallengeError, Scope};
+use crate::page_cursor::{self, InvalidCursor, TimeCursor};
 use crate::people;
 use crate::quotas::{MAX_NOTES_PER_CHALLENGE, MAX_TAGS_PER_NOTE};
 use crate::revision::{self, RevisionError};
@@ -97,6 +100,10 @@ pub enum NoteError {
     /// 422, as `invalid_note_body`: U+0000, which Postgres text cannot hold.
     #[error("body holds a NUL character")]
     InvalidBody,
+
+    /// 422, as `invalid_cursor`.
+    #[error(transparent)]
+    InvalidCursor(#[from] InvalidCursor),
 
     /// 422, as `note_quota_reached`: waiting does not help, deleting does.
     #[error("the challenge has as many notes as it may")]
@@ -221,20 +228,25 @@ async fn note_of<C: ConnectionTrait>(
         .ok_or(NoteError::NoteNotFound)
 }
 
-/// Every note of a challenge, newest first, with the start of its body only:
-/// 200 whole bodies would be some 100 MB. Any member. Not paged, since
-/// `MAX_NOTES_PER_CHALLENGE` bounds it.
+/// Notes on one page of `list_notes`. With the longest titles and excerpts and
+/// every tag they may carry, a page is under 300 KiB: see the budget in
+/// `work_slots`.
+pub const NOTES_PER_PAGE: u64 = 50;
+
+/// The notes of a challenge, newest first, a page at a time, with the start of
+/// each body only: fifty whole ones would be some 20 MB. Any member.
 pub async fn list_notes(
     db: &DatabaseConnection,
     workspace_id: Uuid,
     actor_id: Uuid,
     slug: &str,
-) -> Result<Vec<NoteSummary>, NoteError> {
+    cursor: Option<&str>,
+) -> Result<NotePage, NoteError> {
     use challenge_notes::Column;
 
     let (workspace, challenge) =
         challenge_service::readable_challenge(db, workspace_id, actor_id, slug).await?;
-    let heads = challenge_notes::Entity::find()
+    let notes = challenge_notes::Entity::find()
         .select_only()
         .columns([
             Column::Id,
@@ -252,16 +264,20 @@ pub async fn list_notes(
                 .arg(NoteSummary::START_CHARS),
             "start",
         )
-        .filter(Column::ChallengeId.eq(challenge.id))
-        .order_by_desc(Column::CreatedAt)
-        .order_by_desc(Column::Id)
+        .filter(Column::ChallengeId.eq(challenge.id));
+    let place = (Column::CreatedAt, Column::Id);
+    let mut heads = page_cursor::latest_first(notes, place, cursor, NOTES_PER_PAGE)?
         .into_model::<NoteHead>()
         .all(db)
         .await?;
+    let next_cursor = page_cursor::next_cursor(&mut heads, NOTES_PER_PAGE, |head| TimeCursor {
+        at: head.created_at,
+        id: head.id,
+    });
 
     let authors = people::load(db, heads.iter().map(|head| head.author_id)).await?;
     let mut tags = load_tags(db, heads.iter().map(|head| head.id)).await?;
-    heads
+    let notes = heads
         .into_iter()
         .map(|head| {
             let id = head.id;
@@ -269,7 +285,8 @@ pub async fn list_notes(
             NoteSummary::try_from_head(head, &challenge, &workspace, &authors, tags)
                 .ok_or(NoteError::DataIntegrity(id))
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok(NotePage { notes, next_cursor })
 }
 
 /// The bytes of a note's body, zero when there is no such note.

@@ -25,6 +25,7 @@ pub mod log_error;
 pub mod note_service;
 pub mod object_purge_service;
 pub mod orphan_service;
+pub mod page_cursor;
 pub mod password_service;
 mod people;
 pub mod permissions_service;

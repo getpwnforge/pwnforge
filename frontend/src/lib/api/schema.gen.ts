@@ -1844,6 +1844,12 @@ export interface components {
          * @enum {string}
          */
         NoteKind: "analysis" | "plan" | "gotcha" | "idea" | "finding" | "reference" | "other";
+        /** @description Notes of a challenge, the latest first. */
+        NotePage: {
+            /** @description Asks for the page that follows; `null` on the last one. */
+            next_cursor?: string | null;
+            notes: components["schemas"]["NoteSummary"][];
+        };
         /** @description One note, whole, as every operation but the list returns it. */
         NoteResponse: {
             author?: components["schemas"]["Person"] | null;
@@ -6853,7 +6859,10 @@ export interface operations {
     };
     list_notes: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description next_cursor of the page before */
+                cursor?: string;
+            };
             header?: never;
             path: {
                 /** @description Workspace slug */
@@ -6865,13 +6874,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The notes of the challenge, the latest first, with the start of each; 200 at most */
+            /** @description A page of the notes, the latest first, with the start of each; fifty at most */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["NoteSummary"][];
+                    "application/json": components["schemas"]["NotePage"];
                 };
             };
             /** @description Unauthorized */
@@ -6890,6 +6899,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description invalid_cursor; invalid_query: a parameter other than cursor */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnprocessableErrorResponse"];
                 };
             };
         };

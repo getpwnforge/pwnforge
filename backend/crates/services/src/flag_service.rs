@@ -8,7 +8,6 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Duration, Utc};
 use domain::dto::flag::{FlagRevealPage, FlagRevealResponse, RevealedChallenge};
 use domain::dto::team::TeamRole;
@@ -29,6 +28,7 @@ use crate::background::Shutdown;
 use crate::challenge_service::{ChallengeError, challenge_by_slug};
 use crate::flag_cipher::{CipherError, FlagKeys, KeyId};
 use crate::log_error::brief;
+use crate::page_cursor::{self, InvalidCursor, TimeCursor};
 use crate::{people, workspace_service};
 
 /// How long the trace of a reveal is kept. The privacy templates of the
@@ -62,8 +62,8 @@ pub enum RevealError {
     FlagUnreadable,
 
     /// 422, as `invalid_cursor`.
-    #[error("the cursor of a page of reveals is not one of ours")]
-    InvalidCursor,
+    #[error(transparent)]
+    InvalidCursor(#[from] InvalidCursor),
 }
 
 /// The flag of a challenge, for a Member and up, on an archived workspace
@@ -126,46 +126,6 @@ pub async fn reveal(
 /// Reveals on one page of `list_reveals`.
 pub const REVEALS_PER_PAGE: u64 = 50;
 
-/// Where a page of reveals ended: the next one starts right after it.
-///
-/// Not signed. The workspace and the caller's role are checked on every page,
-/// so a cursor made up only names another place in the same list.
-struct RevealCursor {
-    at: DateTime<Utc>,
-    id: Uuid,
-}
-
-impl RevealCursor {
-    const VERSION: u8 = 1;
-    const BYTES: usize = 1 + 8 + 16;
-
-    fn encode(&self) -> String {
-        let mut bytes = Vec::with_capacity(Self::BYTES);
-        bytes.push(Self::VERSION);
-        // PostgreSQL keeps microseconds, so nothing is lost.
-        bytes.extend(self.at.timestamp_micros().to_be_bytes());
-        bytes.extend(self.id.as_bytes());
-        URL_SAFE_NO_PAD.encode(bytes)
-    }
-
-    fn parse(text: &str) -> Option<Self> {
-        let bytes = URL_SAFE_NO_PAD.decode(text).ok()?;
-        let bytes: [u8; Self::BYTES] = bytes.try_into().ok()?;
-        let (version, rest) = bytes.split_first()?;
-        let (micros, id) = rest.split_first_chunk::<8>()?;
-        let micros = i64::from_be_bytes(*micros);
-        // Before 1970 there is no reveal, and further back no timestamp of
-        // PostgreSQL's: comparing with one would be an error of the database.
-        if *version != Self::VERSION || micros < 0 {
-            return None;
-        }
-        Some(Self {
-            at: DateTime::from_timestamp_micros(micros)?,
-            id: Uuid::from_slice(id).ok()?,
-        })
-    }
-}
-
 /// Who read which flag of the workspace, the latest first, a page at a time.
 /// Admin and up; an archived workspace still answers.
 ///
@@ -184,37 +144,22 @@ pub async fn list_reveals(
     if !membership.satisfies(TeamRole::Admin) {
         return Err(ChallengeError::InsufficientRole.into());
     }
-    let after = cursor
-        .map(|text| RevealCursor::parse(text).ok_or(RevealError::InvalidCursor))
-        .transpose()?;
-
-    let mut query = flag_reveals::Entity::find()
+    let traces = flag_reveals::Entity::find()
         .select_only()
         .column(flag_reveals::Column::Id)
         .column(flag_reveals::Column::ChallengeId)
         .column(flag_reveals::Column::UserId)
         .column(flag_reveals::Column::CreatedAt)
-        .filter(flag_reveals::Column::WorkspaceId.eq(workspace.id))
-        .order_by_desc(flag_reveals::Column::CreatedAt)
-        .order_by_desc(flag_reveals::Column::Id)
-        // One more than shown, to know whether there is another page.
-        .limit(REVEALS_PER_PAGE + 1);
-    if let Some(RevealCursor { at, id }) = after {
-        let place = Expr::tuple([
-            Expr::col(flag_reveals::Column::CreatedAt),
-            Expr::col(flag_reveals::Column::Id),
-        ]);
-        query = query.filter(place.lt(Expr::tuple([Expr::val(at), Expr::val(id)])));
-    }
+        .filter(flag_reveals::Column::WorkspaceId.eq(workspace.id));
+    let place = (flag_reveals::Column::CreatedAt, flag_reveals::Column::Id);
     let mut rows: Vec<(Uuid, Uuid, Option<Uuid>, DateTime<Utc>)> =
-        query.into_tuple().all(db).await?;
-
-    let more = rows.len() as u64 > REVEALS_PER_PAGE;
-    rows.truncate(REVEALS_PER_PAGE as usize);
-    let next_cursor = rows
-        .last()
-        .filter(|_| more)
-        .map(|(id, _, _, at)| RevealCursor { at: *at, id: *id }.encode());
+        page_cursor::latest_first(traces, place, cursor, REVEALS_PER_PAGE)?
+            .into_tuple()
+            .all(db)
+            .await?;
+    let next_cursor = page_cursor::next_cursor(&mut rows, REVEALS_PER_PAGE, |(id, _, _, at)| {
+        TimeCursor { at: *at, id: *id }
+    });
 
     let people = people::load(db, rows.iter().map(|(_, _, user, _)| *user)).await?;
     let ids: BTreeSet<Uuid> = rows.iter().map(|(_, challenge, _, _)| *challenge).collect();
@@ -685,46 +630,4 @@ pub async fn forget(
     .await?;
     txn.commit().await?;
     Ok(used)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_cursor_comes_back_as_it_went() {
-        let at = DateTime::from_timestamp_micros(1_798_000_000_123_456).expect("a date");
-        let id = Uuid::now_v7();
-        let text = RevealCursor { at, id }.encode();
-        let read = RevealCursor::parse(&text).expect("ours");
-        assert_eq!((read.at, read.id), (at, id));
-    }
-
-    #[test]
-    fn a_cursor_that_is_not_ours_is_refused() {
-        let raw = |version: u8, micros: i64| {
-            let mut bytes = vec![version];
-            bytes.extend(micros.to_be_bytes());
-            bytes.extend([7; 16]);
-            URL_SAFE_NO_PAD.encode(bytes)
-        };
-        assert!(RevealCursor::parse(&raw(1, 0)).is_some());
-        let whole = raw(1, 5);
-        for text in [
-            "",
-            "x",
-            "not base64!",
-            &whole[..whole.len() - 1],
-            &format!("{whole}AAAA"),
-            &format!("{whole}=="),
-            &raw(0, 5),
-            &raw(2, 5),
-            // PostgreSQL has no such dates.
-            &raw(1, -1),
-            &raw(1, i64::MIN),
-            &raw(1, i64::MAX),
-        ] {
-            assert!(RevealCursor::parse(text).is_none(), "{text}");
-        }
-    }
 }

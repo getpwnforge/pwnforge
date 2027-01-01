@@ -13,11 +13,12 @@ use axum::{
 
 use crate::large_text::{self, NOTE_BODY_BYTES, announced};
 use crate::middleware::workspace::{WorkspaceMember, role};
-use crate::middleware::{json::JsonBody, path::PathId};
+use crate::middleware::{json::JsonBody, path::PathId, query::QueryParams};
 use crate::routes::enforce_limit;
 use crate::{error::AppError, state::AppState};
 use domain::dto::error_responses::{SimpleErrorResponse, UnprocessableErrorResponse};
-use domain::dto::note::{CreateNoteInput, NoteResponse, NoteSummary, UpdateNoteInput};
+use domain::dto::note::{CreateNoteInput, NotePage, NoteResponse, UpdateNoteInput};
+use domain::dto::page::CursorQuery;
 use domain::dto::tag::SetTagsInput;
 use services::{note_service, rate_limit_service};
 
@@ -51,23 +52,31 @@ pub fn router() -> Router<AppState> {
     params(
         ("slug" = String, Path, description = "Workspace slug"),
         ("challenge_slug" = String, Path, description = "Challenge slug"),
+        ("cursor" = Option<String>, Query, description = "next_cursor of the page before"),
     ),
     security(("access_token" = [])),
     responses(
-        (status = 200, description = "The notes of the challenge, the latest first, with the start of each; 200 at most", body = [NoteSummary]),
+        (status = 200, description = "A page of the notes, the latest first, with the start of each; fifty at most", body = NotePage),
         (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
         (status = 404, description = "Workspace not found, or no access to it; challenge_not_found", body = SimpleErrorResponse),
+        (status = 422, description = "invalid_cursor; invalid_query: a parameter other than cursor", body = UnprocessableErrorResponse),
     )
 )]
 async fn list_notes(
     State(state): State<AppState>,
     member: WorkspaceMember<role::Viewer>,
     Path((_slug, challenge)): Path<(String, String)>,
-) -> Result<Json<Vec<NoteSummary>>, AppError> {
-    let notes =
-        note_service::list_notes(&state.db, member.workspace.id, member.user_id, &challenge)
-            .await?;
-    Ok(Json(notes))
+    QueryParams(query): QueryParams<CursorQuery>,
+) -> Result<Json<NotePage>, AppError> {
+    let page = note_service::list_notes(
+        &state.db,
+        member.workspace.id,
+        member.user_id,
+        &challenge,
+        query.cursor.as_deref(),
+    )
+    .await?;
+    Ok(Json(page))
 }
 
 #[utoipa::path(
@@ -407,9 +416,10 @@ mod tests {
         let (status, read) = request_as(&app, "GET", &one, Some(w.viewer), None).await;
         assert_eq!((status, &read), (StatusCode::OK, &note));
         let (_, list) = request_as(&app, "GET", &w.notes(), Some(w.viewer), None).await;
-        assert_eq!(list.as_array().map(Vec::len), Some(1));
-        assert_eq!(list[0]["excerpt_truncated"], true);
-        assert_eq!(list[0].get("body"), None);
+        assert_eq!(list["notes"].as_array().map(Vec::len), Some(1));
+        assert_eq!(list["notes"][0]["excerpt_truncated"], true);
+        assert_eq!(list["notes"][0].get("body"), None);
+        assert_eq!(list["next_cursor"], json!(null));
 
         let change = json!({ "revision": 1, "body": "short" });
         let (status, changed) = request_as(&app, "PATCH", &one, Some(w.member), Some(change)).await;
@@ -825,6 +835,24 @@ mod tests {
             crate::large_text::note_answer(&state, w.viewer, StatusCode::OK, note().await, None)
                 .await;
         assert!(refused.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_parameters_of_the_list_are_checked() {
+        let db = db().await;
+        let app = app(&db).await;
+        let w = world(&db).await;
+        for (query, code) in [
+            ("cursor=nonsense", "invalid_cursor"),
+            ("cursor=", "invalid_cursor"),
+            ("curser=x", "invalid_query"),
+            ("limit=200", "invalid_query"),
+        ] {
+            let uri = format!("{}?{query}", w.notes());
+            let (status, answer) = request_as(&app, "GET", &uri, Some(w.viewer), None).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{query}");
+            assert_eq!(answer, json!({ "error": code }), "{query}");
+        }
     }
 
     #[tokio::test]

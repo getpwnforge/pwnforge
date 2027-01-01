@@ -215,6 +215,7 @@ impl Modify for SecurityAddon {
         domain::dto::note::CreateNoteInput,
         domain::dto::note::UpdateNoteInput,
         domain::dto::note::NoteSummary,
+        domain::dto::note::NotePage,
         domain::dto::note::NoteResponse,
         domain::dto::attachment::StorageResponse,
         domain::dto::tag::TagInput,

@@ -1,7 +1,7 @@
 // crates/domain/src/dto/flag.rs
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Serialize, Serializer};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -26,13 +26,6 @@ impl From<Flag> for RevealedFlag {
 
 fn in_clear<S: Serializer>(flag: &Flag, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(flag.expose())
-}
-
-/// Where a page of reveals starts.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FlagRevealQuery {
-    pub cursor: Option<String>,
 }
 
 /// One flag read, by whom and when.

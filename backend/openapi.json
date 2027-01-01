@@ -5515,18 +5515,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "next_cursor of the page before",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "The notes of the challenge, the latest first, with the start of each; 200 at most",
+            "description": "A page of the notes, the latest first, with the start of each; fifty at most",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/NoteSummary"
-                  }
+                  "$ref": "#/components/schemas/NotePage"
                 }
               }
             }
@@ -5547,6 +5553,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_cursor; invalid_query: a parameter other than cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableErrorResponse"
                 }
               }
             }
@@ -9730,6 +9746,28 @@
           "reference",
           "other"
         ]
+      },
+      "NotePage": {
+        "type": "object",
+        "description": "Notes of a challenge, the latest first.",
+        "required": [
+          "notes"
+        ],
+        "properties": {
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Asks for the page that follows; `null` on the last one."
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NoteSummary"
+            }
+          }
+        }
       },
       "NoteResponse": {
         "type": "object",
