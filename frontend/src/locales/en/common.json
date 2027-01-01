@@ -257,6 +257,11 @@
     "back": "Back to previous page",
     "home": "Back to home"
   },
+  "pageFailed": {
+    "title": "This page ran into an error",
+    "description": "The rest of PwnForge still works. Try again, or go to another page.",
+    "retry": "Try again"
+  },
   "invitationLink": {
     "tabTitle": "Invitation",
     "team": {

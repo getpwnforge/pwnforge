@@ -24,6 +24,13 @@ globalThis.ResizeObserver ??= class {
   unobserve = noop;
   disconnect = noop;
 };
+// The sidebar asks whether the screen is a phone's: here it never is.
+globalThis.matchMedia ??= ((media: string) => ({
+  matches: false,
+  media,
+  addEventListener: noop,
+  removeEventListener: noop,
+})) as unknown as typeof globalThis.matchMedia;
 const element = Element.prototype as unknown as Record<string, unknown>;
 element.hasPointerCapture ??= () => false;
 element.releasePointerCapture ??= noop;

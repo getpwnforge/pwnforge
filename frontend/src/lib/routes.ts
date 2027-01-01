@@ -67,6 +67,9 @@ export const ROUTES = {
   // names a workspace by. Dashboard is the index route.
   workspace: (slug: string) => `/w/${encodeURIComponent(slug)}`,
   challenges: (slug: string) => `/w/${encodeURIComponent(slug)}/challenges`,
+  /** The challenges that carry a tag: an address `readFilters` understands. */
+  challengesWithTag: (slug: string, tagId: string) =>
+    `/w/${encodeURIComponent(slug)}/challenges?tag=${encodeURIComponent(tagId)}`,
   challenge: (slug: string, challenge: string) => `/w/${encodeURIComponent(slug)}/challenges/${encodeURIComponent(challenge)}`,
   challengeCreate: (slug: string) => `/w/${encodeURIComponent(slug)}/challenges/new`,
   writeups: (slug: string) => `/w/${encodeURIComponent(slug)}/writeups`,
@@ -78,3 +81,6 @@ export const ROUTES = {
 // Pattern for useMatch: reads the current workspace slug from any nested route.
 // Kept next to ROUTES.workspace so the two never drift apart.
 export const WORKSPACE_ROUTE_MATCH = "/w/:slug/*";
+
+/** The same for `ROUTES.challengeCreate`. No challenge has `new` for a slug: the API refuses it. */
+export const CHALLENGE_CREATE_ROUTE_MATCH = "/w/:slug/challenges/new";

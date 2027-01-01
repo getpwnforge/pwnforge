@@ -2,6 +2,7 @@ import { Outlet } from "react-router";
 import { AppSidebar } from "@/components/layout/Sidebar";
 import { InstanceAlertBanner } from "@/components/layout/InstanceAlertBanner";
 import { LegalRevisionBanner } from "@/components/layout/LegalRevisionBanner";
+import { PageBoundary } from "@/components/layout/PageBoundary";
 import { SidebarProvider, SidebarInset, SidebarTrigger } from "@/components/ui/sidebar";
 import { WorkspaceArchivedBanner } from "./WorkspaceArchivedBanner";
 
@@ -23,7 +24,9 @@ export function AppShell() {
           <header className="flex h-12 items-center gap-2 border-b border-border px-3 md:hidden">
             <SidebarTrigger />
           </header>
-          <Outlet />
+          <PageBoundary>
+            <Outlet />
+          </PageBoundary>
         </SidebarInset>
       </SidebarProvider>
     </div>

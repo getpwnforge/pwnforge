@@ -15,7 +15,7 @@
   },
   "sections": {
     "workspace": "Workspace",
-    "activeTags": "Active tags",
+    "tags": "Tags",
     "navigate": "Navigate",
     "personalSpace": "Personal space",
     "recentWorkspaces": "Recent workspaces",

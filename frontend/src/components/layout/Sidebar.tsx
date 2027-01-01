@@ -32,6 +32,7 @@ import { useRecentWorkspaces } from "@/stores/recent-workspaces"
 import { useCommandPalette } from "@/hooks/useCommandPalette";
 import { useAuth } from "@/hooks/useAuth"
 import { PendingInvitationsMenu } from "@/components/layout/PendingInvitationsMenu"
+import { SidebarTags } from "@/components/layout/SidebarTags"
 
 // import { useSidebarStore } from "@/stores/sidebar-store"
 
@@ -68,7 +69,6 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { Logo } from "@/components/brand/Logo"
 import { WsIcon } from "@/components/brand/WsIcon";
-import { Tag } from "@/components/ui/tag";
 import { UserAvatar } from "@/components/ui/user-avatar";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "sonner";
@@ -108,11 +108,6 @@ function useNavItems(): NavItem[] {
   const current = workspaces.find((w) => w.slug === workspaceSlug);
   return workspaceNav(workspaceSlug, current?.mode === "solo");
 }
-
-const systemTags = new Set(["web", "crypto", "pwn", "reverse", "forensics", "misc"])
-
-// No route lists a workspace's tags yet.
-const activeTags: string[] = []
 
 type NavItem = {
   key: string
@@ -452,6 +447,7 @@ function SidebarNav({
   const recentWorkspaces = recentSlugs.flatMap((slug) => workspaces.filter((w) => w.slug === slug))
   const { state } = useSidebar()
   const collapsed = state === "collapsed"
+  const workspaceSlug = useWorkspaceSlug()
 
   return (
     <>
@@ -489,16 +485,7 @@ function SidebarNav({
         </SidebarGroup>
       ) : (
         <>
-          {activeTags.length > 0 && (
-            <SidebarGroup>
-              <SidebarGroupLabel className="uppercase">{t("sections.activeTags")}</SidebarGroupLabel>
-              <div className="flex flex-wrap gap-1 px-2">
-                {activeTags.map((tag) => (
-                  <Tag key={tag} variant={systemTags.has(tag) ? "system" : "custom"} className="text-xs">{tag}</Tag>
-                ))}
-              </div>
-            </SidebarGroup>
-          )}
+          {workspaceSlug && !collapsed && <SidebarTags slug={workspaceSlug} onNavigate={onNavigate} />}
 
           <SidebarGroup>
             <Separator className="mb-2" />

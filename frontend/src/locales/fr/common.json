@@ -257,6 +257,11 @@
     "back": "Retour à la page précédente",
     "home": "Retour à l'accueil"
   },
+  "pageFailed": {
+    "title": "Cette page a rencontré une erreur",
+    "description": "Le reste de PwnForge fonctionne toujours. Réessayez, ou allez sur une autre page.",
+    "retry": "Réessayer"
+  },
   "invitationLink": {
     "tabTitle": "Invitation",
     "team": {
