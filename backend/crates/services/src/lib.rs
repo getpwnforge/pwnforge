@@ -66,8 +66,8 @@ rust_i18n::i18n!("locales", fallback = "en");
 /// PostgreSQL holds the parsed text and the plan of each, about 100 KiB, for as
 /// long as the connection has it. A query that takes a list is another
 /// statement at each length, so a caller who varies their filters fills any
-/// cache: sqlx's own default, 100, on every connection of the pool, is more
-/// than the 256 MiB the bundled database has once its buffers are full.
+/// cache: sqlx's own default, 100, on every connection of the pool, took the
+/// bundled database past the 256 MiB it had then.
 ///
 /// Never 0: sqlx then prepares every query under a name and closes none.
 const PREPARED_STATEMENTS: usize = 16;

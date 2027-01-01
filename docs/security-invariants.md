@@ -296,8 +296,10 @@ the long texts and shows five assignees with their number rather than all of
 them, and a test holds its size (`the_largest_page_fits_its_share_of_the_memory`).
 A new list has a page, or a quota that keeps it under that size.
 
-The bundled database has less room, 256 MiB for its buffers and every
-connection, and a caller chooses the shape of the queries that filter:
+The bundled database has less room: 384 MiB, of which its buffers take 128 and
+twenty busy connections about 85. `shared_buffers` and the memory limit are set
+together in `docker-compose.yml`, and changing either, or the size of the pool,
+takes a new measure. A caller chooses the shape of the queries that filter:
 
 - a connection keeps sixteen prepared statements (`PREPARED_STATEMENTS`), since
   a list of another length is another statement, with a plan of its own;
@@ -306,7 +308,8 @@ connection, and a caller chooses the shape of the queries that filter:
   way took 12 MiB to plan. `the_heaviest_list_is_planned_in_little_memory`
   explains every query of a list, and a new filter belongs in it.
 
-Either one alone let a single account have the database killed.
+Either one alone let a single account have the database killed, at the 256 MiB
+it had then.
 
 nginx, in front, holds no slot but has a budget too. The bodies it is receiving
 sit in a sized `/tmp`, those of attachments aside, which it passes on as they

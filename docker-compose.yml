@@ -8,7 +8,10 @@ services:
     # An error quotes the row it is about in its DETAIL line: an address held
     # twice would be written to the log. `terse` keeps the message and the name
     # of the constraint, and leaves the values out.
-    command: ["postgres", "-c", "log_error_verbosity=terse"]
+    #
+    # shared_buffers is PostgreSQL's own default, written out because the memory
+    # limit below is measured with it: change both together.
+    command: ["postgres", "-c", "log_error_verbosity=terse", "-c", "shared_buffers=128MB"]
     restart: unless-stopped
     user: "1001:1001"
     # No capability added back: started as uid 1001, the entrypoint skips its
@@ -30,7 +33,10 @@ services:
     deploy:
       resources:
         limits:
-          memory: 256m
+          # 250 MiB at most, measured with its buffers full and the backend's 20
+          # connections busy, and 271 when a VACUUM runs meanwhile. Not at 256:
+          # past its limit the kernel kills it, for everyone.
+          memory: 384m
     networks:
       - internal
 

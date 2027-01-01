@@ -247,7 +247,7 @@ const SEARCH_TIMEOUT_MS: &str = "2000";
 ///
 /// On one core, and without compiling the query: PostgreSQL would do both for
 /// what looks this expensive, and sixteen searches at once then took more than
-/// the 256 MiB of its container, which kills it for everyone. Compiling took
+/// the 256 MiB its container had, which kills it for everyone. Compiling took
 /// half a second, for a search of thirty milliseconds.
 ///
 /// What is searched is bound to it, and PostgreSQL logs the statement it stops

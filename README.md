@@ -25,6 +25,8 @@ Self-hostable, and built to scale from a solo player to a full team.
 
 ## Quick start (self-hosting)
 
+The smallest server for the whole stack has **2 GB of memory, 2 processors and 40 GB of disk**, with nothing else running on it. The containers may take 1,152 MiB between them (PostgreSQL 384, Redis 128, the backend 512, the frontend 128). Garage has no limit of its own and adds about 100 MiB; the system and Docker need the rest. The disk counts the 20 GiB that [the files attached to challenges](#the-files-attached-to-challenges) may fill, and no backup.
+
 ```bash
 git clone https://github.com/getpwnforge/pwnforge.git
 cd pwnforge

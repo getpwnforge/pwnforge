@@ -1026,7 +1026,7 @@ async fn a_page_costs_a_fixed_number_of_queries() {
 
 /// Every query of the heaviest list, planned in little memory. The planner puts
 /// joins in order by trying them: one join for each tag asked for took 12 MiB
-/// at ten, on every connection at once, of a database that has 256.
+/// at ten, on every connection at once, of a database that had 256.
 #[tokio::test]
 async fn the_heaviest_list_is_planned_in_little_memory() {
     in_scratch_database(|mut db| async move {

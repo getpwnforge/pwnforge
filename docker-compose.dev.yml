@@ -4,7 +4,11 @@ services:
     # An error quotes the row it is about in its DETAIL line: an address held
     # twice would be written to the log. `terse` keeps the message and the name
     # of the constraint, and leaves the values out.
-    command: ["postgres", "-c", "log_error_verbosity=terse"]
+    #
+    # shared_buffers is PostgreSQL's own default, written out because the memory
+    # limit below is measured with it: change both together, here and in
+    # docker-compose.yml.
+    command: ["postgres", "-c", "log_error_verbosity=terse", "-c", "shared_buffers=128MB"]
     restart: unless-stopped
     cap_drop: [ALL]
     cap_add: [CHOWN, FOWNER, SETGID, SETUID, DAC_OVERRIDE]
@@ -27,7 +31,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 256m
+          memory: 384m
     networks:
       - internal
 
