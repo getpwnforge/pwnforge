@@ -159,6 +159,7 @@ const KNOWN_CODES: ReadonlySet<string> = new Set(API_ERROR_CODES);
 export const API_FIELD_CODES = [
   "length",
   "range",
+  "too_many_words",
   "email",
   "regex",
   "uuid",

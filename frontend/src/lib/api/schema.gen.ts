@@ -873,7 +873,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Lists the challenges of a workspace: filtered, sorted, a page at a time.
+         * Lists the challenges of a workspace: filtered, searched, sorted, a page at a
+         *     time.
          * @description A POST that only reads, so that what is looked for stays out of URLs, and of
          *     the logs that keep them.
          */
@@ -1526,6 +1527,7 @@ export interface components {
             limit?: number;
             /** @description `desc` when absent, whatever the sort. */
             order?: components["schemas"]["SortOrder"];
+            q?: components["schemas"]["SearchText"] | null;
             /** @description `created_at` when absent. */
             sort?: components["schemas"]["ChallengeSort"];
             /** @description Any of them. */
@@ -2123,6 +2125,14 @@ export interface components {
          * @enum {string}
          */
         RoleSource: "owner" | "team" | "override" | "guest";
+        /**
+         * @description What a search looks for: words, all of which a challenge must hold.
+         *
+         *     It tells what a team is stuck on, and is in no log. `Debug` is masked, and
+         *     so is `Serialize`, which is there only because `validator` keeps the value
+         *     it refuses in its error.
+         */
+        SearchText: string;
         /**
          * @description Payload for correcting the flag of a solved challenge: a value replaces
          *     it, null or blank clears it. Never absent, so that an empty body does not
@@ -6167,6 +6177,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UnprocessableErrorResponse"];
+                };
+            };
+            /** @description Rate limited, for the requests with a q: 60 a minute, and two at once */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description service_unavailable, with a q only: the search took over 2 seconds, too many run at once, or the rate limiter cannot be reached */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
                 };
             };
         };

@@ -184,6 +184,10 @@ pub enum ChallengeError {
     #[error("unknown category")]
     UnknownCategory,
 
+    /// 503: the search ran out of time. Holds nothing of what was searched.
+    #[error("the search took too long")]
+    SearchTimeout,
+
     /// 422, as `invalid_cursor`.
     #[error(transparent)]
     InvalidCursor(#[from] InvalidCursor),

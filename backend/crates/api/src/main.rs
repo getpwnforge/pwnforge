@@ -124,6 +124,7 @@ async fn main() -> anyhow::Result<()> {
         uploads: &transfer_slots::UPLOADS,
         downloads: &transfer_slots::DOWNLOADS,
         large_texts: &transfer_slots::LARGE_TEXTS,
+        searches: &transfer_slots::SEARCHES,
         uncounted_writes: Arc::default(),
         background: background.clone(),
     };

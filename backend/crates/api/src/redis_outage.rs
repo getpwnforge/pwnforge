@@ -351,6 +351,24 @@ async fn what_refuses_without_redis_refuses() {
                 StatusCode::CREATED,
                 json!({ "title": "A note" }),
             ),
+            post(
+                "search",
+                &format!("{under}/challenges/search"),
+                StatusCode::OK,
+                json!({ "q": "outage" }),
+            ),
+            // Without a search, the list asks nothing of Redis.
+            Case {
+                name: "list",
+                request: request(
+                    "POST",
+                    &format!("{under}/challenges/search"),
+                    as_captain(),
+                    Some(json!({ "categories": ["pwn"] })),
+                ),
+                with: StatusCode::OK,
+                without: StatusCode::OK,
+            },
             Case {
                 name: "flag",
                 request: request(

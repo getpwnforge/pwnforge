@@ -4245,7 +4245,7 @@
         "tags": [
           "Challenges"
         ],
-        "summary": "Lists the challenges of a workspace: filtered, sorted, a page at a time.",
+        "summary": "Lists the challenges of a workspace: filtered, searched, sorted, a page at a\ntime.",
         "description": "A POST that only reads, so that what is looked for stays out of URLs, and of\nthe logs that keep them.",
         "operationId": "search_challenges",
         "parameters": [
@@ -4336,6 +4336,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UnprocessableErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited, for the requests with a q: 60 a minute, and two at once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "service_unavailable, with a q only: the search took over 2 seconds, too many run at once, or the rate limiter cannot be reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
                 }
               }
             }
@@ -9111,6 +9131,17 @@
             "$ref": "#/components/schemas/SortOrder",
             "description": "`desc` when absent, whatever the sort."
           },
+          "q": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SearchText",
+                "description": "Words to look for in the name, the description and the tags, whatever\nthe case and the accents: all of them, each anywhere, inside a word\ntoo. At most 64 characters and 4 words. A word of one or two characters\nis not looked for in the description. Notes and `connection_info` are\nnot searched."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "sort": {
             "$ref": "#/components/schemas/ChallengeSort",
             "description": "`created_at` when absent."
@@ -10551,6 +10582,10 @@
           "override",
           "guest"
         ]
+      },
+      "SearchText": {
+        "type": "string",
+        "description": "What a search looks for: words, all of which a challenge must hold.\n\nIt tells what a team is stuck on, and is in no log. `Debug` is masked, and\nso is `Serialize`, which is there only because `validator` keeps the value\nit refuses in its error."
       },
       "SetFlagInput": {
         "type": "object",

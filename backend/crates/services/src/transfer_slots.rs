@@ -1,7 +1,7 @@
 // backend/crates/services/src/transfer_slots.rs
 
-//! How many files, and large texts, may be on their way at once, for the whole process and for
-//! one account.
+//! How many files, and large texts, may be on their way at once, and how many
+//! searches may run, for the whole process and for one account.
 //!
 //! A transfer lasts minutes when its client is slow, and holds buffers all
 //! along: `work_slots` counts them in its budget. The places of the process
@@ -32,6 +32,12 @@ pub static DOWNLOADS: TransferSlots = TransferSlots::new(16, 4, WAIT);
 /// smaller text never takes one, so that these full keep nobody from an
 /// ordinary note.
 pub static LARGE_TEXTS: TransferSlots = TransferSlots::new(8, 4, WAIT);
+
+/// The searches among challenges. They hold no memory here, but a connection to
+/// the database and one of its cores, for two seconds at worst: without a
+/// bound, one account that sends its sixty at once takes every connection there
+/// is, and everyone waits.
+pub static SEARCHES: TransferSlots = TransferSlots::new(4, 2, WAIT);
 
 #[derive(Debug, thiserror::Error)]
 pub enum TransferSlotError {

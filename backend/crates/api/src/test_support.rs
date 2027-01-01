@@ -271,6 +271,7 @@ pub(crate) struct TransferSlotsPair {
     pub(crate) uploads: &'static TransferSlots,
     pub(crate) downloads: &'static TransferSlots,
     pub(crate) large_texts: &'static TransferSlots,
+    pub(crate) searches: &'static TransferSlots,
 }
 
 impl Default for TransferSlotsPair {
@@ -283,6 +284,7 @@ impl Default for TransferSlotsPair {
             uploads: slots(8, 2),
             downloads: slots(16, 4),
             large_texts: slots(8, 4),
+            searches: slots(4, 2),
         }
     }
 }
@@ -418,6 +420,7 @@ async fn build_state(
         uploads: transfers.uploads,
         downloads: transfers.downloads,
         large_texts: transfers.large_texts,
+        searches: transfers.searches,
         uncounted_writes: Arc::default(),
         background,
     }
@@ -688,7 +691,7 @@ pub(crate) async fn request_as(
 // ---- Throwaway databases ----------------------------------------------------
 
 /// Swaps the database name in a connection URL, keeping everything else.
-fn with_database(url: &str, database: &str) -> String {
+pub(crate) fn with_database(url: &str, database: &str) -> String {
     let (prefix, _old) = url
         .rsplit_once('/')
         .expect("the database URL must contain a database name");

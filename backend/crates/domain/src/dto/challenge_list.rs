@@ -1,10 +1,11 @@
 // crates/domain/src/dto/challenge_list.rs
 
 use std::collections::HashMap;
+use std::fmt;
 
 use chrono::{DateTime, Utc};
 use sea_orm::FromQueryResult;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use utoipa::ToSchema;
 use uuid::Uuid;
 use validator::{Validate, ValidationError};
@@ -87,6 +88,48 @@ pub enum SortOrder {
     Desc,
 }
 
+/// What a search looks for: words, all of which a challenge must hold.
+///
+/// It tells what a team is stuck on, and is in no log. `Debug` is masked, and
+/// so is `Serialize`, which is there only because `validator` keeps the value
+/// it refuses in its error.
+#[derive(Clone, Deserialize, ToSchema)]
+#[schema(value_type = String)]
+pub struct SearchText(String);
+
+impl SearchText {
+    pub const MAX_CHARS: usize = 64;
+    pub const MAX_WORDS: usize = 4;
+
+    /// None in a blank text, which searches nothing.
+    pub fn words(&self) -> impl Iterator<Item = &str> {
+        self.0.split_whitespace()
+    }
+
+    fn check(&self) -> Result<(), ValidationError> {
+        no_nul(&self.0)?;
+        if self.0.chars().count() > Self::MAX_CHARS {
+            return Err(ValidationError::new("length"));
+        }
+        if self.words().count() > Self::MAX_WORDS {
+            return Err(ValidationError::new("too_many_words"));
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for SearchText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SearchText([redacted])")
+    }
+}
+
+impl Serialize for SearchText {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str("[redacted]")
+    }
+}
+
 /// What to list of a workspace's challenges. Every field may be left out, and
 /// an empty list filters nothing. What names nothing here, a tag of another
 /// workspace included, matches nothing, without a word on whether it exists.
@@ -96,6 +139,13 @@ pub enum SortOrder {
 #[derive(Deserialize, Validate, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChallengeSearchInput {
+    /// Words to look for in the name, the description and the tags, whatever
+    /// the case and the accents: all of them, each anywhere, inside a word
+    /// too. At most 64 characters and 4 words. A word of one or two characters
+    /// is not looked for in the description. Notes and `connection_info` are
+    /// not searched.
+    #[validate(custom(function = SearchText::check))]
+    pub q: Option<SearchText>,
     /// Category slugs: any of them, whatever the case.
     #[serde(default)]
     #[validate(length(max = 50), custom(function = no_nul_in_any))]
@@ -134,6 +184,11 @@ pub struct ChallengeSearchInput {
 impl ChallengeSearchInput {
     pub const DEFAULT_LIMIT: u64 = 50;
     pub const MAX_LIMIT: u64 = 100;
+
+    /// The words to look for, none when this only lists.
+    pub fn words(&self) -> impl Iterator<Item = &str> {
+        self.q.iter().flat_map(SearchText::words)
+    }
 }
 
 fn default_limit() -> u64 {
@@ -428,5 +483,23 @@ mod tests {
         };
         let bytes = serde_json::to_vec(&page).expect("serializable").len();
         assert!(bytes <= 512 * 1024, "{bytes} bytes");
+    }
+
+    /// The error of a refused text goes to whoever wants to log it, and
+    /// `validator` puts the value in it.
+    #[test]
+    fn a_refused_search_does_not_repeat_its_text() {
+        for (q, code) in [
+            ("canary".repeat(11), "length"),
+            ("canary a b c d".to_owned(), "too_many_words"),
+            ("canary\0".to_owned(), "nul_character"),
+        ] {
+            let input: ChallengeSearchInput =
+                serde_json::from_value(serde_json::json!({ "q": q })).expect("a text");
+            let refused = input.validate().expect_err("refused");
+            let said = format!("{refused} {refused:?} {:?}", input.q);
+            assert!(said.contains(code), "{said}");
+            assert!(!said.contains("canary"), "{said}");
+        }
     }
 }

@@ -686,6 +686,10 @@ fn challenge_response(err: ChallengeError) -> Response {
             (StatusCode::UNPROCESSABLE_ENTITY, "assignee_read_only")
         }
 
+        ChallengeError::SearchTimeout => {
+            tracing::warn!("a search of challenges ran out of time");
+            (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable")
+        }
         ChallengeError::Slug(slug_service::SlugError::Exhausted) => {
             tracing::error!("no free slug was found for a challenge");
             (StatusCode::INTERNAL_SERVER_ERROR, "slug_generation_failed")
@@ -1211,6 +1215,11 @@ mod tests {
         let id = uuid::Uuid::nil();
         let of = |errors: Vec<(AppError, u16, &'static str)>| errors;
         for (error, status, code) in of(vec![
+            (
+                ChallengeError::SearchTimeout.into(),
+                503,
+                "service_unavailable",
+            ),
             (
                 ChallengeError::ChallengeNotFound.into(),
                 404,

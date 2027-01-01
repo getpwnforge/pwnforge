@@ -129,6 +129,7 @@
     "invalid": "Cette valeur n'est pas valide",
     "length": "Trop court ou trop long",
     "range": "Trop petit ou trop grand",
+    "too_many_words": "Trop de mots",
     "email": "Adresse email invalide",
     "regex": "Format invalide",
     "uuid": "Identifiant invalide",

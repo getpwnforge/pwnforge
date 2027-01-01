@@ -9,6 +9,7 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use domain::dto::challenge::{ChallengeStatus, Difficulty};
@@ -20,14 +21,15 @@ use domain::entities::{
     challenges, tags, team_members, teams, users, workspace_members, workspaces,
 };
 use migration::MigratorTrait;
-use sea_orm::sea_query::OnConflict;
+use sea_orm::sea_query::{Alias, Expr, ExprTrait, OnConflict, Query};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
-    Set,
+    ActiveModelTrait, ColumnTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection,
+    DbBackend, EntityTrait, QueryFilter, Set, Statement,
 };
 use serde_json::{Value, json};
 use services::challenge_list::search_challenges;
 use services::challenge_service::ChallengeError;
+use services::search_text::normalised;
 use services::workspace_service::WorkspaceError;
 use uuid::Uuid;
 
@@ -36,7 +38,7 @@ mod scratch;
 #[path = "common/shared.rs"]
 mod shared;
 
-use scratch::in_scratch_database;
+use scratch::{base_url, in_scratch_database, with_database};
 
 async fn connect() -> DatabaseConnection {
     let db = shared::connect().await;
@@ -377,7 +379,11 @@ async fn every_sort_has_its_order_and_its_pages() {
                 let page = list(&db, w.workspace, w.viewer, body)
                     .await
                     .expect("readable");
-                assert_eq!(page.counts.is_some(), cursor.is_null(), "the first page");
+                assert_eq!(
+                    page.counts.is_some(),
+                    cursor == Value::Null,
+                    "the first page"
+                );
                 assert!(page.items.len() <= limit);
                 seen.extend(page.items.iter().map(|item| {
                     ids.iter()
@@ -701,6 +707,254 @@ async fn who_has_no_access_learns_nothing_and_an_archive_is_read() {
     assert_eq!(names(&db, &w, json!({})).await, ["one"]);
 }
 
+/// What a search finds, and where: any part of a word, whatever the case and
+/// the accents on either side, in the name, the description or a tag.
+#[tokio::test]
+async fn a_search_finds_words_whatever_their_accents() {
+    let db = connect().await;
+    let w = world(&db).await;
+    let described = |text: &str| {
+        let text = text.to_owned();
+        move |row: &mut challenges::ActiveModel| row.description = Set(Some(text))
+    };
+    let ws = w.workspace;
+    insert(&db, ws, "Déchiffrer", described("Un cœur à nu")).await;
+    insert(
+        &db,
+        ws,
+        "DECHIFFRER 2",
+        described("50% of _x_ \\ \"q\" it's"),
+    )
+    .await;
+    insert(&db, ws, "Baby heap", described("An OVERFLOW in ptmalloc")).await;
+    let rop = insert(&db, ws, "E\u{301}te\u{301}", |_| {}).await;
+    insert(&db, ws, "漢字", |row| {
+        row.connection_info = Set(Some("nc secret.test 1".to_owned()));
+        row.external_url = Set(Some("https://secret.test/".to_owned()));
+    })
+    .await;
+    challenge_notes::ActiveModel {
+        challenge_id: Set(rop),
+        author_id: Set(Some(w.member)),
+        title: Set("secret".to_owned()),
+        body: Set("secret".to_owned()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .expect("the note must insert");
+    tag(&db, Some(ws), "heap-overflow", &[rop]).await;
+    let elsewhere = create_workspace(&db, w.team).await;
+    let foreign = insert(&db, elsewhere, "Déchiffrer", |_| {}).await;
+    tag(&db, Some(elsewhere), "zzz", &[foreign]).await;
+
+    let (d1, d2, heap, ete, kanji) = ("Déchiffrer", "DECHIFFRER 2", "Baby heap", "Été", "漢字");
+    for (q, expected) in [
+        ("DECHIFFRER", vec![d1, d2]),
+        ("déchiffrer", vec![d1, d2]),
+        ("de\u{301}chiffrer", vec![d1, d2]),
+        ("chiff", vec![d1, d2]),
+        ("ÉTÉ", vec![ete]),
+        ("flow", vec![heap, ete]),
+        ("Heap", vec![heap, ete]),
+        // Each word anywhere, all of them somewhere.
+        ("overflow baby", vec![heap]),
+        ("  baby \t ptmalloc ", vec![heap]),
+        ("baby déchiffrer", vec![]),
+        ("coeur", vec![d1]),
+        ("CŒUR", vec![d1]),
+        ("漢字", vec![kanji]),
+        // One or two characters: in the name and the tags, not in the
+        // description of nearly everything.
+        ("2", vec![d2]),
+        ("in", vec![]),
+        ("ap", vec![heap, ete]),
+        ("漢", vec![kanji]),
+        // Characters like the others.
+        ("50%", vec![d2]),
+        ("%%%", vec![]),
+        ("_x_", vec![d2]),
+        ("___", vec![]),
+        ("\"q\"", vec![d2]),
+        ("it's", vec![d2]),
+        ("' OR 1=1", vec![]),
+        // Nowhere it says it does not look.
+        ("secret", vec![]),
+        ("zzz", vec![]),
+        // Not across the name and the description.
+        ("heapan", vec![]),
+        // A blank text searches nothing.
+        ("   ", vec![d1, d2, heap, ete, kanji]),
+    ] {
+        let mut found: Vec<String> = names(&db, &w, json!({ "q": q }))
+            .await
+            .into_iter()
+            .map(|name| name.replace("e\u{301}", "é").replace("E\u{301}", "É"))
+            .collect();
+        found.sort();
+        let mut expected = expected;
+        expected.sort();
+        assert_eq!(found, expected, "{q:?}");
+    }
+
+    // One filter more, and pages like any other.
+    let body = json!({ "q": "déchiffrer", "sort": "name", "order": "asc", "limit": 1 });
+    let first = list(&db, ws, w.viewer, body.clone()).await.expect("found");
+    assert_eq!(first.items[0].name, d1);
+    assert_eq!(first.counts.map(|counts| counts.todo), Some(5));
+    let mut next = body;
+    next["cursor"] = json!(first.next_cursor);
+    let second = list(&db, ws, w.viewer, next).await.expect("found");
+    assert_eq!(second.items[0].name, d2);
+    assert_eq!(second.next_cursor, None);
+    assert!(
+        names(&db, &w, json!({ "q": "heap", "categories": ["web"] }))
+            .await
+            .is_empty()
+    );
+}
+
+/// The words go through the expression the column was made with. Compared on
+/// the texts where two versions of it would part.
+#[tokio::test]
+async fn the_search_compares_what_the_column_holds() {
+    let db = connect().await;
+    let w = world(&db).await;
+    let name = "ÀÉÎÕÜ Çñ Œuvre œ Æther æ ŞşĞğİıI ẞß ΑΣς Ёй ＡＢ ﬁ ②";
+    let description = "e\u{301}\u{302} \u{212b} ệ Ḯ\nMiXeD 漢字 かが 한 \u{1f6a9} \\ % _";
+    let id = insert(&db, w.workspace, name, |row| {
+        row.description = Set(Some(description.to_owned()));
+    })
+    .await;
+    let row = db
+        .query_one(
+            Query::select()
+                .column(Alias::new("search_text"))
+                .expr(normalised(Expr::val(format!("{name}\n{description}"))))
+                .from(challenges::Entity)
+                .and_where(Expr::col(challenges::Column::Id).eq(id)),
+        )
+        .await
+        .expect("the query must succeed")
+        .expect("the challenge is there");
+    let of = |index: usize| -> String { row.try_get_by_index(index).expect("a text") };
+    assert_eq!(of(0), of(1));
+    assert_ne!(of(0), format!("{name}\n{description}"));
+}
+
+/// Replaces `strpos` in the database `db` is on, for the connections opened
+/// after, and opens some: whatever a search runs into there does not depend on
+/// how fast this machine is. Everything a statement is bound to goes with its
+/// error there, as its owner may ask of PostgreSQL.
+async fn with_strpos(db: &DatabaseConnection, body: &str) -> DatabaseConnection {
+    let name: String = db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT current_database()::text",
+        ))
+        .await
+        .expect("the query must succeed")
+        .expect("one row")
+        .try_get_by_index(0)
+        .expect("a name");
+    db.execute_unprepared(&format!(
+        "CREATE OR REPLACE FUNCTION public.strpos(text, text) RETURNS integer \
+         LANGUAGE plpgsql AS $$ BEGIN {body}; RETURN 0; END $$; \
+         ALTER DATABASE {name} SET search_path TO public, pg_catalog; \
+         ALTER DATABASE {name} SET log_parameter_max_length_on_error TO '-1'"
+    ))
+    .await
+    .expect("the function must be replaced");
+    // One connection: what a search leaves on it, the next query finds.
+    let mut options = ConnectOptions::new(with_database(&base_url(), &name));
+    options.max_connections(1);
+    Database::connect(options)
+        .await
+        .expect("the scratch database must be reachable")
+}
+
+/// A search is stopped after two seconds, and gives its connection back as it
+/// was. A list without a search is not concerned.
+#[tokio::test]
+async fn a_search_that_takes_too_long_is_stopped() {
+    in_scratch_database(|db| async move {
+        migration::Migrator::up(&db, None)
+            .await
+            .expect("the migrations must apply");
+        ensure_categories(&db).await;
+        let w = world(&db).await;
+        insert(&db, w.workspace, "one", |_| {}).await;
+        let slow = with_strpos(&db, "PERFORM pg_sleep(20)").await;
+
+        let started = Instant::now();
+        let stopped = list(&slow, w.workspace, w.viewer, json!({ "q": "canary" })).await;
+        assert!(
+            matches!(stopped, Err(ChallengeError::SearchTimeout)),
+            "{:?}",
+            stopped.err()
+        );
+        let took = started.elapsed().as_secs_f32();
+        assert!((1.9..10.0).contains(&took), "{took}");
+
+        assert_eq!(names(&slow, &w, json!({})).await, ["one"]);
+
+        let fast = with_strpos(&db, "NULL").await;
+        assert!(names(&fast, &w, json!({ "q": "canary" })).await.is_empty());
+        let left: String = fast
+            .query_one_raw(Statement::from_string(
+                DbBackend::Postgres,
+                "SHOW statement_timeout",
+            ))
+            .await
+            .expect("the query must succeed")
+            .expect("one row")
+            .try_get_by_index(0)
+            .expect("a setting");
+        assert_eq!(left, "0", "the bound is the search's alone");
+    })
+    .await;
+}
+
+/// What PostgreSQL says of a search that fails, to its log as to us, does not
+/// hold the text, on a server that is asked to log it with every error. It also
+/// says what the search was run with.
+#[tokio::test]
+async fn an_error_of_a_search_does_not_hold_the_text() {
+    in_scratch_database(|db| async move {
+        migration::Migrator::up(&db, None)
+            .await
+            .expect("the migrations must apply");
+        ensure_categories(&db).await;
+        let w = world(&db).await;
+        insert(&db, w.workspace, "one", |_| {}).await;
+        let failing = with_strpos(
+            &db,
+            "RAISE EXCEPTION 'refused here, jit %, workers %', current_setting('jit'), \
+             current_setting('max_parallel_workers_per_gather')",
+        )
+        .await;
+
+        let failed = list(&failing, w.workspace, w.viewer, json!({ "q": "canary" })).await;
+        let said = format!("{:?}", failed.expect_err("the function refuses"));
+        // Compiled or on several cores, a few of them would exhaust the
+        // memory of the database.
+        assert!(said.contains("refused here, jit off, workers 0"), "{said}");
+        assert!(!said.contains("canary"), "{said}");
+
+        // Any other query, on that server, shows what it was given.
+        let other = failing
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT strpos($1, $1)",
+                ["canary".into()],
+            ))
+            .await;
+        let said = format!("{:?}", other.expect_err("the function refuses"));
+        assert!(said.contains("canary"), "{said}");
+    })
+    .await;
+}
+
 /// A page of ten and a page of a hundred cost the same number of queries,
 /// whatever hangs off their challenges, on the first page and on the next.
 #[tokio::test]
@@ -737,6 +991,7 @@ async fn a_page_costs_a_fixed_number_of_queries() {
             json!({}),
             json!({ "assignee": "none" }),
             json!({ "assignee": "me" }),
+            json!({ "q": "c one" }),
         ] {
             for limit in [10, 100] {
                 let mut body = filter.clone();
@@ -763,6 +1018,7 @@ async fn a_page_costs_a_fixed_number_of_queries() {
         assert_eq!(costs[..4], [12, 11, 12, 11], "{costs:?}");
         assert_eq!(costs[4], costs[5], "{costs:?}");
         assert_eq!(costs[6], costs[7], "{costs:?}");
+        assert_eq!(costs[8], costs[9], "{costs:?}");
         db.close().await.ok();
     })
     .await;
@@ -791,17 +1047,19 @@ async fn the_heaviest_list_is_planned_in_little_memory() {
         db.set_metric_callback(move |info| {
             seen.lock().unwrap().push(info.statement.clone());
         });
-        let page = list(
-            &db,
-            w.workspace,
-            w.viewer,
-            json!({ "tag_ids": tags, "assignee": "none",
-                "categories": vec!["pwn"; 50], "statuses": vec!["todo"; 10],
-                "difficulties": vec!["none"; 10], "sort": "difficulty" }),
-        )
-        .await
-        .expect("readable");
-        assert_eq!(page.items.len(), 1);
+        for q in [json!(null), json!("one t1 t2 t3")] {
+            let page = list(
+                &db,
+                w.workspace,
+                w.viewer,
+                json!({ "q": q, "tag_ids": tags, "assignee": "none",
+                    "categories": vec!["pwn"; 50], "statuses": vec!["todo"; 10],
+                    "difficulties": vec!["none"; 10], "sort": "difficulty" }),
+            )
+            .await
+            .expect("readable");
+            assert_eq!(page.items.len(), 1);
+        }
 
         let sent = sent.lock().unwrap().clone();
         let mut planned = 0;
@@ -821,7 +1079,7 @@ async fn the_heaviest_list_is_planned_in_little_memory() {
             assert!(kib < 1024, "{kib} KiB: {}", query.sql);
             planned += 1;
         }
-        assert!(planned >= 2, "only {planned} queries were seen");
+        assert!(planned >= 4, "only {planned} queries were seen");
         plain.close().await.ok();
         db.close().await.ok();
     })

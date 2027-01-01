@@ -11,6 +11,9 @@
 //! what is filtered: looking for them finds nothing, and a challenge that only
 //! they were assigned to is free. Both ask `permissions_service::with_access`,
 //! the same rule as everywhere.
+//!
+//! A search is one more filter. It reads the long texts, so it is bounded in
+//! time, and what it looks for stays out of every log.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -23,17 +26,19 @@ use domain::dto::challenge_list::{
 };
 use domain::dto::person::Person;
 use domain::entities::{challenge_assignments, challenge_tags, challenges, tags, workspaces};
-use sea_orm::sea_query::{CaseStatement, Expr, ExprTrait, SelectStatement};
+use sea_orm::sea_query::{Alias, CaseStatement, Expr, ExprTrait, Func, Query, SelectStatement};
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DbErr, EntityTrait, Order,
-    QueryFilter, QueryOrder, QuerySelect, QueryTrait, Select,
+    QueryFilter, QueryOrder, QuerySelect, QueryTrait, RuntimeErr, Select, Selector, SelectorTrait,
+    TransactionTrait,
 };
 use uuid::Uuid;
 
 use crate::challenge_service::ChallengeError;
 use crate::page_cursor::{self, InvalidCursor};
 use crate::{
-    attachment_service, note_service, people, permissions_service, tag_service, workspace_service,
+    attachment_service, note_service, people, permissions_service, search_text, tag_service,
+    workspace_service,
 };
 
 /// How a name sorts: as a dictionary would, in any language. The collation of
@@ -211,10 +216,11 @@ pub async fn search_challenges(
     let first_page = after.is_none();
 
     let assigned = assigned(db, &workspace, actor_id, input.assignee).await?;
-    let mut heads = page(workspace.id, input, assigned, after, limit)
-        .into_model::<ChallengeHead>()
-        .all(db)
-        .await?;
+    let wanted = page(workspace.id, input, assigned, after, limit).into_model::<ChallengeHead>();
+    let mut heads = match input.words().next() {
+        Some(_) => searched(db, wanted).await?,
+        None => wanted.all(db).await?,
+    };
 
     let more = page_cursor::cut(&mut heads, limit);
     let next_cursor = heads.last().filter(|_| more).map(|last| {
@@ -231,6 +237,84 @@ pub async fn search_challenges(
         next_cursor,
         counts,
     })
+}
+
+/// How long a search may run. The slowest a workspace can be made to hold takes
+/// a third of it.
+const SEARCH_TIMEOUT_MS: &str = "2000";
+
+/// Runs a query that compares texts, within `SEARCH_TIMEOUT_MS`.
+///
+/// On one core, and without compiling the query: PostgreSQL would do both for
+/// what looks this expensive, and sixteen searches at once then took more than
+/// the 256 MiB of its container, which kills it for everyone. Compiling took
+/// half a second, for a search of thirty milliseconds.
+///
+/// What is searched is bound to it, and PostgreSQL logs the statement it stops
+/// without what is bound, unless its owner asked otherwise: not for this one.
+async fn searched<S: SelectorTrait>(
+    db: &DatabaseConnection,
+    wanted: Selector<S>,
+) -> Result<Vec<S::Item>, ChallengeError> {
+    let local = |name: &str, value: &str| Func::cust("set_config").arg(name).arg(value).arg(true);
+    let bounds = Query::select()
+        .expr(local("statement_timeout", SEARCH_TIMEOUT_MS))
+        .expr(local("jit", "off"))
+        .expr(local("max_parallel_workers_per_gather", "0"))
+        .expr(local("log_parameter_max_length_on_error", "0"))
+        .take();
+
+    let txn = db.begin().await?;
+    txn.query_one(&bounds).await?;
+    let found = wanted.all(&txn).await.map_err(|err| match stopped(&err) {
+        true => ChallengeError::SearchTimeout,
+        false => err.into(),
+    })?;
+    txn.commit().await?;
+    Ok(found)
+}
+
+/// Whether PostgreSQL cancelled the query, `query_canceled`.
+fn stopped(err: &DbErr) -> bool {
+    let (DbErr::Query(RuntimeErr::SqlxError(err)) | DbErr::Exec(RuntimeErr::SqlxError(err))) = err
+    else {
+        return false;
+    };
+    err.as_database_error()
+        .and_then(|refusal| refusal.code())
+        .is_some_and(|code| code == "57014")
+}
+
+/// A word shorter than this is in every description: only the name and the
+/// tags are looked at.
+const DESCRIPTION_MIN_CHARS: usize = 3;
+
+/// Whether a challenge holds `word`, anywhere in its name, its description or
+/// one of its tags.
+///
+/// `strpos`, not `LIKE`: `%` and `_` are characters like the others, and a
+/// pattern made to be slow costs a third as much.
+fn holds(word: &str) -> Condition {
+    let is_in = |text: Expr| {
+        Expr::from(
+            Func::cust("strpos")
+                .arg(text)
+                .arg(search_text::sought(word)),
+        )
+        .gt(0)
+    };
+    let text = match word.chars().count() < DESCRIPTION_MIN_CHARS {
+        true => search_text::normalised(challenges::Column::Name.into_expr()),
+        false => Expr::col((challenges::Entity, Alias::new("search_text"))),
+    };
+    // A tag's slug is what the column would make of it: lowercase, no accent.
+    let tagged = challenge_tags::Entity::find()
+        .inner_join(tags::Entity)
+        .filter(of_the_row(challenge_tags::Column::ChallengeId))
+        .filter(is_in(tags::Column::Slug.into_expr().cast_as("text")));
+    Condition::any()
+        .add(is_in(text))
+        .add(Expr::exists(tagged.into_query()))
 }
 
 /// The query of one page, and of one challenge more: it tells whether there is
@@ -278,6 +362,10 @@ fn page(
         matching = matching.add(Column::Id.in_subquery(carrying.into_query()));
     }
     matching = matching.add_option(assigned);
+    // Last: the cheaper conditions leave it fewer challenges to read.
+    for word in input.words() {
+        matching = matching.add(holds(word));
+    }
 
     let key = || sort_key(input.sort, input.order);
     if let Some(ListCursor { key: value, id }) = after {

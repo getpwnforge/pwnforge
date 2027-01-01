@@ -34,6 +34,7 @@ pub mod quotas;
 pub mod rate_limit_service;
 pub mod redis_link;
 pub mod revision;
+pub mod search_text;
 pub mod session_service;
 pub mod setup_service;
 pub mod slug_service;

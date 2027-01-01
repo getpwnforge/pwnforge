@@ -23,7 +23,11 @@ use domain::dto::challenge::{
 use domain::dto::challenge_list::{ChallengePage, ChallengeSearchInput};
 use domain::dto::error_responses::{SimpleErrorResponse, UnprocessableErrorResponse};
 use domain::dto::tag::SetTagsInput;
+use services::transfer_slots::TransferSlotError;
 use services::{challenge_list, challenge_service, rate_limit_service};
+use tokio::sync::oneshot;
+use tracing::Instrument;
+use uuid::Uuid;
 use validator::Validate;
 
 /// Who may do what beyond the role in the signature, the creator of a
@@ -120,7 +124,8 @@ async fn create_challenge(
     Ok((StatusCode::CREATED, Json(challenge)))
 }
 
-/// Lists the challenges of a workspace: filtered, sorted, a page at a time.
+/// Lists the challenges of a workspace: filtered, searched, sorted, a page at a
+/// time.
 ///
 /// A POST that only reads, so that what is looked for stays out of URLs, and of
 /// the logs that keep them.
@@ -141,6 +146,8 @@ async fn create_challenge(
         (status = 413, description = "body_too_large: over 64 KiB", body = SimpleErrorResponse),
         (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
         (status = 422, description = "invalid_body; validation_failed: a filter over its bound; invalid_cursor: not one of this sort and order", body = UnprocessableErrorResponse),
+        (status = 429, description = "Rate limited, for the requests with a q: 60 a minute, and two at once", body = SimpleErrorResponse),
+        (status = 503, description = "service_unavailable, with a q only: the search took over 2 seconds, too many run at once, or the rate limiter cannot be reached", body = SimpleErrorResponse),
     )
 )]
 async fn search_challenges(
@@ -149,10 +156,54 @@ async fn search_challenges(
     JsonBody(input): JsonBody<ChallengeSearchInput>,
 ) -> Result<Json<ChallengePage>, AppError> {
     input.validate()?;
-    let page =
-        challenge_list::search_challenges(&state.db, member.workspace.id, member.user_id, &input)
-            .await?;
+    let (workspace, actor) = (member.workspace.id, member.user_id);
+    let searches = input.words().next().is_some();
+    let page = match searches {
+        true => search(&state, workspace, actor, input).await?,
+        false => challenge_list::search_challenges(&state.db, workspace, actor, &input).await?,
+    };
     Ok(Json(page))
+}
+
+/// A list that searches, within the limits searches have.
+///
+/// It runs in a task of its own, which holds its place: PostgreSQL goes on with
+/// a query whose client left, so a place given back with the request would be
+/// taken again while the connection is still busy.
+async fn search(
+    state: &AppState,
+    workspace: Uuid,
+    actor: Uuid,
+    input: ChallengeSearchInput,
+) -> Result<ChallengePage, AppError> {
+    let mut redis = state.redis.clone();
+    enforce_limit(
+        "challenge search",
+        rate_limit_service::check_challenge_search(&mut redis, actor).await,
+    )?;
+    let place = match state.searches.acquire(actor).await {
+        // Its own searches hold the places, and end within seconds.
+        Err(TransferSlotError::AccountFull) => {
+            return Err(AppError::RateLimited {
+                retry_after_secs: 1,
+            });
+        }
+        other => other?,
+    };
+
+    let db = state.db.clone();
+    let (done, answer) = oneshot::channel();
+    let running = async move {
+        let page = challenge_list::search_challenges(&db, workspace, actor, &input).await;
+        // Before the answer: the next search of the account may follow it.
+        drop(place);
+        // Nobody is there to read it when the client left.
+        let _ = done.send(page);
+    };
+    state.background.spawn(running.in_current_span());
+    // Without an answer the task panicked, which the logs say.
+    let page = answer.await.map_err(|_| AppError::Internal)?;
+    Ok(page?)
 }
 
 #[utoipa::path(
@@ -416,18 +467,21 @@ async fn set_challenge_tags(
 #[cfg(test)]
 mod tests {
     use crate::test_support::{
-        Logs, add_team_member, app, cookie_for, create_challenge, create_team,
-        create_team_workspace, create_user, db, request_as, set_window, suspend,
+        Logs, TransferSlotsPair, add_team_member, app, app_with_transfers, config, cookie_for,
+        create_challenge, create_team, create_team_workspace, create_user, db, in_scratch_database,
+        request_as, set_window, suspend, with_database,
     };
     use axum::body::{Body, to_bytes};
     use axum::http::{Request, StatusCode};
     use domain::dto::team::TeamRole;
     use domain::entities::{activity_log, categories, challenges, tags, workspaces};
     use sea_orm::{
-        ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait,
-        QueryFilter, Set,
+        ActiveModelTrait, ColumnTrait, ConnectionTrait, Database, DatabaseConnection, DbBackend,
+        EntityTrait, PaginatorTrait, QueryFilter, Set, Statement,
     };
     use serde_json::{Value, json};
+    use services::background::BackgroundTasks;
+    use services::transfer_slots::TransferSlots;
     use tower::ServiceExt;
     use uuid::Uuid;
 
@@ -711,6 +765,8 @@ mod tests {
             json!({ "tag_ids": many(10) }),
             json!({ "assignee": Uuid::now_v7() }),
             json!({ "categories": vec!["x"; 50] }),
+            json!({ "q": "\u{1f6a9}".repeat(64) }),
+            json!({ "q": " a  b c d " }),
         ] {
             let (status, page) = ask(nothing).await;
             assert_eq!((status, &page["items"]), (StatusCode::OK, &json!([])));
@@ -718,6 +774,9 @@ mod tests {
 
         for (body, field, code) in [
             (json!({ "limit": 0 }), "limit", "range"),
+            (json!({ "q": "\u{1f6a9}".repeat(65) }), "q", "length"),
+            (json!({ "q": "a b c d e" }), "q", "too_many_words"),
+            (json!({ "q": "a\u{0}" }), "q", "nul_character"),
             (json!({ "limit": 101 }), "limit", "range"),
             (json!({ "tag_ids": many(11) }), "tag_ids", "length"),
             (
@@ -761,6 +820,199 @@ mod tests {
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{code}");
             assert_eq!(answer, json!({ "error": code }));
         }
+    }
+
+    /// Sixty searches a minute, and none when nothing can count them. A list
+    /// that searches nothing is not counted, a blank `q` included.
+    #[tokio::test]
+    async fn searches_are_limited() {
+        let db = db().await;
+        let app = app(&db).await;
+        let w = world(&db).await;
+        let uri = format!("{}/search", w.path());
+        let ask = async |body: Value| {
+            let (status, _) = request_as(&app, "POST", &uri, Some(w.viewer), Some(body)).await;
+            status.as_u16()
+        };
+        let key = format!("ratelimit:challenge:search:user:{}", w.viewer);
+        set_window(&key, "59").await;
+        for body in [json!({}), json!({ "q": " " }), json!({ "q": null })] {
+            assert_eq!(ask(body).await, 200);
+        }
+        // Refused for what it holds, it has searched nothing either.
+        assert_eq!(ask(json!({ "q": "a b c d e" })).await, 422);
+        assert_eq!(ask(json!({ "q": "x" })).await, 200);
+        assert_eq!(ask(json!({ "q": "x" })).await, 429);
+        assert_eq!(ask(json!({})).await, 200);
+
+        set_window(&key, "broken").await;
+        assert_eq!(ask(json!({ "q": "x" })).await, 503);
+        assert_eq!(ask(json!({})).await, 200);
+    }
+
+    /// Two searches at once for an account, and a few for everyone. A list that
+    /// searches nothing takes no place.
+    #[tokio::test]
+    async fn searches_wait_for_a_place() {
+        let db = db().await;
+        let (app, places) = app_with_searches(&db, 2, 1).await;
+        let w = world(&db).await;
+        let uri = format!("{}/search", w.path());
+        let ask = async |body: Value| {
+            let (status, _) = request_as(&app, "POST", &uri, Some(w.viewer), Some(body)).await;
+            status.as_u16()
+        };
+        let search = || json!({ "q": "x" });
+        // Each gives its place back before it answers.
+        for _ in 0..3 {
+            assert_eq!(ask(search()).await, 200);
+        }
+
+        let own = places.acquire(w.viewer).await.expect("a free place");
+        assert_eq!(ask(search()).await, 429);
+        let other = places.acquire(w.member).await.expect("a free place");
+        assert_eq!(ask(json!({})).await, 200);
+        drop(own);
+        let third = places.acquire(w.captain).await.expect("a free place");
+        assert_eq!(ask(search()).await, 503);
+        drop((other, third));
+        assert_eq!(ask(search()).await, 200);
+    }
+
+    /// A client that leaves does not free the place of a query PostgreSQL is
+    /// still running.
+    #[tokio::test]
+    async fn a_search_keeps_its_place_until_its_query_ends() {
+        in_scratch_database(|db| async move {
+            let w = world(&db).await;
+            create_challenge(&db, w.workspace.id).await;
+            let slow = with_strpos(&db, "PERFORM pg_sleep(20)").await;
+            let (app, places) = app_with_searches(&slow, 2, 1).await;
+            let uri = format!("{}/search", w.path());
+            let body = Some(json!({ "q": "x" }));
+            let second = std::time::Duration::from_secs(1);
+            let left =
+                tokio::time::timeout(second, request_as(&app, "POST", &uri, Some(w.viewer), body))
+                    .await;
+            assert!(left.is_err(), "the client leaves before the answer");
+            assert_eq!(places.held_by(w.viewer), 1);
+            tokio::time::timeout(10 * second, async {
+                while places.held_by(w.viewer) > 0 {
+                    tokio::time::sleep(second / 50).await;
+                }
+            })
+            .await
+            .expect("the place must come back with the end of the query");
+            assert_eq!(places.free(), 2);
+        })
+        .await;
+    }
+
+    /// `app`, with places for searches the test can hold.
+    async fn app_with_searches(
+        db: &DatabaseConnection,
+        process: usize,
+        account: usize,
+    ) -> (axum::Router, &'static TransferSlots) {
+        let wait = std::time::Duration::from_millis(50);
+        let searches: &TransferSlots =
+            Box::leak(Box::new(TransferSlots::new(process, account, wait)));
+        let transfers = TransferSlotsPair {
+            searches,
+            ..Default::default()
+        };
+        let app = app_with_transfers(db, config(), BackgroundTasks::new(), transfers).await;
+        (app, searches)
+    }
+
+    /// What is searched is in none of our logs, however the search ends, nor
+    /// in the statement PostgreSQL logs with the one it stops.
+    #[tokio::test]
+    async fn what_is_searched_is_in_no_log() {
+        in_scratch_database(|db| async move {
+            let w = world(&db).await;
+            create_challenge(&db, w.workspace.id).await;
+            let uri = format!("{}/search", w.path());
+            let logs = Logs::capture();
+            let ask = async |app: &axum::Router, q: String| {
+                let body = Some(json!({ "q": q }));
+                let (status, answer) = request_as(app, "POST", &uri, Some(w.viewer), body).await;
+                assert!(!answer.to_string().contains("canary"), "{answer}");
+                status.as_u16()
+            };
+
+            let as_it_is = app(&db).await;
+            for (q, status) in [
+                ("canary".to_owned(), 200),
+                ("canary".repeat(11), 422),
+                ("canary a b c d".to_owned(), 422),
+                ("canary\u{0}".to_owned(), 422),
+            ] {
+                assert_eq!(ask(&as_it_is, q).await, status);
+            }
+
+            let failing = with_strpos(&db, "RAISE EXCEPTION 'refused here'").await;
+            assert_eq!(ask(&app(&failing).await, "canary".to_owned()).await, 500);
+
+            let slow = app(&with_strpos(&db, "PERFORM pg_sleep(20)").await).await;
+            let running = async {
+                loop {
+                    let found = db
+                        .query_one_raw(Statement::from_string(
+                            DbBackend::Postgres,
+                            "SELECT query FROM pg_stat_activity WHERE state = 'active' \
+                             AND pid <> pg_backend_pid() AND datname = current_database() \
+                             AND query LIKE '%strpos%'",
+                        ))
+                        .await
+                        .expect("the query must succeed");
+                    if let Some(row) = found {
+                        break row.try_get_by_index::<String>(0).expect("a text");
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            };
+            let (status, statement) = tokio::join!(
+                ask(&slow, "canary".to_owned()),
+                tokio::time::timeout(std::time::Duration::from_secs(10), running)
+            );
+            let statement = statement.expect("the search must be seen running");
+            assert_eq!(status, 503);
+            assert!(statement.contains('$'), "{statement}");
+            assert!(!statement.contains("canary"), "{statement}");
+
+            let logged = logs.text();
+            for expected in ["strpos", "ran out of time", "SQLSTATE P0001"] {
+                assert!(logged.contains(expected), "{expected}: {logged}");
+            }
+            assert!(!logged.contains("canary"), "{logged}");
+        })
+        .await;
+    }
+
+    /// Replaces `strpos` in the database `db` is on, for the connections
+    /// opened after, and opens some.
+    async fn with_strpos(db: &DatabaseConnection, body: &str) -> DatabaseConnection {
+        let name: String = db
+            .query_one_raw(Statement::from_string(
+                DbBackend::Postgres,
+                "SELECT current_database()::text",
+            ))
+            .await
+            .expect("the query must succeed")
+            .expect("one row")
+            .try_get_by_index(0)
+            .expect("a name");
+        db.execute_unprepared(&format!(
+            "CREATE OR REPLACE FUNCTION public.strpos(text, text) RETURNS integer \
+             LANGUAGE plpgsql AS $$ BEGIN {body}; RETURN 0; END $$; \
+             ALTER DATABASE {name} SET search_path TO public, pg_catalog"
+        ))
+        .await
+        .expect("the function must be replaced");
+        Database::connect(with_database(&test_env::database_url(), &name))
+            .await
+            .expect("the scratch database must be reachable")
     }
 
     /// What belongs to another workspace, one the caller is in included, is

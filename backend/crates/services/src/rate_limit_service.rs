@@ -127,6 +127,12 @@ const FLAG_REVEAL_BURST_WINDOW_SECS: i64 = 60;
 const FLAG_REVEAL_HOURLY_LIMIT: isize = 200;
 const FLAG_REVEAL_HOURLY_WINDOW_SECS: i64 = 60 * 60;
 
+// A search among challenges, per account. It reads every description of the
+// workspace, seconds of the database at worst: enough for someone who types,
+// not for a script that keeps it busy.
+const CHALLENGE_SEARCH_LIMIT: isize = 60;
+const CHALLENGE_SEARCH_WINDOW_SECS: i64 = 60;
+
 // Every write under a workspace, whatever it is and in whichever workspace.
 // Each one adds a line to a feed that nothing else bounds: a status switched
 // back and forth creates nothing a quota could count.
@@ -645,6 +651,23 @@ pub async fn check_flag_reveal(
     .await
 }
 
+/// A search among the challenges of a workspace, per account. The caller fails
+/// closed: the same list without a search has no limit and still answers.
+pub async fn check_challenge_search(
+    redis: &mut RedisLink,
+    user_id: Uuid,
+) -> Result<RateLimitDecision, redis::RedisError> {
+    check_windows(
+        redis,
+        [(
+            &challenge_search_key(user_id),
+            CHALLENGE_SEARCH_LIMIT,
+            CHALLENGE_SEARCH_WINDOW_SECS,
+        )],
+    )
+    .await
+}
+
 /// Any write under a workspace, per account. Alone of the limits on an
 /// account's writes, the caller lets it through when Redis is out of reach: a
 /// solve is recorded during an outage, the quotas and the closed limits on what
@@ -947,6 +970,10 @@ fn flag_reveal_burst_key(user_id: Uuid) -> String {
 
 fn flag_reveal_hourly_key(user_id: Uuid) -> String {
     format!("ratelimit:flag:reveal:hourly:user:{user_id}")
+}
+
+fn challenge_search_key(user_id: Uuid) -> String {
+    format!("ratelimit:challenge:search:user:{user_id}")
 }
 
 fn note_creation_key(user_id: Uuid) -> String {

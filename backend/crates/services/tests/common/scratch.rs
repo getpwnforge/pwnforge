@@ -18,7 +18,7 @@ pub fn base_url() -> String {
 /// Splits on the last `/` rather than parsing the URL: the database name is
 /// the only part that changes, and a password may contain characters a naive
 /// parser would trip on.
-fn with_database(url: &str, database: &str) -> String {
+pub fn with_database(url: &str, database: &str) -> String {
     let (prefix, _old) = url
         .rsplit_once('/')
         .expect("the database URL must contain a database name");
