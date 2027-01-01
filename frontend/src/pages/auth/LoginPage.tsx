@@ -1,7 +1,6 @@
 import { useForm } from "react-hook-form";
 import { useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useMutation } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
 import { EyeOff, Eye } from "lucide-react";
@@ -11,6 +10,8 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { FormError } from "@/components/common/FormError";
+import { useMutation } from "@/hooks/useMutation";
+import { useSecretCall } from "@/hooks/useSecretCall";
 import { loginSchema, type LoginValues } from "@/lib/schemas/auth";
 import { useAuth } from "@/hooks/useAuth";
 import { ROUTES } from "@/lib/routes";
@@ -44,12 +45,17 @@ export function LoginPage() {
 
   // No navigation on success: RequireAnonymous sends a signed-in visitor on
   // to `?from=`, and one who has just signed in is no exception.
-  const submit = useMutation({
-    mutationFn: (values: LoginValues) => login({ ...values, turnstile_token: turnstile.token ?? "" }),
+  const submit = useSecretCall((values: LoginValues) =>
+    login({ ...values, turnstile_token: turnstile.token ?? "" }),
+  );
+  const signIn = (values: LoginValues) => {
     // Another refusal comes with another handle: the button works again.
-    onMutate: () => resend.reset(),
-    onError: () => turnstile.reset(),
-  });
+    resend.reset();
+    return submit.send(values).then(
+      () => undefined,
+      () => turnstile.reset(),
+    );
+  };
   const unverifiedUserId =
     isApiError(submit.error) && submit.error.code === "email_not_verified"
       ? submit.error.resendToken
@@ -68,7 +74,7 @@ export function LoginPage() {
         <p className="text-sm text-muted-foreground">{t("auth:login.subtitle")}</p>
       </header>
 
-      <form onSubmit={handleSubmit((values) => submit.mutate(values))} className="flex flex-col gap-5">
+      <form onSubmit={handleSubmit(signIn)} className="flex flex-col gap-5">
         {/* Every login failure is deliberately vague server-side (wrong
             password and unknown account answer the same code), so there is
             nothing to place under a specific field. What it says next is

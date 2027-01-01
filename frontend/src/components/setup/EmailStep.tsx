@@ -1,7 +1,6 @@
 // src/components/setup/EmailStep.tsx
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, CheckCircle2, XCircle } from "lucide-react";
 
@@ -12,6 +11,7 @@ import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { FormError } from "@/components/common/FormError";
 import { sendTestEmail } from "@/api/setup";
 import type { EmailConfig } from "@/types/api";
+import { useMutation } from "@/hooks/useMutation";
 import { testEmailSchema, type TestEmailValues } from "@/lib/schemas/setup";
 import { isApiError } from "@/lib/api-error";
 

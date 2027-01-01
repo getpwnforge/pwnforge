@@ -1,9 +1,10 @@
 // src/hooks/useTags.ts
-import { skipToken, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { skipToken, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import { categoryKeys, listCategories } from "@/api/categories";
 import { challengeKeys } from "@/api/challenges";
 import { createTag, deleteTag, listTags, renameTag, tagKeys } from "@/api/tags";
+import { useMutation } from "@/hooks/useMutation";
 import { retryUnlessNotFound } from "@/lib/query-client";
 
 /** The tags a challenge or a note of the workspace may have. */

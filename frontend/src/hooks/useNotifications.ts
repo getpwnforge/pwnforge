@@ -1,5 +1,6 @@
 // hooks/use-notifications.ts
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation } from "@/hooks/useMutation"
 import type { WsColor } from "@/lib/ws-color"
 
 export type NotificationSource =

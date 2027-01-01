@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useMutation } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
 import { CheckCircle2, XCircle, Eye, EyeOff } from "lucide-react";
@@ -18,6 +17,7 @@ import { ROUTES } from "@/lib/routes";
 import { InputGroup, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useLinkToken } from "@/hooks/useLinkToken";
+import { useSecretCall } from "@/hooks/useSecretCall";
 
 export function ResetPasswordPage() {
 	const { t } = useTranslation(["auth", "common"]);
@@ -38,11 +38,14 @@ export function ResetPasswordPage() {
 	});
 	const password = useWatch({ control, name: "password" });
 
-	const submit = useMutation({
-		mutationFn: (values: ResetPasswordValues) =>
-			resetPassword({ token: token as string, new_password: values.password }),
-		onSuccess: () => setIsReset(true),
-	});
+	const submit = useSecretCall((values: ResetPasswordValues) =>
+		resetPassword({ token: token as string, new_password: values.password }),
+	);
+	const save = (values: ResetPasswordValues) =>
+		submit.send(values).then(
+			() => setIsReset(true),
+			() => undefined, // `submit.error` says why.
+		);
 
 	if (!token) {
 		return (
@@ -85,7 +88,7 @@ export function ResetPasswordPage() {
 				<p className="text-sm text-muted-foreground">{t("auth:resetPassword.subtitle")}</p>
 			</header>
 
-			<form onSubmit={handleSubmit((values) => submit.mutate(values))} className="flex flex-col gap-5">
+			<form onSubmit={handleSubmit(save)} className="flex flex-col gap-5">
 				<FormError error={submit.error} />
 
 				<FieldGroup>

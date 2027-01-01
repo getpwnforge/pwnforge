@@ -1,5 +1,5 @@
 // src/hooks/useTeams.ts
-import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { AUTH_ME_QUERY_KEY } from "@/api/auth";
@@ -18,6 +18,7 @@ import {
   uploadTeamAvatar,
 } from "@/api/teams";
 import { workspaceKeys } from "@/api/workspaces";
+import { useMutation } from "@/hooks/useMutation";
 import type {
   CreateTeamRequest,
   InvitedByQuery,

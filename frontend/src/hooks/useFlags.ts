@@ -1,23 +1,14 @@
 // src/hooks/useFlags.ts
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect } from "react";
 
 import { setFlag, solveChallenge } from "@/api/challenges";
-import { ApiError, toApiError } from "@/lib/api-error";
+import { useSecretCall, type SecretCall } from "@/hooks/useSecretCall";
+import { ApiError } from "@/lib/api-error";
 import type { ChallengeResponse } from "@/lib/api/types";
 import { applyChallenge, type ChallengeTarget } from "@/lib/challenge-cache";
 import { flagChanged } from "@/lib/flag-change";
 import { onSessionEnd, sameSession } from "@/lib/session-end";
-
-/** A write that carries a flag. */
-export type SecretCall<V> = Readonly<{
-  /** Rejects with an `ApiError`, which `error` has too. */
-  send: (vars: V) => Promise<ChallengeResponse>;
-  isPending: boolean;
-  error: ApiError | null;
-  /** Forgets the error, and a call under way: its answer changes nothing here. */
-  reset: () => void;
-}>;
 
 type FlagVars = ChallengeTarget & Readonly<{ flag: string | null }>;
 
@@ -32,53 +23,30 @@ async function replaceFlag(slug: string, challenge: string, flag: string | null)
   return answer;
 }
 
-const IDLE: Pick<SecretCall<never>, "isPending" | "error"> = { isPending: false, error: null };
-
-/**
- * Not `useMutation`, which keeps what it was given in its cache for minutes:
- * nothing here holds the flag once the request has left.
- */
+/** A flag goes through `useSecretCall`, and the answer sets the detail. */
 function useSecretWrite(
   write: (slug: string, challenge: string, flag: string | null) => Promise<ChallengeResponse>,
-): SecretCall<FlagVars> {
+): SecretCall<FlagVars, ChallengeResponse> {
   const queryClient = useQueryClient();
-  const [state, setState] = useState(IDLE);
-  const call = useRef(0);
-
-  const reset = useCallback(() => {
-    call.current += 1;
-    setState(IDLE);
-  }, []);
-  useEffect(() => onSessionEnd(reset), [reset]);
-
-  const send = useCallback(
-    async ({ slug, challenge, flag }: FlagVars) => {
-      const mine = ++call.current;
-      const isSameSession = sameSession();
-      const show = (next: typeof IDLE) => {
-        if (mine === call.current) setState(next);
-      };
-      show({ isPending: true, error: null });
-      try {
+  const call = useSecretCall(
+    useCallback(
+      async ({ slug, challenge, flag }: FlagVars) => {
+        const isSameSession = sameSession();
         const answer = await write(slug, challenge, flag);
         // The cache may be another account's by now.
         if (isSameSession()) void applyChallenge(queryClient, slug, answer);
-        show(IDLE);
         return answer;
-      } catch (raw) {
-        const error = toApiError(raw);
-        show({ isPending: false, error });
-        throw error;
-      }
-    },
-    [queryClient, write],
+      },
+      [queryClient, write],
+    ),
   );
-
-  return { ...state, send, reset };
+  const { reset } = call;
+  useEffect(() => onSessionEnd(reset), [reset]);
+  return call;
 }
 
 /** Solves the challenge, with its flag or without: `null` or blank. Sets the detail; the lists and the history are stale. */
-export function useSolveChallenge(): SecretCall<FlagVars> {
+export function useSolveChallenge(): SecretCall<FlagVars, ChallengeResponse> {
   return useSecretWrite(solveChallenge);
 }
 
@@ -86,6 +54,6 @@ export function useSolveChallenge(): SecretCall<FlagVars> {
  * Corrects the flag of a solved challenge. Only `null` erases it: a blank text
  * fails as `flag_blank`, and nothing is sent. Same cache as `useSolveChallenge`.
  */
-export function useSetFlag(): SecretCall<FlagVars> {
+export function useSetFlag(): SecretCall<FlagVars, ChallengeResponse> {
   return useSecretWrite(replaceFlag);
 }

@@ -4,6 +4,7 @@ import type { Mutation, QueryClient } from "@tanstack/react-query";
 import { challengeKeys } from "@/api/challenges";
 import { workspaceKeys } from "@/api/workspaces";
 import type { ChallengeResponse, NoteResponse } from "@/lib/api/types";
+import { sameSession } from "@/lib/session-end";
 
 // What the writes on a challenge do to the cache, shared by their hooks.
 
@@ -57,8 +58,10 @@ export function refreshChallenge(queryClient: QueryClient, { slug, challenge }: 
 export async function applyChallenge(queryClient: QueryClient, slug: string, answer: ChallengeResponse) {
   const target = { slug, challenge: answer.slug };
   const queryKey = challengeKeys.detail(slug, answer.slug);
+  const isSameSession = sameSession();
   // A read under way may have left before the write.
   await queryClient.cancelQueries({ queryKey, exact: true });
+  if (!isSameSession()) return;
   const shown = queryClient.getQueryData<ChallengeResponse>(queryKey);
   if (shown && Date.parse(shown.updated_at) > Date.parse(answer.updated_at)) {
     return refreshChallenge(queryClient, target);
@@ -80,7 +83,9 @@ export async function applyNote(
   answer: NoteResponse,
 ) {
   const queryKey = challengeKeys.note(slug, challenge, answer.id);
+  const isSameSession = sameSession();
   await queryClient.cancelQueries({ queryKey, exact: true });
+  if (!isSameSession()) return;
   queryClient.setQueryData<NoteResponse>(queryKey, (shown) =>
     shown && shown.revision > answer.revision ? shown : answer,
   );

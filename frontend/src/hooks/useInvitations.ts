@@ -1,5 +1,5 @@
 // src/hooks/useInvitations.ts
-import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 
 import {
@@ -23,6 +23,7 @@ import {
 } from "@/api/invitations";
 import { teamKeys } from "@/api/teams";
 import { workspaceKeys } from "@/api/workspaces";
+import { useMutation } from "@/hooks/useMutation";
 import type {
   CreateInvitationRequest,
   CreateWorkspaceInvitationRequest,

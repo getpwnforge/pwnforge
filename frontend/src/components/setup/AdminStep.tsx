@@ -1,7 +1,6 @@
 // src/components/setup/AdminStep.tsx
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
@@ -10,6 +9,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { FormError } from "@/components/common/FormError";
 import { PasswordStrength } from "@/components/auth/PasswordStrength";
+import { useSecretCall } from "@/hooks/useSecretCall";
 import { loadEstimator } from "@/lib/password-strength";
 import { validateAdmin } from "@/api/setup";
 import { adminSchema, type AdminValues } from "@/lib/schemas/setup";
@@ -84,23 +84,24 @@ export function AdminStep({
   // React Compiler refuses to memoize around.
   const password = useWatch({ control, name: "admin_password" });
 
-  const check = useMutation({
-    mutationFn: (values: AdminValues) => validateAdmin(token, values),
-    onSuccess: (_result, values) => onNext(values),
-    onError: (error) => {
-      const placed = fieldForError(error);
-      if (placed) {
-        setError(placed.field, { message: placed.message }, { shouldFocus: true });
-      }
-    },
-  });
+  const check = useSecretCall((values: AdminValues) => validateAdmin(token, values));
+  const submit = (values: AdminValues) =>
+    check.send(values).then(
+      () => onNext(values),
+      (error: unknown) => {
+        const placed = fieldForError(error);
+        if (placed) {
+          setError(placed.field, { message: placed.message }, { shouldFocus: true });
+        }
+      },
+    );
 
   // Anything that did not land under an input — rate limit, backend down —
   // still has to be visible somewhere.
   const bannerError = check.error && !fieldForError(check.error) ? check.error : null;
 
   return (
-    <form onSubmit={handleSubmit((values) => check.mutate(values))} className="flex flex-col gap-5">
+    <form onSubmit={handleSubmit(submit)} className="flex flex-col gap-5">
       <FormError error={bannerError} />
 
       <FieldGroup>

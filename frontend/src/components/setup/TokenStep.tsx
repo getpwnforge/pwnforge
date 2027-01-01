@@ -1,7 +1,6 @@
 // src/components/setup/TokenStep.tsx
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { AlertCircle, Terminal } from "lucide-react";
 
@@ -11,6 +10,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { fetchEmailConfig } from "@/api/setup";
 import type { EmailConfig } from "@/types/api";
+import { useMutation } from "@/hooks/useMutation";
 import { tokenSchema, type TokenValues } from "@/lib/schemas/setup";
 import { apiErrorKey, isApiError } from "@/lib/api-error";
 

@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useMutation } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { Trans, useTranslation } from "react-i18next";
 import { Eye, EyeOff, MailCheck } from "lucide-react";
@@ -20,6 +19,7 @@ import { ROUTES } from "@/lib/routes";
 import { InputGroup, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { useLegalVersions } from "@/api/legal";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { useSecretCall } from "@/hooks/useSecretCall";
 import { useTurnstile } from "@/hooks/useTurnstile";
 import { TurnstileWidget } from "@/components/common/TurnstileWidget";
 
@@ -119,28 +119,28 @@ export function RegisterPage() {
   const { data: legalVersions, isPending: versionsPending, refetch: refetchVersions } =
     useLegalVersions();
 
-  const submit = useMutation({
-    mutationFn: (values: RegisterValues) =>
-      createAccount({ ...values, legal: legalVersions!, turnstile_token: turnstile.token ?? "" }),
-    onSuccess: (_answer, values) => setRegisteredEmail(values.email),
-    onError: (error) => {
-      turnstile.reset();
+  const submit = useSecretCall((values: RegisterValues) =>
+    createAccount({ ...values, legal: legalVersions!, turnstile_token: turnstile.token ?? "" }),
+  );
+  const onRefused = (error: unknown) => {
+    turnstile.reset();
 
-      // Documents revised while the form was open. Never retry with the new
-      // versions: that would accept, on the user's behalf, a text they never
-      // saw. Clear the box and make them read it again.
-      if (isApiError(error) && error.code === "legal_version_stale") {
-        setTermsAccepted(false);
-        void refetchVersions();
-        return;
-      }
+    // Documents revised while the form was open. Never retry with the new
+    // versions: that would accept, on the user's behalf, a text they never
+    // saw. Clear the box and make them read it again.
+    if (isApiError(error) && error.code === "legal_version_stale") {
+      setTermsAccepted(false);
+      void refetchVersions();
+      return;
+    }
 
-      const placed = fieldForError(error);
-      if (placed) {
-        setError(placed.field, { message: placed.message }, { shouldFocus: true });
-      }
-    },
-  });
+    const placed = fieldForError(error);
+    if (placed) {
+      setError(placed.field, { message: placed.message }, { shouldFocus: true });
+    }
+  };
+  const signUp = (values: RegisterValues) =>
+    submit.send(values).then(() => setRegisteredEmail(values.email), onRefused);
 
   // Anything that did not land under an input (rate limit, backend down)
   // still has to be visible somewhere.
@@ -162,7 +162,7 @@ export function RegisterPage() {
         <p className="text-sm text-muted-foreground">{t("auth:register.subtitle")}</p>
       </header>
 
-      <form onSubmit={handleSubmit((values) => submit.mutate(values))} className="flex flex-col gap-5">
+      <form onSubmit={handleSubmit(signUp)} className="flex flex-col gap-5">
         <FormError error={bannerError} />
 
         <FieldGroup>

@@ -1,5 +1,5 @@
 // src/hooks/cache.test.ts
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 
@@ -15,7 +15,9 @@ import * as optimistic from "@/hooks/useOptimisticChallenge";
 import * as tags from "@/hooks/useTags";
 import * as teams from "@/hooks/useTeams";
 import * as workspaces from "@/hooks/useWorkspaces";
+import { applyChallenge, applyNote } from "@/lib/challenge-cache";
 import { NO_FILTERS } from "@/lib/challenge-filters";
+import { runSessionEnd } from "@/lib/session-end";
 import {
   challengePage,
   challengeResponse,
@@ -25,7 +27,7 @@ import {
   workspaceResponse,
   workspaceSummary,
 } from "@/test/api-fixtures";
-import { fakeApi, type FakeRoute } from "@/test/fake-api";
+import { deferred, fakeApi, type FakeReply, type FakeRoute } from "@/test/fake-api";
 import { testQueryClient, withClient } from "@/test/query";
 
 const S = "red-team-ab12";
@@ -72,7 +74,7 @@ type Name = keyof typeof KEYS;
 /** Untouched, marked stale, removed, or replaced by the write's answer. */
 type State = "kept" | "stale" | "removed" | "set";
 
-function seed(client: QueryClient): Map<Name, unknown> {
+function seed(client: QueryClient, soloName = "Mine"): Map<Name, unknown> {
   const seeded = new Map<Name, unknown>();
   for (const name of Object.keys(KEYS) as Name[]) {
     let value: unknown = { seeded: name };
@@ -80,7 +82,7 @@ function seed(client: QueryClient): Map<Name, unknown> {
       // `W` is one of team `S`'s workspaces, `other-ws` a solo one.
       value = [
         workspaceSummary({ slug: W, team: { id: "t", slug: S, name: "Red Team", color: "rose" } }),
-        workspaceSummary({ slug: "other-ws", mode: "solo", team: null }),
+        workspaceSummary({ slug: "other-ws", name: soloName, mode: "solo", team: null }),
       ];
     }
     if (name === "challengeList") value = { pages: [challengePage()], pageParams: [null] };
@@ -327,6 +329,41 @@ const cases: Case[] = [
     { "POST /workspaces/join": { status: 200, data: workspaceResponse({ slug: W }) } },
     { workspace: "set", workspaceList: "stale", pendingWorkspace: "stale", previewWorkspace: "removed" }),
 ];
+
+describe("a write answered once its session is over", () => {
+  it.each(cases)("leaves the cache of the next account alone: $name", async ({ run, routes }) => {
+    const [route] = Object.keys(routes);
+    for (const reply of [routes[route] as FakeReply, { status: 500 }]) {
+      const answer = deferred<FakeReply>();
+      const server = fakeApi({ [route]: () => answer.promise });
+      const client = testQueryClient();
+      seed(client);
+      const written = run(client).catch(() => undefined);
+      await waitFor(() => expect(server.requests).toHaveLength(1));
+
+      // Signed out, then someone else in, who has seen the same pages.
+      client.clear();
+      runSessionEnd();
+      const seeded = seed(client, "Theirs");
+      answer.resolve(reply);
+      await written;
+
+      expect(new Set(Object.values(states(client, seeded)))).toEqual(new Set(["kept"]));
+      expect(client.getQueryCache().getAll()).toHaveLength(Object.keys(KEYS).length);
+    }
+  });
+
+  it("ends while what it answered is being set", async () => {
+    const client = testQueryClient();
+    const setting = [
+      applyChallenge(client, W, challengeResponse()),
+      applyNote(client, { slug: W, challenge: C }, noteResponse()),
+    ];
+    runSessionEnd();
+    await Promise.all(setting);
+    expect(client.getQueryCache().getAll()).toEqual([]);
+  });
+});
 
 describe("what each write does to the cache", () => {
   it.each(cases)("$name", async ({ run, routes, expected }) => {

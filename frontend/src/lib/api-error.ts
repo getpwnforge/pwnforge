@@ -300,6 +300,14 @@ export function toApiError(error: unknown): ApiError {
 }
 
 /**
+ * The same error without the request it came from: axios keeps there the body
+ * sent and the answer, and one line that logs the error would print the secret.
+ */
+export function withoutCause({ code, status, fields, retryAfterSecs, detail, resendToken }: ApiError): ApiError {
+  return new ApiError(code, status, { fields, retryAfterSecs, detail, resendToken });
+}
+
+/**
  * {@link toApiError} for a request whose answer is a file: axios then gives the
  * JSON of a refusal as a `Blob` too, and its code would be lost.
  */

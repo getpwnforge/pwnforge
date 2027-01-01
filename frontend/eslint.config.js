@@ -20,6 +20,14 @@ export default defineConfig([
     languageOptions: {
       globals: globals.browser,
     },
+    rules: {
+      // What a write answers after the session must not reach the cache of the next one.
+      'no-restricted-imports': ['error', {
+        name: '@tanstack/react-query',
+        importNames: ['useMutation'],
+        message: 'Import it from "@/hooks/useMutation". For a password or a code: "@/hooks/useSecretCall".',
+      }],
+    },
   },
   {
     // Test helpers export components next to functions, and are never hot reloaded.

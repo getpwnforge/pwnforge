@@ -1,7 +1,8 @@
 // src/hooks/useOptimisticChallenge.ts
-import { useMutation, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
+import { useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
 
 import { assignChallenge, challengeKeys, setChallengeStatus, unassignChallenge } from "@/api/challenges";
+import { useMutation } from "@/hooks/useMutation";
 import type {
   ChallengeAssignee,
   ChallengePage,

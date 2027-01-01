@@ -10,7 +10,7 @@ import { useSetChallengeStatus } from "@/hooks/useOptimisticChallenge";
 import { api } from "@/lib/api";
 import type { AuthContextValue } from "@/lib/auth";
 import { onSessionEnd } from "@/lib/session-end";
-import { fakeApi, type FakeReply } from "@/test/fake-api";
+import { deferred, fakeApi, type FakeReply } from "@/test/fake-api";
 import { withClient } from "@/test/query";
 
 describe("AuthProvider", () => {
@@ -86,6 +86,28 @@ describe("AuthProvider", () => {
     await api.get("/workspaces").catch(() => undefined);
 
     await waitFor(() => expect(status()).toBe("anonymous"));
+  });
+
+  it("signs in even if what was left of the session before it ends meanwhile", async () => {
+    const answer = deferred<FakeReply>();
+    const server = fakeApi({
+      "GET /auth/me": { status: 401 },
+      "POST /auth/refresh": { status: 401 },
+      "GET /workspaces": { status: 401 },
+      "POST /auth/login": () => answer.promise,
+    });
+    const { status, auth } = mount();
+    await waitFor(() => expect(status()).toBe("anonymous"));
+    const payload = { username_or_email: "alice", password: "x", turnstile_token: "" };
+    let signedIn!: Promise<unknown>;
+    act(() => {
+      signedIn = auth().login(payload);
+    });
+    await waitFor(() => expect(server.count("POST /auth/login")).toBe(1));
+    await act(() => api.get("/workspaces").catch(() => undefined));
+    answer.resolve({ status: 200, data: { id: "u1", username: "alice" } });
+    await act(() => signedIn);
+    expect(status()).toBe("authenticated");
   });
 
   it("lets no /auth/me answering after the logout sign the account back in", async () => {

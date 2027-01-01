@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useMutation } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
 import { CheckCircle2 } from "lucide-react";
@@ -11,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { FormError } from "@/components/common/FormError";
+import { useMutation } from "@/hooks/useMutation";
 import { forgotPasswordSchema, type ForgotPasswordValues } from "@/lib/schemas/auth";
 import { useAuth } from "@/hooks/useAuth";
 import { ROUTES } from "@/lib/routes";

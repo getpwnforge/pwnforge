@@ -2,7 +2,6 @@
 import {
   skipToken,
   useInfiniteQuery,
-  useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -34,6 +33,7 @@ import {
   uploadWorkspaceAvatar,
   workspaceKeys,
 } from "@/api/workspaces";
+import { useMutation } from "@/hooks/useMutation";
 import type {
   CreateWorkspaceInput,
   FlagRevealPage,

@@ -14,6 +14,7 @@ import { runSessionEnd } from "@/lib/session-end";
 import { challengeResponse } from "@/test/api-fixtures";
 import { deferred, fakeApi, type FakeReply, type FakeRoute } from "@/test/fake-api";
 import { testQueryClient, withClient } from "@/test/query";
+import { textOf } from "@/test/secrets";
 
 /** Looked for everywhere a flag must not stay. */
 const CANARY = "PWN{canary-7f3a}";
@@ -24,15 +25,6 @@ const DETAIL = challengeKeys.detail("ws", "heap-101");
 const solved = challengeResponse({ status: "solved", has_flag: true });
 
 afterEach(() => void vi.useRealTimers());
-
-/** Every text reachable from `value`, an error's cause included. */
-function textOf(value: unknown, seen = new Set<unknown>()): string {
-  if (typeof value === "string") return value;
-  if (typeof value !== "object" || value === null || seen.has(value)) return "";
-  seen.add(value);
-  const own = value instanceof Error ? [value.message, value.stack, value.cause] : [];
-  return [...own, ...Object.entries(value).flat()].map((part) => textOf(part, seen)).join("\n");
-}
 
 /** What the caches, the consoles, the storages and the address hold. */
 function watch(client: QueryClient) {

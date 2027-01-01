@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { useNavigate } from "react-router";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Check } from "lucide-react";
 import { toast } from "sonner";
 
 import { Logo } from "@/components/brand/Logo";
+import { useSecretCall } from "@/hooks/useSecretCall";
 import { cn } from "@/lib/utils";
 import { ROUTES } from "@/lib/routes";
 import { SETUP_STATUS_QUERY_KEY, completeSetup } from "@/api/setup";
@@ -67,28 +68,30 @@ export function SetupPage() {
   const [admin, setAdmin] = useState<AdminValues | null>(null);
   const [settings, setSettings] = useState<SettingsValues | null>(null);
 
-  const complete = useMutation({
-    mutationFn: (input: { token: string; admin: AdminValues; settings: SettingsValues }) =>
+  const complete = useSecretCall(
+    (input: { token: string; admin: AdminValues; settings: SettingsValues }) =>
       completeSetup(input.token, { ...input.admin, ...input.settings }),
-    onSuccess: () => {
-      // The gate reads this key; updating it here is what reopens the rest of
-      // the app without a reload.
-      queryClient.setQueryData(SETUP_STATUS_QUERY_KEY, { completed: true });
+  );
 
-      // The redirect below drops the operator on a sign-in form with nothing
-      // to say the wizard succeeded. The toast is the only confirmation the
-      // administrator was created.
-      toast.success(t("completed.title"), { description: t("completed.description") });
+  function handleCompleted() {
+    // The gate reads this key; updating it here is what reopens the rest of
+    // the app without a reload.
+    queryClient.setQueryData(SETUP_STATUS_QUERY_KEY, { completed: true });
 
-      // No session is opened on purpose: the administrator signs in with the
-      // credentials they just chose, which also proves they typed what they meant.
-      navigate(ROUTES.login, { replace: true });
-    },
-  });
+    // The redirect below drops the operator on a sign-in form with nothing
+    // to say the wizard succeeded. The toast is the only confirmation the
+    // administrator was created.
+    toast.success(t("completed.title"), { description: t("completed.description") });
+
+    // No session is opened on purpose: the administrator signs in with the
+    // credentials they just chose, which also proves they typed what they meant.
+    navigate(ROUTES.login, { replace: true });
+  }
 
   function handleFinish() {
     if (!token || !admin || !settings) return;
-    complete.mutate({ token, admin, settings });
+    // `complete.error` says why it failed.
+    void complete.send({ token, admin, settings }).then(handleCompleted, () => undefined);
   }
 
   return (

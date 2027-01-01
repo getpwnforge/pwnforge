@@ -1,5 +1,5 @@
 // src/hooks/useChallengeWrites.ts
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 
 import {
   challengeKeys,
@@ -15,6 +15,7 @@ import {
   updateChallenge,
 } from "@/api/challenges";
 import { workspaceKeys } from "@/api/workspaces";
+import { useMutation } from "@/hooks/useMutation";
 import type {
   AttachmentResponse,
   CreateChallengeInput,

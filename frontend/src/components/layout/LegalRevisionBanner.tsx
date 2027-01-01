@@ -1,5 +1,5 @@
 // src/components/layout/LegalRevisionBanner.tsx
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
@@ -7,6 +7,7 @@ import { Link } from "react-router";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { acceptLegal, LEGAL_STATUS_QUERY_KEY, useLegalStatus } from "@/api/legal";
+import { useMutation } from "@/hooks/useMutation";
 import { useSessionDismissal } from "@/hooks/useSessionDismissal";
 import { useAuth } from "@/hooks/useAuth";
 import { ROUTES } from "@/lib/routes";

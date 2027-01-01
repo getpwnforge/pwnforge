@@ -2,7 +2,7 @@
 import { segment, withCursor } from "@/api/paths";
 import { workspaceKeys } from "@/api/workspaces";
 import { api } from "@/lib/api";
-import { ApiError, readBlobError, toApiError } from "@/lib/api-error";
+import { readBlobError, toApiError, withoutCause } from "@/lib/api-error";
 import type {
   AttachmentResponse,
   ChallengeHistoryPage,
@@ -241,16 +241,12 @@ export async function deleteAttachment(slug: string, challenge: string, id: stri
   await api.delete(`${one(slug, challenge)}/attachments/${segment(id)}`);
 }
 
-/**
- * The same error without the request it came from: axios keeps there the body
- * sent and the answer, and one line that logs the error would print the flag.
- */
-async function withoutCause<T>(call: Promise<T>): Promise<T> {
+/** A failure of `call` does not have the flag it sent, or was sent (see `withoutCause`). */
+async function secret<T>(call: Promise<T>): Promise<T> {
   try {
     return await call;
   } catch (raw) {
-    const { code, status, fields, retryAfterSecs } = toApiError(raw);
-    throw new ApiError(code, status, { fields, retryAfterSecs });
+    throw withoutCause(toApiError(raw));
   }
 }
 
@@ -263,18 +259,18 @@ export async function solveChallenge(
   challenge: string,
   flag: string | null,
 ): Promise<ChallengeResponse> {
-  const { data } = await withoutCause(api.post<ChallengeResponse>(`${one(slug, challenge)}/solve`, { flag }));
+  const { data } = await secret(api.post<ChallengeResponse>(`${one(slug, challenge)}/solve`, { flag }));
   return data;
 }
 
 /** Replaces the flag of a solved challenge. `null` erases it, and so does a blank text. */
 export async function setFlag(slug: string, challenge: string, flag: string | null): Promise<ChallengeResponse> {
-  const { data } = await withoutCause(api.patch<ChallengeResponse>(`${one(slug, challenge)}/flag`, { flag }));
+  const { data } = await secret(api.patch<ChallengeResponse>(`${one(slug, challenge)}/flag`, { flag }));
   return data;
 }
 
 /** The flag in clear. The API writes down who asked, each time. */
 export async function revealFlag(slug: string, challenge: string): Promise<string> {
-  const { data } = await withoutCause(api.post<RevealedFlag>(`${one(slug, challenge)}/flag/reveal`));
+  const { data } = await secret(api.post<RevealedFlag>(`${one(slug, challenge)}/flag/reveal`));
   return data.flag;
 }

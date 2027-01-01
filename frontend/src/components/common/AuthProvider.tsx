@@ -1,7 +1,8 @@
 // src/components/common/AuthProvider.tsx
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { ReactNode } from "react";
-import { hashKey, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { hashKey, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useMutation } from "@/hooks/useMutation";
 import { setSessionResumedHandler, setUnauthenticatedHandler } from "@/lib/api";
 import { isRateLimited } from "@/lib/api-error";
 import { runSessionEnd } from "@/lib/session-end";
@@ -22,8 +23,6 @@ import type {
   EmailResendPayload,
   EmailVerifyPayload,
   LoginPayload,
-  RegisterPayload,
-  ResetPasswordPayload,
   User,
 } from "@/types/api";
 import { toast } from "sonner";
@@ -126,15 +125,11 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
   // `mutateAsync` is the only stable reference a mutation result exposes; the
   // result object itself is rebuilt on every render and would invalidate the
   // memo below at each pass.
-  const { mutateAsync: loginAsync } = useMutation({
-    mutationFn: loginRequest,
-    onSuccess: (loggedIn) => queryClient.setQueryData(AUTH_ME_QUERY_KEY, loggedIn),
-  });
+  //
+  // `login`, `register` and `resetPassword` are not mutations, which keep what
+  // they are called with: the password, for as long as this provider is there.
 
-  // No cache write on purpose: registering does not open a session.
-  const { mutateAsync: registerAsync } = useMutation({ mutationFn: registerRequest });
-
-  // No cache write here either: verifying an address does not open a session.
+  // No cache write: verifying an address does not open a session.
   const { mutateAsync: confirmEmailAsync } = useMutation({ mutationFn: confirmEmailRequest });
 
   const { mutateAsync: forgotPasswordAsync } = useMutation({ mutationFn: forgotPasswordRequest });
@@ -142,8 +137,6 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
   const { mutateAsync: resendVerificationAsync } = useMutation({
     mutationFn: resendVerificationRequest,
   });
-
-  const { mutateAsync: resetPasswordAsync } = useMutation({ mutationFn: resetPasswordRequest });
 
   const { mutateAsync: logoutAsync } = useMutation({
     mutationFn: logoutRequest,
@@ -215,17 +208,17 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
 
   const login = useCallback(
     async (payload: LoginPayload): Promise<User> => {
-      const loggedIn = await loginAsync(payload);
+      const loggedIn = await loginRequest(payload);
+      // Whatever became of the session before it: this answer opens one.
+      queryClient.setQueryData(AUTH_ME_QUERY_KEY, loggedIn);
       await untilRendered("authenticated");
       return loggedIn;
     },
-    [loginAsync, untilRendered],
+    [queryClient, untilRendered],
   );
 
-  const register = useCallback(
-    (payload: RegisterPayload): Promise<void> => registerAsync(payload),
-    [registerAsync],
-  );
+  // No cache write on purpose: registering does not open a session.
+  const register = registerRequest;
 
   // On failure as well: the session is forgotten locally either way, and the
   // caller still sends the user to the sign-in form.
@@ -252,10 +245,7 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
     [resendVerificationAsync],
   );
 
-  const resetPassword = useCallback(
-    (payload: ResetPasswordPayload): Promise<void> => resetPasswordAsync(payload),
-    [resetPasswordAsync],
-  );
+  const resetPassword = resetPasswordRequest;
 
   const reload = useCallback(async (): Promise<void> => {
     await refetch();

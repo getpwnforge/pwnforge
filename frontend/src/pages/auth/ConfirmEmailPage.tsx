@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
@@ -12,6 +12,7 @@ import { OptionCard } from "@/components/ui/option-card";
 import { Spinner } from "@/components/ui/spinner";
 import { useAuth } from "@/hooks/useAuth";
 import { useLinkToken } from "@/hooks/useLinkToken";
+import { useMutation } from "@/hooks/useMutation";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { apiErrorKey, isApiError } from "@/lib/api-error";
 import { ROUTES } from "@/lib/routes";
