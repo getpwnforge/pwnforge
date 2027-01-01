@@ -7,6 +7,7 @@ import { effectiveMember } from "@/test/api-fixtures";
 import { HEXAGON, renderWorkspace } from "@/test/render-workspace";
 
 const t = (key: string, options: Record<string, unknown> = {}) => i18n.t(key, options);
+const createLink = () => screen.queryByRole("link", { name: t("workspaces:dashboard.createChallenge") });
 const inviteButton = () => screen.queryByRole("button", { name: t("workspaces:members.invite.open") });
 
 describe("WorkspaceDashboardPage", () => {
@@ -82,5 +83,20 @@ describe("WorkspaceDashboardPage", () => {
     renderWorkspace("", {}, { workspace: { ...HEXAGON, archived: true, my_role: "captain" } });
     await screen.findByRole("link", { name: "Team Alpha" });
     expect(inviteButton()).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["a Viewer", { my_role: "viewer" }],
+    ["a Member, once the event has ended and locks", { lock_after_end: true, ends_at: "2026-01-01T00:00:00Z" }],
+  ] as const)("does not offer a challenge to create to %s", async (_, workspace) => {
+    renderWorkspace("", {}, { workspace: { ...HEXAGON, my_role: "member", ...workspace } });
+    await screen.findByRole("link", { name: "Team Alpha" });
+    expect(createLink()).not.toBeInTheDocument();
+  });
+
+  it("offers a challenge to create to a Member", async () => {
+    renderWorkspace("", {}, { workspace: { ...HEXAGON, my_role: "member" } });
+    await screen.findByRole("link", { name: "Team Alpha" });
+    expect(createLink()).toBeInTheDocument();
   });
 });

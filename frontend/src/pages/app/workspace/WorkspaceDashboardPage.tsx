@@ -10,6 +10,7 @@ import { AvatarGroup, AvatarGroupCount } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { UserAvatar } from "@/components/ui/user-avatar";
+import { useChallengeRights } from "@/hooks/useChallengeRights";
 import { useCurrentWorkspace } from "@/hooks/useCurrentWorkspace";
 import { useTeams } from "@/hooks/useTeams";
 import { useWorkspaceMembers } from "@/hooks/useWorkspaces";
@@ -18,14 +19,6 @@ import { avatarUrl } from "@/lib/avatar";
 import { displayName } from "@/lib/display-name";
 import { canInviteToWorkspace } from "@/lib/permissions";
 import { EXTERNAL, ROUTES } from "@/lib/routes";
-
-/**
- * NOTE : Temporary function to determine if the user can create a challenge. This will be replaced with a proper permission check in the future.
- * Returns always true for now, but will be updated to check the user's role and the workspace's status.
- */
-function canCreateChallenge(role: WorkspaceResponse["my_role"]): boolean {
-  return !!role;
-}
 
 /** A team as my teams list it. */
 type Team = NonNullable<ReturnType<typeof useTeams>["data"]>[number];
@@ -50,7 +43,7 @@ export function WorkspaceDashboardPage() {
   // WorkspaceResponse carries only team_id: the name and slug come from my teams. A guest who
   // is not in the team does not find it there.
   const team = workspace.team_id ? teams.data?.find((candidate) => candidate.id === workspace.team_id) : undefined;
-  const canCreate = !workspace.archived && canCreateChallenge(workspace.my_role);
+  const canCreate = useChallengeRights(workspace).create.allowed;
   const canInvite = canInviteToWorkspace(workspace, workspace.my_role, !!team);
   let emptyKey = "workspaces:dashboard.emptyTextReader";
   if (canCreate) emptyKey = "workspaces:dashboard.emptyText";

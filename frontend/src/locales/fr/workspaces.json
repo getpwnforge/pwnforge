@@ -159,7 +159,7 @@
       "start": "Début",
       "end": "Fin",
       "lockAfterEnd": "Verrouiller après la fin",
-      "lockAfterEndHint": "Après la fin : plus de nouveaux challenges ni de modification de leurs infos. Notes, fichiers, writeups et statuts restent modifiables.",
+      "lockAfterEndHint": "Après la fin : plus de création ni de suppression de challenge, ni de modification de ses infos (nom, énoncé, points…). Statut, résolution, flag, assignés, tags, notes et fichiers restent modifiables.",
       "autoArchive": "Archivage automatique",
       "autoArchiveHint": "Passe le workspace en lecture seule quelques jours après la fin.",
       "autoArchiveNever": "Jamais"

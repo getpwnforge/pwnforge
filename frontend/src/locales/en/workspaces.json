@@ -159,7 +159,7 @@
       "start": "Start",
       "end": "End",
       "lockAfterEnd": "Lock after the end",
-      "lockAfterEndHint": "Once it ends: no new challenges and no edits to their details. Notes, files, writeups and statuses stay editable.",
+      "lockAfterEndHint": "Once it ends, challenges can no longer be created or deleted, nor their details edited (name, statement, points…). Status, solve, flag, assignees, tags, notes and files stay editable.",
       "autoArchive": "Automatic archiving",
       "autoArchiveHint": "Makes the workspace read-only some days after the end.",
       "autoArchiveNever": "Never"
