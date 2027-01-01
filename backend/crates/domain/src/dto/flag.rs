@@ -38,14 +38,16 @@ pub struct FlagRevealResponse {
     pub revealed_at: DateTime<Utc>,
     /// `null` once their account is gone.
     pub user: Option<Person>,
-    /// `null` once it is deleted.
+    /// The challenge the flag was read on. Always given: two traces of one
+    /// deleted challenge are still seen to be of the same.
+    pub challenge_id: Uuid,
+    /// How to name it and where to find it; `null` once it is deleted.
     pub challenge: Option<RevealedChallenge>,
 }
 
-/// The challenge a flag was read on.
+/// The challenge a flag was read on, while there is one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct RevealedChallenge {
-    pub id: Uuid,
     pub slug: String,
     pub name: String,
 }

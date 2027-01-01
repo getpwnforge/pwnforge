@@ -627,6 +627,7 @@ mod tests {
                 let text = |field: &str| reveal[field].as_str().expect("a text").to_owned();
                 seen.push((text("revealed_at"), text("id")));
                 assert_eq!(reveal["user"]["user_id"], json!(w.member));
+                assert_eq!(reveal["challenge_id"], json!(w.challenge.id));
                 assert_eq!(reveal["challenge"]["slug"], json!(w.challenge.slug));
             }
             match page["next_cursor"].as_str() {
@@ -687,7 +688,12 @@ mod tests {
         let page = json_of(&answer);
         let shown = page["reveals"][0].as_object().expect("a trace");
         let fields: Vec<&str> = shown.keys().map(String::as_str).collect();
-        assert_eq!(fields, ["challenge", "id", "revealed_at", "user"]);
+        assert_eq!(
+            fields,
+            ["challenge", "challenge_id", "id", "revealed_at", "user"]
+        );
+        let named = json!({ "slug": w.challenge.slug, "name": w.challenge.name });
+        assert_eq!(shown["challenge"], named);
 
         // As the purge of an account does first.
         flag_reveals::ActiveModel {
@@ -711,6 +717,7 @@ mod tests {
         let page = json_of(&answer);
         assert_eq!(page["reveals"][0]["user"], Value::Null);
         assert_eq!(page["reveals"][0]["challenge"], Value::Null);
+        assert_eq!(page["reveals"][0]["challenge_id"], json!(w.challenge.id));
     }
 
     #[tokio::test]

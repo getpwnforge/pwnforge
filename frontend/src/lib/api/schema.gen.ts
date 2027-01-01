@@ -1742,6 +1742,12 @@ export interface components {
          */
         FlagRevealResponse: {
             challenge?: components["schemas"]["RevealedChallenge"] | null;
+            /**
+             * Format: uuid
+             * @description The challenge the flag was read on. Always given: two traces of one
+             *     deleted challenge are still seen to be of the same.
+             */
+            challenge_id: string;
             /** Format: uuid */
             id: string;
             /** Format: date-time */
@@ -1971,10 +1977,8 @@ export interface components {
             turnstile_token: string;
             username: string;
         };
-        /** @description The challenge a flag was read on. */
+        /** @description The challenge a flag was read on, while there is one. */
         RevealedChallenge: {
-            /** Format: uuid */
-            id: string;
             name: string;
             slug: string;
         };

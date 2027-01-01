@@ -175,7 +175,7 @@ pub async fn list_reveals(
         .all(db)
         .await?
         .into_iter()
-        .map(|(id, slug, name)| (id, RevealedChallenge { id, slug, name }))
+        .map(|(id, slug, name)| (id, RevealedChallenge { slug, name }))
         .collect();
 
     Ok(FlagRevealPage {
@@ -185,6 +185,7 @@ pub async fn list_reveals(
                 id,
                 revealed_at: at,
                 user: user.and_then(|user| people.get(&user).cloned()),
+                challenge_id: challenge,
                 challenge: challenges.get(&challenge).cloned(),
             })
             .collect(),

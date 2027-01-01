@@ -9493,19 +9493,25 @@
         "description": "One flag read, by whom and when.\n\nThe address it was read from is kept too, and is not here: it is for an\nadministrator of the instance who investigates, not for a workspace's.",
         "required": [
           "id",
-          "revealed_at"
+          "revealed_at",
+          "challenge_id"
         ],
         "properties": {
           "challenge": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/RevealedChallenge",
-                "description": "`null` once it is deleted."
+                "description": "How to name it and where to find it; `null` once it is deleted."
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "challenge_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The challenge the flag was read on. Always given: two traces of one\ndeleted challenge are still seen to be of the same."
           },
           "id": {
             "type": "string",
@@ -10118,17 +10124,12 @@
       },
       "RevealedChallenge": {
         "type": "object",
-        "description": "The challenge a flag was read on.",
+        "description": "The challenge a flag was read on, while there is one.",
         "required": [
-          "id",
           "slug",
           "name"
         ],
         "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
           "name": {
             "type": "string"
           },
