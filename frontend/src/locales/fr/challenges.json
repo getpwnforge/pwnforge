@@ -76,5 +76,12 @@
       "draftMeta": "Brouillon · {{count}} mots",
       "lastEdited": "Dernière modif. {{when}} par {{author}}"
     }
+  },
+  "flag": {
+    "reveal": "Révéler le flag",
+    "copied": "Copié",
+    "copyFailed": "Le flag n'a pas pu être copié : sélectionnez-le et copiez-le à la main",
+    "invisible_one": "Ce flag contient {{count}} caractère invisible. Le bouton Copier le prend aussi.",
+    "invisible_other": "Ce flag contient {{count}} caractères invisibles. Le bouton Copier les prend aussi."
   }
 }

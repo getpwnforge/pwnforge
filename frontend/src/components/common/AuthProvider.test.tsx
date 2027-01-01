@@ -1,14 +1,17 @@
 // src/components/common/AuthProvider.test.tsx
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 
 import { AUTH_ME_QUERY_KEY } from "@/api/auth";
 import { AuthProvider } from "@/components/common/AuthProvider";
 import { useAuth } from "@/hooks/useAuth";
+import { useSetChallengeStatus } from "@/hooks/useOptimisticChallenge";
 import { api } from "@/lib/api";
 import type { AuthContextValue } from "@/lib/auth";
+import { onSessionEnd } from "@/lib/session-end";
 import { fakeApi, type FakeReply } from "@/test/fake-api";
+import { withClient } from "@/test/query";
 
 describe("AuthProvider", () => {
   it("empties the whole query cache when the session is lost", async () => {
@@ -110,6 +113,58 @@ describe("AuthProvider", () => {
 
     expect(status()).toBe("anonymous");
     expect(client.getQueryData(AUTH_ME_QUERY_KEY)).toBeNull();
+  });
+
+  it.each(["logout", "refusal"])("forgets what was typed and runs the cleanups, and sends nothing more: %s", async (end) => {
+    const route = "PATCH /workspaces/ws/challenges/one/status";
+    const server = fakeApi({
+      "GET /auth/me": { status: 200, data: { id: "u1", username: "alice" } },
+      "POST /auth/logout": { status: 204 },
+      "POST /auth/refresh": { status: 401 },
+      "GET /workspaces": { status: 401 },
+      [route]: () => new Promise(() => {}),
+    });
+    const { client, status, auth } = mount();
+    await waitFor(() => expect(status()).toBe("authenticated"));
+    const cleanup = vi.fn();
+    const off = onSessionEnd(cleanup);
+
+    // Two clicks: the first has left, the second waits for it.
+    const { result } = renderHook(() => useSetChallengeStatus(), { wrapper: withClient(client) });
+    act(() => result.current.mutate({ slug: "ws", challenge: "one", status: "blocked" }));
+    act(() => result.current.mutate({ slug: "ws", challenge: "one", status: "todo" }));
+    await waitFor(() => expect(server.count(route)).toBe(1));
+
+    await act(async () => {
+      if (end === "logout") await auth().logout();
+      else await api.get("/workspaces").catch(() => undefined);
+    });
+    await waitFor(() => expect(status()).toBe("anonymous"));
+    off();
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(client.getMutationCache().getAll()).toEqual([]);
+    expect(server.count(route)).toBe(1);
+  });
+
+  it("still signs in when an older session is refused meanwhile", async () => {
+    let answer!: (reply: FakeReply) => void;
+    fakeApi({
+      "GET /auth/me": { status: 401 },
+      "POST /auth/refresh": { status: 401 },
+      "GET /workspaces": { status: 401 },
+      "POST /auth/login": () => new Promise<FakeReply>((resolve) => (answer = resolve)),
+    });
+    const { status, auth } = mount();
+    await waitFor(() => expect(status()).toBe("anonymous"));
+    let signedIn!: Promise<unknown>;
+    act(() => {
+      signedIn = auth().login({ username_or_email: "alice", password: "x", turnstile_token: "" });
+    });
+    await act(() => api.get("/workspaces").catch(() => undefined));
+    await waitFor(() => expect(answer).toBeDefined());
+    answer({ status: 200, data: { id: "u1", username: "alice" } });
+    await act(() => signedIn);
+    expect(status()).toBe("authenticated");
   });
 
   it("reads a server that does not answer as unavailable, not as signed out", async () => {

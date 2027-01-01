@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { hashKey, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { setSessionResumedHandler, setUnauthenticatedHandler } from "@/lib/api";
 import { isRateLimited } from "@/lib/api-error";
+import { runSessionEnd } from "@/lib/session-end";
 import { AuthContext, type AuthContextValue, type AuthStatus } from "@/lib/auth";
 import {
   AUTH_ME_QUERY_KEY,
@@ -37,7 +38,8 @@ const SERVER_BACK_TOAST = "server-back";
 /**
  * Forgets the session client-side: every cached answer goes, so that an
  * account signing in next in this tab is not served this one's, and the
- * session's own query is set to "nobody".
+ * session's own query is set to "nobody". So do the writes, which hold what
+ * was typed, and what the rest of the app keeps (see `onSessionEnd`).
  *
  * Set, not removed. The provider's observer would stay on the removed query,
  * whose fetch the removal cancels without a word, and `status` would read
@@ -50,6 +52,8 @@ function forgetSession(queryClient: QueryClient) {
   void queryClient.cancelQueries({ queryKey: AUTH_ME_QUERY_KEY, exact: true });
   queryClient.removeQueries({ predicate: (query) => query.queryHash !== AUTH_ME_QUERY_HASH });
   queryClient.setQueryData(AUTH_ME_QUERY_KEY, null);
+  queryClient.getMutationCache().clear();
+  runSessionEnd();
 }
 
 type StatusWaiter = { wanted: AuthStatus; resolve: () => void };

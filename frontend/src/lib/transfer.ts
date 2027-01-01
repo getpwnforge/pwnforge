@@ -1,5 +1,6 @@
 // src/lib/transfer.ts
 import { ApiError } from "@/lib/api-error";
+import { onSessionEnd } from "@/lib/session-end";
 
 /** How long a file may go without a byte moving. */
 export const STALL_MS = 60_000;
@@ -29,7 +30,7 @@ type Options = Readonly<{
 /**
  * Runs a transfer, and cuts it once nothing moves any more: it fails as
  * `transfer_stalled`. There is no limit on the whole, a large file on a slow
- * line takes many minutes.
+ * line takes many minutes. It does not outlive the session either.
  */
 export function withStallLimit<T>(
   send: (wire: Wire) => Promise<T>,
@@ -45,6 +46,7 @@ export function withStallLimit<T>(
       over = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", giveUp);
+      stayIn();
     };
     const cut = (code: "network" | "transfer_stalled") => {
       finish();
@@ -57,6 +59,7 @@ export function withStallLimit<T>(
       timer = setTimeout(() => cut("transfer_stalled"), moved >= size ? ANSWER_MS : STALL_MS);
     };
 
+    const stayIn = onSessionEnd(giveUp);
     if (signal?.aborted) return giveUp();
     signal?.addEventListener("abort", giveUp);
     watch();

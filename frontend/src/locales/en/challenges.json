@@ -76,5 +76,12 @@
       "draftMeta": "Draft · {{count}} words",
       "lastEdited": "Last edited {{when}} by {{author}}"
     }
+  },
+  "flag": {
+    "reveal": "Reveal the flag",
+    "copied": "Copied",
+    "copyFailed": "The flag could not be copied: select it and copy it by hand",
+    "invisible_one": "This flag holds {{count}} character that does not show. The Copy button takes it along.",
+    "invisible_other": "This flag holds {{count}} characters that do not show. The Copy button takes them along."
   }
 }

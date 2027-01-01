@@ -125,6 +125,8 @@ export type AttachmentResponse = Schemas["AttachmentResponse"];
 export type TagResponse = Schemas["TagResponse"];
 /** The bytes a workspace uses and the most it may. */
 export type StorageResponse = Schemas["StorageResponse"];
+/** The only answer that holds a flag. */
+export type RevealedFlag = Schemas["RevealedFlag"];
 /** Who read a flag, and when. Never the flag. */
 export type FlagRevealResponse = Schemas["FlagRevealResponse"];
 export type FlagRevealPage = Schemas["FlagRevealPage"];

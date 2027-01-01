@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ANSWER_MS, STALL_MS, withStallLimit, type Wire } from "@/lib/transfer";
+import { runSessionEnd } from "@/lib/session-end";
 import { deferred } from "@/test/fake-api";
 
 beforeEach(() => void vi.useFakeTimers());
@@ -90,6 +91,14 @@ describe("a transfer", () => {
     const send = vi.fn();
     await expect(withStallLimit(send, { signal: giveUp.signal })).rejects.toMatchObject({ code: "network" });
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it("ends with the session", async () => {
+    const { wire, seen } = start({ size: 100 });
+    runSessionEnd();
+    await pass(0);
+    expect(seen.outcome).toMatchObject({ code: "network" });
+    expect(wire.signal.aborted).toBe(true);
   });
 
   it("says nothing more once it is over", async () => {
