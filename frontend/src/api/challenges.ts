@@ -196,6 +196,28 @@ export async function setNoteTags(
   return data;
 }
 
+/**
+ * Adds a file, sent as it is. `wire` comes from `withStallLimit`: nothing else
+ * bounds the wait. The queue of `stores/uploads` is the one to call it.
+ */
+export async function uploadAttachment(
+  slug: string,
+  challenge: string,
+  file: File,
+  { signal, onProgress }: Wire,
+): Promise<AttachmentResponse> {
+  const { data } = await api.post<AttachmentResponse>(`${one(slug, challenge)}/attachments`, file, {
+    headers: {
+      "Content-Type": "application/octet-stream",
+      // Half a surrogate pair, which a name on disk may hold, cannot be encoded.
+      "X-Filename": encodeURIComponent(file.name.replace(/\p{Surrogate}/gu, "\uFFFD")),
+    },
+    signal,
+    onUploadProgress: ({ loaded }) => onProgress(loaded),
+  });
+  return data;
+}
+
 /** The bytes of a file. `wire` comes from `withStallLimit`: nothing else bounds the wait. */
 export async function downloadAttachment(
   slug: string,

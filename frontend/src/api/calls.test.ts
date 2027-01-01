@@ -16,6 +16,7 @@ const USER = "01900000-0000-7000-8000-0000000000aa";
 const INV = "01900000-0000-7000-8000-0000000000bb";
 const ID = "01900000-0000-7000-8000-0000000000cc";
 const WIRE = { signal: new AbortController().signal, onProgress: () => undefined };
+const FILE = new File(["MZ"], "chall.exe");
 const AVATAR = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: "image/png" });
 
 /** A call, the route it must hit, the body it must send. */
@@ -106,6 +107,8 @@ const cases: Case[] = [
     `GET /workspaces/${W}/challenges/${C}/attachments/${ID}`, null],
   ["deleteAttachment", () => challenges.deleteAttachment(W, C, ID),
     `DELETE /workspaces/${W}/challenges/${C}/attachments/${ID}`, null],
+  ["uploadAttachment", () => challenges.uploadAttachment(W, C, FILE, WIRE),
+    `POST /workspaces/${W}/challenges/${C}/attachments`, FILE],
   ["createTag", () => tags.createTag(W, "heap"), `POST /workspaces/${W}/tags`, { name: "heap" }],
   ["renameTag", () => tags.renameTag(W, ID, "uaf"), `PATCH /workspaces/${W}/tags/${ID}`, { name: "uaf" }],
   ["deleteTag", () => tags.deleteTag(W, ID), `DELETE /workspaces/${W}/tags/${ID}`, null],
@@ -339,4 +342,28 @@ describe("the API calls", () => {
 
     expect(server.requests[0].body).toBe(AVATAR);
   });
+});
+
+it("sends a file as it is, under a name any header takes", async () => {
+  const seen: Record<string, unknown>[] = [];
+  const progress: number[] = [];
+  fakeApi({
+    [`POST /workspaces/${W}/challenges/${C}/attachments`]: ({ headers, onUploadProgress }) => {
+      onUploadProgress?.({ loaded: 2 } as never);
+      seen.push({ type: headers.get("Content-Type"), name: headers.get("X-Filename") });
+      return { status: 201, data: {} };
+    },
+  });
+  const wire = { ...WIRE, onProgress: (bytes: number) => void progress.push(bytes) };
+  for (const name of ["é \r\nCookie: x/😀.zip", "half \uD83D.zip"]) {
+    const file = new File(["MZ"], "", { type: "application/json" });
+    // Set as a browser may read it from the disk: jsdom mends the one it is given.
+    Object.defineProperty(file, "name", { value: name });
+    await challenges.uploadAttachment(W, C, file, wire);
+  }
+  expect(seen).toEqual([
+    { type: "application/octet-stream", name: "%C3%A9%20%0D%0ACookie%3A%20x%2F%F0%9F%98%80.zip" },
+    { type: "application/octet-stream", name: "half%20%EF%BF%BD.zip" },
+  ]);
+  expect(progress).toEqual([2, 2]);
 });
