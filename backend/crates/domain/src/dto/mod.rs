@@ -2,6 +2,7 @@ pub mod alerts;
 pub mod attachment;
 pub mod auth;
 pub mod challenge;
+pub mod challenge_list;
 pub mod contact;
 pub mod error_responses;
 pub mod flag;
@@ -50,6 +51,7 @@ mod tests {
         super::auth::EmailResendRequest,
         super::challenge::SolveInput,
         super::challenge::SetFlagInput,
+        super::challenge_list::ChallengeSearchInput,
         super::contact::ContactRequest,
         super::flag::RevealedFlag,
         super::invitation::InvitationTokenRequest,

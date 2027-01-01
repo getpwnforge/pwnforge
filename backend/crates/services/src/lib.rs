@@ -9,6 +9,7 @@ pub mod auth_token_service;
 pub mod avatar_service;
 pub mod background;
 pub mod blocked_email_service;
+pub mod challenge_list;
 pub mod challenge_service;
 pub mod config;
 pub mod contact_service;

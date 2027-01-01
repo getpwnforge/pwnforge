@@ -206,6 +206,11 @@ fn actions() -> Vec<Action> {
         Action::new("post", "/challenges", Members, S::CREATED)
             .locks()
             .with(new_challenge, json!({ "name": "", "category": "pwn" })),
+        Action {
+            reads: true,
+            ..Action::new("post", "/challenges/search", Viewers, S::OK)
+        }
+        .with(|_| json!({ "sort": "name" }), json!({ "limit": 101 })),
         Action::new("get", "/challenges/{challenge_slug}", Viewers, S::OK),
         Action::new("patch", "/challenges/{challenge_slug}", Members, S::OK)
             .locks()

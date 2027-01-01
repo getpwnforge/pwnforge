@@ -22,17 +22,26 @@
 //! | Files received, 2.5 MiB each (`transfer_slots::UPLOADS`) | 8 | 20 |
 //! | Files sent, 2.5 MiB each (`transfer_slots::DOWNLOADS`) | 16 | 40 |
 //! | Large texts, 3 MiB each (`transfer_slots::LARGE_TEXTS`) | 8 | 24 |
+//! | Answers their client reads slowly, 0.5 MiB each | 89 | 45 |
+//! | The admin CLI, which runs in the same container and hashes once | 1 | 20 |
 //!
-//! That is 435 MiB. The rest is for the other connections and the admin CLI,
-//! which runs in the same container and hashes once. A second render does not
-//! fit in it.
+//! That is 500 MiB. A second render does not fit in the rest.
 //!
-//! One thing has no slot: an answer whose client reads it slowly. A list of
-//! 200 notes, each with the longest excerpt and tags, is about 0.8 MiB, and
-//! 125 of those took 106 MiB. Added to the table, that is more than the limit.
-//! What keeps it under in practice is that few of these reach their size at
-//! once: with every kind of work above at the same time, but avatars of an
-//! ordinary size, the most measured is 221 MiB.
+//! The answers have no slot. What bounds them is the connections nginx has: 256,
+//! two for each request it passes on, so 125 clients at most. The files, the
+//! large texts and the avatar bodies hold 36 of them when all their slots are
+//! taken, which leaves 89.
+//!
+//! The largest answers are the lists, and each has its size: 100 challenges are
+//! 0.5 MiB with the longest names and every tag they may carry, 50 notes 0.3.
+//! `domain::dto::challenge_list` has a test on the first. A list that no page
+//! and no quota bounds has no place in this table: today, the members of a team
+//! reach 0.5 MiB at some 1,800 people, and the workspaces of an account at
+//! 1,400.
+//!
+//! An answer being put together holds the rows it is made of, then its JSON.
+//! It holds both only while it is serialised, which as many requests do at once
+//! as there are cores.
 //!
 //! What a file takes is mostly the kernel's buffers of its two connections, to
 //! the client and to the store. The `sysctls` of `docker-compose.yml` keep them

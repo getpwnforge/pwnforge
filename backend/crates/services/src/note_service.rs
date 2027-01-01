@@ -137,20 +137,17 @@ fn body_of(raw: String) -> Result<String, NoteError> {
 /// How many notes each of `challenges` has, in one query however many they
 /// are; one that has none is absent, and reads as 0.
 ///
-/// Checks no access, which is why it takes challenges and not ids: whoever
-/// holds one has read it through an operation that does.
+/// Checks no access: whoever asks has read these challenges through an
+/// operation that does.
 pub async fn count_notes<C: ConnectionTrait>(
     conn: &C,
-    challenges: &[challenges::Model],
+    challenges: &[Uuid],
 ) -> Result<HashMap<Uuid, u64>, DbErr> {
     let counts: Vec<(Uuid, i64)> = challenge_notes::Entity::find()
         .select_only()
         .column(challenge_notes::Column::ChallengeId)
         .column_as(challenge_notes::Column::Id.count(), "count")
-        .filter(
-            challenge_notes::Column::ChallengeId
-                .is_in(challenges.iter().map(|challenge| challenge.id)),
-        )
+        .filter(challenge_notes::Column::ChallengeId.is_in(challenges.iter().copied()))
         .group_by(challenge_notes::Column::ChallengeId)
         .into_tuple()
         .all(conn)

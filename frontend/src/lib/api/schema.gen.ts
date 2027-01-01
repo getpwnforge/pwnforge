@@ -863,6 +863,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{slug}/challenges/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Lists the challenges of a workspace: filtered, sorted, a page at a time.
+         * @description A POST that only reads, so that what is looked for stays out of URLs, and of
+         *     the logs that keep them.
+         */
+        post: operations["search_challenges"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{slug}/challenges/{challenge_slug}": {
         parameters: {
             query?: never;
@@ -1396,6 +1417,23 @@ export interface components {
             /** Format: uuid */
             user_id: string;
         };
+        /** @description How many challenges of a workspace are in each status. */
+        ChallengeCounts: {
+            /** Format: int64 */
+            blocked: number;
+            /** Format: int64 */
+            in_progress: number;
+            /** Format: int64 */
+            solved: number;
+            /** Format: int64 */
+            todo: number;
+        };
+        ChallengePage: {
+            counts?: components["schemas"]["ChallengeCounts"] | null;
+            items: components["schemas"]["ChallengeSummary"][];
+            /** @description Asks for the page that follows; `null` on the last one. */
+            next_cursor?: string | null;
+        };
         /**
          * @description One challenge as every operation returns it.
          *
@@ -1459,11 +1497,95 @@ export interface components {
             updated_at: string;
         };
         /**
+         * @description What to list of a workspace's challenges. Every field may be left out, and
+         *     an empty list filters nothing. What names nothing here, a tag of another
+         *     workspace included, matches nothing, without a word on whether it exists.
+         *
+         *     A body rather than parameters: a URL ends up in the logs of every proxy on
+         *     the way.
+         */
+        ChallengeSearchInput: {
+            /**
+             * @description `me`, `none` for the challenges with no visible assignee, or the id of
+             *     a member.
+             */
+            assignee?: string | null;
+            /** @description Category slugs: any of them, whatever the case. */
+            categories?: string[];
+            /**
+             * @description `next_cursor` of the page before, asked for with the same sort and
+             *     order (422 `invalid_cursor` otherwise).
+             */
+            cursor?: string | null;
+            /** @description Any of them; `none` for the challenges without one. */
+            difficulties?: components["schemas"]["DifficultyFilter"][];
+            /**
+             * Format: int64
+             * @description How many to a page: 50 when absent.
+             */
+            limit?: number;
+            /** @description `desc` when absent, whatever the sort. */
+            order?: components["schemas"]["SortOrder"];
+            /** @description `created_at` when absent. */
+            sort?: components["schemas"]["ChallengeSort"];
+            /** @description Any of them. */
+            statuses?: components["schemas"]["ChallengeStatus"][];
+            /** @description Tags the challenge must carry, all of them. */
+            tag_ids?: string[];
+        };
+        /** @enum {string} */
+        ChallengeSort: "created_at" | "updated_at" | "name" | "points" | "difficulty";
+        /**
          * @description Where a challenge stands. `solved` is reached only by solving it, which
          *     records who and when; see `OpenStatus` for the others.
          * @enum {string}
          */
         ChallengeStatus: "todo" | "in_progress" | "solved" | "blocked";
+        /**
+         * @description A challenge as a list shows it: `ChallengeResponse` without its
+         *     `description`, `connection_info` and `external_url`, and with the first of
+         *     its assignees only.
+         */
+        ChallengeSummary: {
+            /** Format: int64 */
+            assignee_count: number;
+            /**
+             * @description The first five, in the order they were assigned. Whoever lost their
+             *     access is neither here nor in the count.
+             */
+            assignees: components["schemas"]["ChallengeAssignee"][];
+            /** Format: int64 */
+            attachment_count: number;
+            category: string;
+            /** Format: date-time */
+            created_at: string;
+            created_by?: components["schemas"]["Person"] | null;
+            difficulty?: components["schemas"]["Difficulty"] | null;
+            has_flag: boolean;
+            /** Format: uuid */
+            id: string;
+            /** @description Solved at or after the end of the workspace's event. */
+            is_upsolve: boolean;
+            name: string;
+            /** Format: int64 */
+            note_count: number;
+            /** Format: int32 */
+            points: number;
+            slug: string;
+            /** Format: date-time */
+            solved_at?: string | null;
+            solved_by?: components["schemas"]["Person"] | null;
+            status: components["schemas"]["ChallengeStatus"];
+            /** @description By slug. */
+            tags: components["schemas"]["TagResponse"][];
+            /**
+             * Format: int64
+             * @description Whole seconds from creation to solve; see `ChallengeResponse`.
+             */
+            time_to_solve_secs?: number | null;
+            /** Format: date-time */
+            updated_at: string;
+        };
         ChangeMemberRoleRequest: {
             role: components["schemas"]["TeamRole"];
         };
@@ -1612,6 +1734,11 @@ export interface components {
         CreatedTeamInvitation: components["schemas"]["TeamLinkResponse"] | components["schemas"]["TeamInvitationResponse"];
         /** @enum {string} */
         Difficulty: "easy" | "medium" | "hard" | "insane";
+        /**
+         * @description A difficulty to look for, or the lack of one.
+         * @enum {string}
+         */
+        DifficultyFilter: "easy" | "medium" | "hard" | "insane" | "none";
         /**
          * @description One person with access to a workspace, with the role that applies there
          *     once team inheritance and workspace overrides are resolved. Excluded
@@ -2071,6 +2198,8 @@ export interface components {
             /** @description At most 512 characters, once its edges are trimmed. */
             flag?: string | null;
         };
+        /** @enum {string} */
+        SortOrder: "asc" | "desc";
         /** @description The space the files of a workspace take, out of what it may have. */
         StorageResponse: {
             /** Format: int64 */
@@ -5957,6 +6086,87 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+        };
+    };
+    search_challenges: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChallengeSearchInput"];
+            };
+        };
+        responses: {
+            /** @description A page of challenges, and how many are in each status with the first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChallengePage"];
+                };
+            };
+            /** @description malformed_json or invalid_body: the body is not JSON, or could not be read */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description Workspace not found, or no access to it */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description body_too_large: over 64 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description unsupported_media_type: Content-Type is not application/json */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimpleErrorResponse"];
+                };
+            };
+            /** @description invalid_body; validation_failed: a filter over its bound; invalid_cursor: not one of this sort and order */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnprocessableErrorResponse"];
                 };
             };
         };

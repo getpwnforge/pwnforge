@@ -678,6 +678,7 @@ fn challenge_response(err: ChallengeError) -> Response {
             (StatusCode::UNPROCESSABLE_ENTITY, "invalid_external_url")
         }
         ChallengeError::UnknownCategory => (StatusCode::UNPROCESSABLE_ENTITY, "unknown_category"),
+        ChallengeError::InvalidCursor(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_cursor"),
         ChallengeError::QuotaReached => {
             (StatusCode::UNPROCESSABLE_ENTITY, "challenge_quota_reached")
         }
@@ -1367,6 +1368,11 @@ mod tests {
             (RevealError::FlagNotSet.into(), 404, "flag_not_set"),
             (
                 RevealError::InvalidCursor(InvalidCursor).into(),
+                422,
+                "invalid_cursor",
+            ),
+            (
+                ChallengeError::InvalidCursor(InvalidCursor).into(),
                 422,
                 "invalid_cursor",
             ),

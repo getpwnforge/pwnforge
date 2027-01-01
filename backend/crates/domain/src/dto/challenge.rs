@@ -361,7 +361,10 @@ impl ChallengeResponse {
 /// `date_part('epoch', solved_at - created_at)::bigint`, as the generated
 /// column computes it: a cast from `double precision` rounds half to even
 /// (0.5 s is 0, 1.5 s and 2.5 s are 2). `None` when the result is negative.
-fn time_to_solve_secs(created_at: DateTime<Utc>, solved_at: DateTime<Utc>) -> Option<i64> {
+pub(super) fn time_to_solve_secs(
+    created_at: DateTime<Utc>,
+    solved_at: DateTime<Utc>,
+) -> Option<i64> {
     let micros = (solved_at - created_at).num_microseconds()?;
     let secs = (micros as f64 / 1_000_000.0).round_ties_even() as i64;
     (secs >= 0).then_some(secs)
@@ -369,7 +372,7 @@ fn time_to_solve_secs(created_at: DateTime<Utc>, solved_at: DateTime<Utc>) -> Op
 
 /// The event's window is half open: the lock and the upsolve both start at
 /// `ends_at` itself. No `ends_at`, no upsolve.
-fn is_upsolve(solved_at: Option<DateTime<Utc>>, ends_at: Option<DateTime<Utc>>) -> bool {
+pub(super) fn is_upsolve(solved_at: Option<DateTime<Utc>>, ends_at: Option<DateTime<Utc>>) -> bool {
     matches!((solved_at, ends_at), (Some(solved), Some(end)) if solved >= end)
 }
 

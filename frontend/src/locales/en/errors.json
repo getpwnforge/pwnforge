@@ -128,6 +128,7 @@
   "field": {
     "invalid": "This value is not valid",
     "length": "Too short or too long",
+    "range": "Too small or too large",
     "email": "Invalid email address",
     "regex": "Invalid format",
     "uuid": "Invalid identifier",

@@ -568,6 +568,12 @@ mod tests {
                 &json!({ "name": "Baby heap", "category": "pwn" }),
                 CHALLENGE_BODY_BYTES,
             ),
+            (
+                "POST",
+                format!("{}/search", w.challenges()),
+                &json!({}),
+                64 * 1024,
+            ),
             ("PATCH", challenge.clone(), &json!({}), CHALLENGE_BODY_BYTES),
             ("PATCH", format!("{challenge}/tags"), &tags, 64 * 1024),
             ("POST", format!("{challenge}/solve"), &json!({}), 64 * 1024),

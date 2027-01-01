@@ -4240,6 +4240,114 @@
         ]
       }
     },
+    "/api/v1/workspaces/{slug}/challenges/search": {
+      "post": {
+        "tags": [
+          "Challenges"
+        ],
+        "summary": "Lists the challenges of a workspace: filtered, sorted, a page at a time.",
+        "description": "A POST that only reads, so that what is looked for stays out of URLs, and of\nthe logs that keep them.",
+        "operationId": "search_challenges",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChallengeSearchInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "A page of challenges, and how many are in each status with the first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChallengePage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "malformed_json or invalid_body: the body is not JSON, or could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found, or no access to it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body_too_large: over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "unsupported_media_type: Content-Type is not application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_body; validation_failed: a filter over its bound; invalid_cursor: not one of this sort and order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "access_token": []
+          }
+        ]
+      }
+    },
     "/api/v1/workspaces/{slug}/challenges/{challenge_slug}": {
       "get": {
         "tags": [
@@ -8748,6 +8856,70 @@
           }
         }
       },
+      "ChallengeCounts": {
+        "type": "object",
+        "description": "How many challenges of a workspace are in each status.",
+        "required": [
+          "todo",
+          "in_progress",
+          "solved",
+          "blocked"
+        ],
+        "properties": {
+          "blocked": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "in_progress": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "solved": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "todo": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "ChallengePage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "counts": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ChallengeCounts",
+                "description": "Over the whole workspace, whatever the filters. With the first page\nonly, `null` on the others."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChallengeSummary"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Asks for the page that follows; `null` on the last one."
+          }
+        }
+      },
       "ChallengeResponse": {
         "type": "object",
         "description": "One challenge as every operation returns it.\n\nNever carries the flag, encrypted or not: `try_from_model` destructures\nthe row field by field and keeps only whether there is one.",
@@ -8897,6 +9069,80 @@
           }
         }
       },
+      "ChallengeSearchInput": {
+        "type": "object",
+        "description": "What to list of a workspace's challenges. Every field may be left out, and\nan empty list filters nothing. What names nothing here, a tag of another\nworkspace included, matches nothing, without a word on whether it exists.\n\nA body rather than parameters: a URL ends up in the logs of every proxy on\nthe way.",
+        "properties": {
+          "assignee": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`me`, `none` for the challenges with no visible assignee, or the id of\na member."
+          },
+          "categories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Category slugs: any of them, whatever the case."
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`next_cursor` of the page before, asked for with the same sort and\norder (422 `invalid_cursor` otherwise)."
+          },
+          "difficulties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DifficultyFilter"
+            },
+            "description": "Any of them; `none` for the challenges without one."
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many to a page: 50 when absent.",
+            "minimum": 0
+          },
+          "order": {
+            "$ref": "#/components/schemas/SortOrder",
+            "description": "`desc` when absent, whatever the sort."
+          },
+          "sort": {
+            "$ref": "#/components/schemas/ChallengeSort",
+            "description": "`created_at` when absent."
+          },
+          "statuses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChallengeStatus"
+            },
+            "description": "Any of them."
+          },
+          "tag_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Tags the challenge must carry, all of them."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChallengeSort": {
+        "type": "string",
+        "enum": [
+          "created_at",
+          "updated_at",
+          "name",
+          "points",
+          "difficulty"
+        ]
+      },
       "ChallengeStatus": {
         "type": "string",
         "description": "Where a challenge stands. `solved` is reached only by solving it, which\nrecords who and when; see `OpenStatus` for the others.",
@@ -8906,6 +9152,140 @@
           "solved",
           "blocked"
         ]
+      },
+      "ChallengeSummary": {
+        "type": "object",
+        "description": "A challenge as a list shows it: `ChallengeResponse` without its\n`description`, `connection_info` and `external_url`, and with the first of\nits assignees only.",
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "category",
+          "points",
+          "status",
+          "is_upsolve",
+          "has_flag",
+          "assignees",
+          "assignee_count",
+          "tags",
+          "note_count",
+          "attachment_count",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "assignee_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "assignees": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChallengeAssignee"
+            },
+            "description": "The first five, in the order they were assigned. Whoever lost their\naccess is neither here nor in the count."
+          },
+          "attachment_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "category": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Person",
+                "description": "`null` once the creator's account is gone."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "difficulty": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Difficulty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "has_flag": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_upsolve": {
+            "type": "boolean",
+            "description": "Solved at or after the end of the workspace's event."
+          },
+          "name": {
+            "type": "string"
+          },
+          "note_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "points": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "solved_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "solved_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Person",
+                "description": "`null` until solved, and once the solver's account is gone."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ChallengeStatus"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TagResponse"
+            },
+            "description": "By slug."
+          },
+          "time_to_solve_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Whole seconds from creation to solve; see `ChallengeResponse`."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       },
       "ChangeMemberRoleRequest": {
         "type": "object",
@@ -9219,6 +9599,17 @@
           "medium",
           "hard",
           "insane"
+        ]
+      },
+      "DifficultyFilter": {
+        "type": "string",
+        "description": "A difficulty to look for, or the lack of one.",
+        "enum": [
+          "easy",
+          "medium",
+          "hard",
+          "insane",
+          "none"
         ]
       },
       "EffectiveMember": {
@@ -10297,6 +10688,13 @@
           }
         },
         "additionalProperties": false
+      },
+      "SortOrder": {
+        "type": "string",
+        "enum": [
+          "asc",
+          "desc"
+        ]
       },
       "StorageResponse": {
         "type": "object",

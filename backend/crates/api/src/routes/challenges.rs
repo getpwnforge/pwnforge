@@ -1,8 +1,9 @@
 // backend/crates/api/src/routes/challenges.rs
 //
-// None of these handlers calls `validate()`: the services check every bound,
+// No handler that writes calls `validate()`: the services check every bound,
 // after the state of the workspace. A 422 for what the body holds would
-// otherwise come before the 409 of an archived one.
+// otherwise come before the 409 of an archived one. The list only reads, which
+// an archive does not refuse.
 
 use axum::{
     Json, Router,
@@ -19,9 +20,11 @@ use crate::{error::AppError, state::AppState};
 use domain::dto::challenge::{
     CategoryResponse, ChallengeResponse, CreateChallengeInput, SetStatusInput, UpdateChallengeInput,
 };
+use domain::dto::challenge_list::{ChallengePage, ChallengeSearchInput};
 use domain::dto::error_responses::{SimpleErrorResponse, UnprocessableErrorResponse};
 use domain::dto::tag::SetTagsInput;
-use services::{challenge_service, rate_limit_service};
+use services::{challenge_list, challenge_service, rate_limit_service};
+use validator::Validate;
 
 /// Who may do what beyond the role in the signature, the creator of a
 /// challenge among others, is for the service to say, under its locks.
@@ -31,6 +34,11 @@ pub fn router() -> Router<AppState> {
         .route(
             "/workspaces/{slug}/challenges",
             post(create_challenge).layer(DefaultBodyLimit::max(CHALLENGE_BODY_BYTES)),
+        )
+        // `search` is a reserved slug: no challenge has it.
+        .route(
+            "/workspaces/{slug}/challenges/search",
+            post(search_challenges),
         )
         .route(
             "/workspaces/{slug}/challenges/{challenge_slug}",
@@ -110,6 +118,41 @@ async fn create_challenge(
         challenge_service::create_challenge(&state.db, member.workspace.id, member.user_id, input)
             .await?;
     Ok((StatusCode::CREATED, Json(challenge)))
+}
+
+/// Lists the challenges of a workspace: filtered, sorted, a page at a time.
+///
+/// A POST that only reads, so that what is looked for stays out of URLs, and of
+/// the logs that keep them.
+#[utoipa::path(
+    post,
+    path = "/api/v1/workspaces/{slug}/challenges/search",
+    tag = "Challenges",
+    params(
+        ("slug" = String, Path, description = "Workspace slug"),
+    ),
+    request_body = ChallengeSearchInput,
+    security(("access_token" = [])),
+    responses(
+        (status = 200, description = "A page of challenges, and how many are in each status with the first", body = ChallengePage),
+        (status = 400, description = "malformed_json or invalid_body: the body is not JSON, or could not be read", body = SimpleErrorResponse),
+        (status = 401, description = "Unauthorized", body = SimpleErrorResponse),
+        (status = 404, description = "Workspace not found, or no access to it", body = SimpleErrorResponse),
+        (status = 413, description = "body_too_large: over 64 KiB", body = SimpleErrorResponse),
+        (status = 415, description = "unsupported_media_type: Content-Type is not application/json", body = SimpleErrorResponse),
+        (status = 422, description = "invalid_body; validation_failed: a filter over its bound; invalid_cursor: not one of this sort and order", body = UnprocessableErrorResponse),
+    )
+)]
+async fn search_challenges(
+    State(state): State<AppState>,
+    member: WorkspaceMember<role::Reading<role::Viewer>>,
+    JsonBody(input): JsonBody<ChallengeSearchInput>,
+) -> Result<Json<ChallengePage>, AppError> {
+    input.validate()?;
+    let page =
+        challenge_list::search_challenges(&state.db, member.workspace.id, member.user_id, &input)
+            .await?;
+    Ok(Json(page))
 }
 
 #[utoipa::path(
@@ -616,6 +659,108 @@ mod tests {
             assert_eq!(answer, json!({ "error": code }), "{method} {uri}");
         }
         assert_eq!(w.count(&db).await, 1);
+    }
+
+    /// The list over HTTP: what a page holds, the way to the next one, and the
+    /// reason of each refusal. A tag or a person of elsewhere is no error.
+    #[tokio::test]
+    async fn the_list_answers_a_page_or_a_reason() {
+        let db = db().await;
+        let app = app(&db).await;
+        let w = world(&db).await;
+        let [first, second] = [
+            create_challenge(&db, w.workspace.id).await,
+            create_challenge(&db, w.workspace.id).await,
+        ];
+        let uri = format!("{}/search", w.path());
+        let ask =
+            async |body: Value| request_as(&app, "POST", &uri, Some(w.viewer), Some(body)).await;
+
+        let (status, page) = ask(json!({ "sort": "name", "order": "asc", "limit": 1 })).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let (_, whole) = ask(json!({ "sort": "name", "order": "asc" })).await;
+        assert_eq!(whole["next_cursor"], Value::Null);
+        assert_eq!(whole["items"].as_array().map(Vec::len), Some(2));
+        assert_eq!(page["items"], json!([whole["items"][0]]));
+        assert_eq!(
+            page["counts"],
+            json!({ "todo": 2, "in_progress": 0, "solved": 0, "blocked": 0 })
+        );
+        let (_, next) = ask(json!({
+            "sort": "name", "order": "asc", "limit": 1, "cursor": page["next_cursor"],
+        }))
+        .await;
+        assert_eq!(next["items"], json!([whole["items"][1]]));
+        assert_eq!(
+            (&next["counts"], &next["next_cursor"]),
+            (&Value::Null, &Value::Null)
+        );
+        let shown = whole["items"][0].as_object().expect("an item");
+        for left_out in ["description", "connection_info", "external_url"] {
+            assert!(!shown.contains_key(left_out), "{left_out}");
+        }
+        let mut slugs = [&first.slug, &second.slug];
+        slugs.sort_by_key(|slug| **slug != whole["items"][0]["slug"]);
+        assert_eq!(
+            slugs.map(|slug| json!(slug)),
+            [0, 1].map(|n| whole["items"][n]["slug"].clone())
+        );
+
+        let many = |count: usize| vec![Uuid::now_v7(); count];
+        for nothing in [
+            json!({ "tag_ids": many(10) }),
+            json!({ "assignee": Uuid::now_v7() }),
+            json!({ "categories": vec!["x"; 50] }),
+        ] {
+            let (status, page) = ask(nothing).await;
+            assert_eq!((status, &page["items"]), (StatusCode::OK, &json!([])));
+        }
+
+        for (body, field, code) in [
+            (json!({ "limit": 0 }), "limit", "range"),
+            (json!({ "limit": 101 }), "limit", "range"),
+            (json!({ "tag_ids": many(11) }), "tag_ids", "length"),
+            (
+                json!({ "categories": vec!["x"; 51] }),
+                "categories",
+                "length",
+            ),
+            (
+                json!({ "categories": ["a\u{0}"] }),
+                "categories",
+                "nul_character",
+            ),
+            (
+                json!({ "statuses": vec!["todo"; 11] }),
+                "statuses",
+                "length",
+            ),
+            (
+                json!({ "difficulties": vec!["none"; 11] }),
+                "difficulties",
+                "length",
+            ),
+        ] {
+            let (status, answer) = ask(body).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{field}");
+            assert_eq!(
+                answer,
+                json!({ "error": "validation_failed", "fields": { field: [code] } })
+            );
+        }
+        for (body, code) in [
+            (json!({ "cursor": "x" }), "invalid_cursor"),
+            (json!({ "cursor": page["next_cursor"] }), "invalid_cursor"),
+            (json!({ "statuses": ["done"] }), "invalid_body"),
+            (json!({ "assignee": "someone" }), "invalid_body"),
+            (json!({ "sort": "slug" }), "invalid_body"),
+            // A filter with a typo is refused, not dropped.
+            (json!({ "category": ["pwn"] }), "invalid_body"),
+        ] {
+            let (status, answer) = ask(body).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{code}");
+            assert_eq!(answer, json!({ "error": code }));
+        }
     }
 
     /// What belongs to another workspace, one the caller is in included, is

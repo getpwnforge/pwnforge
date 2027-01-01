@@ -207,10 +207,11 @@ expect "it is passed on as it comes" "answered" "$(post early "$FILES" $((40 * M
 # The control of the line above.
 expect "an avatar is not" "nothing" "$(post early /api/v1/avatars/me $((4 * MIB)))"
 CHALLENGES=/api/v1/workspaces/w/challenges
-for path in /api/v1/x "$FILES/x" "$FILES/" /api/v1/workspaces/w/attachments \
+for path in /api/v1/x "$CHALLENGES/search" "$FILES/x" "$FILES/" /api/v1/workspaces/w/attachments \
     "$CHALLENGES/" "$CHALLENGES/c-1/" "$CHALLENGES/c-1/flag" "$CHALLENGES/c-1/tags" \
     "$CHALLENGES/c-1/notes/" "$CHALLENGES/c-1/notes/n/tags" /api/v1/workspaces/w/tags; do
     expect "the rest keeps its 64 KiB: $path" "413" "$(post post "$path" 65537)"
+    expect "not one byte less" "200 65536 0" "$(post post "$path" 65536)"
 done
 while read -r path size; do
     expect "a text of $((size / 1024)) KiB goes through: $path" \
@@ -227,6 +228,7 @@ while read -r path size; do
 done <<EOF
 $CHALLENGES 262144
 $CHALLENGES/c-1 262144
+$CHALLENGES/search-1 262144
 $CHALLENGES/c-1/notes 655360
 $CHALLENGES/c-1/notes/n 655360
 EOF

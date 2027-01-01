@@ -435,18 +435,18 @@ impl Upload {
 /// are; one that has none is absent, and reads as 0. Uploads in progress are
 /// not counted.
 ///
-/// Checks no access, which is why it takes challenges and not ids: whoever
-/// holds one has read it through an operation that does.
+/// Checks no access: whoever asks has read these challenges through an
+/// operation that does.
 pub async fn count_attachments<C: ConnectionTrait>(
     conn: &C,
-    challenges: &[challenges::Model],
+    challenges: &[Uuid],
 ) -> Result<HashMap<Uuid, u64>, DbErr> {
     use challenge_attachments::Column;
     let counts: Vec<(Uuid, i64)> = challenge_attachments::Entity::find()
         .select_only()
         .column(Column::ChallengeId)
         .column_as(Column::Id.count(), "count")
-        .filter(Column::ChallengeId.is_in(challenges.iter().map(|challenge| challenge.id)))
+        .filter(Column::ChallengeId.is_in(challenges.iter().copied()))
         .group_by(Column::ChallengeId)
         .into_tuple()
         .all(conn)

@@ -842,6 +842,7 @@ async fn a_challenge_says_how_many_notes_and_files_it_has() {
         .await
         .expect("readable");
     assert_eq!(page.len(), 3);
+    let page: Vec<Uuid> = page.iter().map(|challenge| challenge.id).collect();
     let counts = note_service::count_notes(&db, &page)
         .await
         .expect("counted");

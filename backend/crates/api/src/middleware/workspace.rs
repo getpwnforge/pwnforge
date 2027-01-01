@@ -58,7 +58,8 @@ pub mod role {
 
     /// A read sent as a POST: one no page may trigger with a link, or whose
     /// parameters have no place in a URL, and so in the access logs. It does
-    /// not count as a write, so it needs a limit of its own. An archived
+    /// not count as a write, so it needs a limit of its own, unless it costs no
+    /// more than the lists read with a GET, which have none. An archived
     /// workspace lets it through like any read: only the writes of the services
     /// look at that.
     pub struct Reading<R>(std::marker::PhantomData<R>);

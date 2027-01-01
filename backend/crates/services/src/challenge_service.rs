@@ -66,6 +66,7 @@ use crate::attachment_service;
 use crate::flag_cipher::{CipherError, FlagKeys};
 use crate::note_service;
 use crate::object_purge_service::{self, ObjectsToPurge};
+use crate::page_cursor::InvalidCursor;
 use crate::people;
 use crate::quotas::{MAX_CHALLENGES_PER_WORKSPACE, MAX_TAGS_PER_CHALLENGE};
 use crate::storage_service::ObjectStore;
@@ -182,6 +183,10 @@ pub enum ChallengeError {
     /// 422.
     #[error("unknown category")]
     UnknownCategory,
+
+    /// 422, as `invalid_cursor`.
+    #[error(transparent)]
+    InvalidCursor(#[from] InvalidCursor),
 
     /// 422, as `challenge_quota_reached`.
     #[error("the workspace has as many challenges as it may")]
@@ -412,7 +417,7 @@ async fn load_relations<C: ConnectionTrait>(
     workspace: &workspaces::Model,
     challenge: &challenges::Model,
 ) -> Result<Relations, ChallengeError> {
-    let one = std::slice::from_ref(challenge);
+    let one = &[challenge.id];
     let notes = note_service::count_notes(conn, one).await?;
     let attachments = attachment_service::count_attachments(conn, one).await?;
     Ok(Relations {
