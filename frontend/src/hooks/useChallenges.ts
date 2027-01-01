@@ -27,6 +27,7 @@ import type {
 import { hasText, toSearchInput, type ChallengeFilters } from "@/lib/challenge-filters";
 import { nextCursor, uniqueById, type Cursor } from "@/lib/pages";
 import { retryUnlessNotFound } from "@/lib/query-client";
+import { SearchDropped, searchGate, type SearchOrigin } from "@/lib/search-gate";
 
 /** The pages loaded so far, as one list. */
 export type ChallengeList = Readonly<{
@@ -43,17 +44,33 @@ const toList = ({ pages }: InfiniteData<ChallengePage, Cursor>): ChallengeList =
   categoryCounts: pages[0]?.category_counts ?? [],
 });
 
+/** A search another one replaced is sent again, if its list is still on screen. */
+const retrySearch = (failures: number, error: Error) =>
+  error instanceof SearchDropped ? failures < 3 : retryUnlessNotFound(failures, error);
+
 /**
  * The challenges of a workspace, for the table as for the board: `groupByStatus`
  * splits the same list. While other filters load, the list on screen stays and
  * `isPlaceholderData` is true.
+ *
+ * With a text, the request waits for its turn in `searchGate`. Say `palette`
+ * as `origin` for a second place where a text is typed. Without one, it leaves
+ * at once: the API counts only the searches with a text.
  */
-export function useChallenges(slug: string | undefined, filters: ChallengeFilters) {
+export function useChallenges(
+  slug: string | undefined,
+  filters: ChallengeFilters,
+  { origin = "list" }: { origin?: SearchOrigin } = {},
+) {
   return useInfiniteQuery({
     queryKey: challengeKeys.list(slug ?? "", filters),
     queryFn: slug
-      ? ({ pageParam, signal }: { pageParam: Cursor; signal: AbortSignal }) =>
-          searchChallenges(slug, toSearchInput(filters, pageParam), signal)
+      ? ({ pageParam, signal }: { pageParam: Cursor; signal: AbortSignal }) => {
+          const body = toSearchInput(filters, pageParam);
+          return hasText(filters)
+            ? searchGate.run(origin, (wire) => searchChallenges(slug, body, wire), signal)
+            : searchChallenges(slug, body, signal);
+        }
       : skipToken,
     initialPageParam: null as Cursor,
     getNextPageParam: nextCursor,
@@ -65,7 +82,7 @@ export function useChallenges(slug: string | undefined, filters: ChallengeFilter
         : undefined,
     // A search is counted: 60 a minute. Coming back to the tab is not one.
     refetchOnWindowFocus: !hasText(filters),
-    retry: retryUnlessNotFound,
+    retry: retrySearch,
   });
 }
 

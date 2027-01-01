@@ -6,6 +6,7 @@ import type * as Zustand from "zustand";
 
 import i18n from "@/lib/i18n";
 import { queryClient } from "@/lib/query-client";
+import { searchGate } from "@/lib/search-gate";
 
 // How long findBy* and waitFor wait before giving up. They return as soon as
 // they succeed, so this only decides how slow a machine may be: a page's first
@@ -62,13 +63,15 @@ beforeAll(async () => {
 });
 
 // What one test leaves behind must not reach the next: the rendered tree, the
-// stores, the shared query cache, both storages and the address bar.
+// stores, the shared query cache, the turns of the searches, both storages and
+// the address bar.
 afterEach(() => {
   cleanup();
   act(() => {
     for (const reset of storeResets) reset();
   });
   queryClient.clear();
+  searchGate.reset();
   localStorage.clear();
   sessionStorage.clear();
   window.history.replaceState(null, "", "/");

@@ -117,6 +117,8 @@ describe("useChallenges", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true), { timeout: 3_000 });
     comeBack();
     await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    // Not even one that would wait for its turn.
+    expect(client.isFetching()).toBe(0);
     expect(server.count(SEARCH)).toBe(1);
 
     rerender({ filters: NO_FILTERS });
