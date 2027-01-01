@@ -123,6 +123,9 @@
     "permission": "Permission",
     "permissions": "Permissions"
   },
+  "markdown": {
+    "plain": "This text is too complex to be formatted, so it is shown as it was written."
+  },
   "roles": {
     "owner": "Owner",
     "captain": "Captain",
