@@ -4,7 +4,8 @@ const cleanups = new Set<() => void>();
 let session = 0;
 
 /**
- * Runs `cleanup` when the session ends: signed out, or refused by the server.
+ * Runs `cleanup` when the session ends: signed out, refused by the server, or
+ * replaced by that of another account, signed in from another tab.
  * For what an account leaves outside the query cache, which the next one to
  * sign in from this tab must not find. Returns what takes it back.
  */
@@ -19,7 +20,7 @@ export function sameSession(): () => boolean {
   return () => session === started;
 }
 
-/** For `forgetSession` alone. One cleanup that fails does not keep the others from running. */
+/** For `AuthProvider` alone. One cleanup that fails does not keep the others from running. */
 export function runSessionEnd(): void {
   session += 1;
   for (const cleanup of [...cleanups]) {

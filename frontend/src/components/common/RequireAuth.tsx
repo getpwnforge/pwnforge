@@ -1,4 +1,5 @@
 // src/components/common/RequireAuth.tsx
+import { Fragment } from "react";
 import { Navigate, Outlet, useLocation } from "react-router";
 
 import { PageLoader } from "@/components/common/PageLoader";
@@ -17,7 +18,7 @@ import { ROUTES } from "@/lib/routes";
  * this component redirects on the next render.
  */
 export function RequireAuth() {
-  const { status } = useAuth();
+  const { status, user } = useAuth();
   const location = useLocation();
 
   // Unavailable too: signed in or not is unknown, so no redirect. The
@@ -36,5 +37,11 @@ export function RequireAuth() {
     return <Navigate to={`${ROUTES.login}?from=${encodeURIComponent(from)}`} replace />;
   }
 
-  return <Outlet />;
+  // Another account gets pages of its own: what the one before typed, opened or
+  // selected in them goes, as it does when signing out.
+  return (
+    <Fragment key={user?.id}>
+      <Outlet />
+    </Fragment>
+  );
 }

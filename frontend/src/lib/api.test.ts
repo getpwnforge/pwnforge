@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api, endSession, setSessionResumedHandler, setUnauthenticatedHandler } from "@/lib/api";
 import { noteRefreshed, resetRefreshPause } from "@/lib/refresh-pause";
+import { runSessionEnd } from "@/lib/session-end";
 import { deferred, fakeApi, type FakeReply } from "@/test/fake-api";
 
 beforeEach(resetRefreshPause);
@@ -82,6 +83,20 @@ describe("endSession", () => {
     // The refresh did succeed, but for the session that just ended.
     expect(await waiting).toMatchObject({ status: 401 });
     expect(server.count("GET /challenges")).toBe(1);
+  });
+
+  it("does not replay a write once another account has taken the place of its own", async () => {
+    const refresh = deferred<FakeReply>();
+    const server = fakeApi({
+      "PATCH /notes": expiredOnce(),
+      "POST /auth/refresh": () => refresh.promise,
+    });
+    const waiting = api.patch("/notes").catch((error: unknown) => error);
+    await vi.waitFor(() => expect(server.count("POST /auth/refresh")).toBe(1));
+    runSessionEnd();
+    refresh.resolve({ status: 204 });
+    expect(await waiting).toMatchObject({ status: 401 });
+    expect(server.count("PATCH /notes")).toBe(1);
   });
 });
 

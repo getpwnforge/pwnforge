@@ -43,7 +43,12 @@ export function InvitationLinkPage({ kind }: Readonly<{ kind: Kind }>) {
   if (!token) return <MissingCard />;
   if (status === "anonymous") return <SignInCard kind={kind} />;
   if (!user) return <LoadingCard />;
-  return kind === "team" ? <TeamInvitation token={token} /> : <WorkspaceInvitation token={token} />;
+  // By account: what one was answered, a refusal included, says nothing of the next.
+  return kind === "team" ? (
+    <TeamInvitation key={user.id} token={token} />
+  ) : (
+    <WorkspaceInvitation key={user.id} token={token} />
+  );
 }
 
 /** Answers to a join that say the link leads nowhere any more, as a 404 on the preview does. */

@@ -2,6 +2,7 @@
 import axios, { type InternalAxiosRequestConfig } from "axios";
 import { ApiError, toApiError } from "@/lib/api-error";
 import { noteRefreshed, pauseLeftMs, pauseRefresh, refreshedSince } from "@/lib/refresh-pause";
+import { sameSession } from "@/lib/session-end";
 
 /** Same origin: the dev server proxies `/api` to the backend (see vite.config.ts). */
 export const API_BASE_URL = "/api/v1";
@@ -257,6 +258,7 @@ api.interceptors.response.use(
     // One attempt per request, whatever the outcome.
     config.retriedAfterRefresh = true;
     const generation = sessionGeneration;
+    const isSameSession = sameSession();
 
     try {
       await refreshSession();
@@ -276,9 +278,10 @@ api.interceptors.response.use(
       throw endingSession || generation !== sessionGeneration ? apiError : failure;
     }
 
-    // The session was ended while this one waited: the request belonged to
-    // it, and must not go out under whatever comes next.
-    if (generation !== sessionGeneration) {
+    // The session was ended while this one waited, here or because another
+    // tab changed the account: the request belonged to it, and must not go
+    // out under whatever comes next.
+    if (generation !== sessionGeneration || !isSameSession()) {
       throw apiError;
     }
 

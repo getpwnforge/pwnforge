@@ -5,6 +5,7 @@ import { hashKey, useQuery, useQueryClient, type QueryClient } from "@tanstack/r
 import { useMutation } from "@/hooks/useMutation";
 import { setSessionResumedHandler, setUnauthenticatedHandler } from "@/lib/api";
 import { isRateLimited } from "@/lib/api-error";
+import { joinSessionChannel, type SessionChannel } from "@/lib/session-channel";
 import { runSessionEnd } from "@/lib/session-end";
 import { AuthContext, type AuthContextValue, type AuthStatus } from "@/lib/auth";
 import {
@@ -18,6 +19,7 @@ import {
   resendVerification as resendVerificationRequest,
   resetPassword as resetPasswordRequest,
 } from "@/api/auth";
+import { SETUP_STATUS_QUERY_KEY } from "@/api/setup";
 import type {
   ForgotPasswordPayload,
   EmailResendPayload,
@@ -31,14 +33,38 @@ import { Loader2Icon } from "lucide-react";
 
 const AUTH_ME_QUERY_HASH = hashKey(AUTH_ME_QUERY_KEY);
 
+/**
+ * What outlives an account: the session's own query, and the setup's, which is
+ * the instance's. `SetupGate` stays on the page when the account changes, and
+ * without its answer would take the next page down to ask for it again.
+ */
+const KEPT_QUERY_HASHES = new Set([AUTH_ME_QUERY_HASH, hashKey(SETUP_STATUS_QUERY_KEY)]);
+
 const SERVER_TOAST = "server-unreachable";
 const SERVER_BACK_TOAST = "server-back";
 
 /**
- * Forgets the session client-side: every cached answer goes, so that an
- * account signing in next in this tab is not served this one's, and the
- * session's own query is set to "nobody". So do the writes, which hold what
- * was typed, and what the rest of the app keeps (see `onSessionEnd`).
+ * Forgets what the account leaves in this tab: every cached answer, so that the
+ * next one is not served this one's, the writes, which hold what was typed, and
+ * what the rest of the app keeps (see `onSessionEnd`).
+ */
+function forgetAccount(queryClient: QueryClient) {
+  queryClient.removeQueries({ predicate: (query) => !KEPT_QUERY_HASHES.has(query.queryHash) });
+  queryClient.getMutationCache().clear();
+  runSessionEnd();
+}
+
+/**
+ * Drops an /auth/me already on the wire: it may have left with the cookies of
+ * another session, and must not land afterwards and put its account back.
+ */
+function dropCurrentRead(queryClient: QueryClient) {
+  void queryClient.cancelQueries({ queryKey: AUTH_ME_QUERY_KEY, exact: true });
+}
+
+/**
+ * Forgets the session client-side: its account, and the session's own query is
+ * set to "nobody".
  *
  * Set, not removed. The provider's observer would stay on the removed query,
  * whose fetch the removal cancels without a word, and `status` would read
@@ -46,13 +72,9 @@ const SERVER_BACK_TOAST = "server-back";
  * provider: a visitor with no session would wait on the spinner for good.
  */
 function forgetSession(queryClient: QueryClient) {
-  // An /auth/me already on the wire must not land afterwards and put the
-  // previous account back.
-  void queryClient.cancelQueries({ queryKey: AUTH_ME_QUERY_KEY, exact: true });
-  queryClient.removeQueries({ predicate: (query) => query.queryHash !== AUTH_ME_QUERY_HASH });
+  dropCurrentRead(queryClient);
   queryClient.setQueryData(AUTH_ME_QUERY_KEY, null);
-  queryClient.getMutationCache().clear();
-  runSessionEnd();
+  forgetAccount(queryClient);
 }
 
 type StatusWaiter = { wanted: AuthStatus; resolve: () => void };
@@ -88,6 +110,33 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: true,
   });
+
+  // Another account than the one shown: another tab signed out, then in, and
+  // the cookies are shared. That is the end of this tab's session. Heard from
+  // the cache and not from a render, which would come too late: the account
+  // before is forgotten in the same step as the new one is set.
+  useEffect(() => {
+    const read = () => queryClient.getQueryData<User | null>(AUTH_ME_QUERY_KEY)?.id;
+    let shown = read();
+    return queryClient.getQueryCache().subscribe(({ query }) => {
+      if (query.queryHash !== AUTH_ME_QUERY_HASH) return;
+      const before = shown;
+      shown = read();
+      if (before && shown && before !== shown) forgetAccount(queryClient);
+    });
+  }, [queryClient]);
+
+  // A login or a logout in another tab: ask again who is signed in, rather than
+  // at the next focus. The answer decides, the message says nothing more.
+  const otherTabs = useRef<SessionChannel | null>(null);
+  useEffect(() => {
+    const channel = joinSessionChannel(() => {
+      dropCurrentRead(queryClient);
+      void refetch();
+    });
+    otherTabs.current = channel;
+    return () => channel.leave();
+  }, [queryClient, refetch]);
 
   // Session lost outside of any component — an expired refresh token surfacing
   // on a background query, for instance.
@@ -138,12 +187,7 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
     mutationFn: resendVerificationRequest,
   });
 
-  const { mutateAsync: logoutAsync } = useMutation({
-    mutationFn: logoutRequest,
-    // Even on failure: the cookies are gone client-side either way, keeping the
-    // cache would only show stale data to the next user of this browser.
-    onSettled: () => forgetSession(queryClient),
-  });
+  const { mutateAsync: logoutAsync } = useMutation({ mutationFn: logoutRequest });
 
   let status: AuthStatus;
   if (isPending) {
@@ -210,7 +254,9 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
     async (payload: LoginPayload): Promise<User> => {
       const loggedIn = await loginRequest(payload);
       // Whatever became of the session before it: this answer opens one.
+      dropCurrentRead(queryClient);
       queryClient.setQueryData(AUTH_ME_QUERY_KEY, loggedIn);
+      otherTabs.current?.tell();
       await untilRendered("authenticated");
       return loggedIn;
     },
@@ -220,15 +266,20 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
   // No cache write on purpose: registering does not open a session.
   const register = registerRequest;
 
-  // On failure as well: the session is forgotten locally either way, and the
-  // caller still sends the user to the sign-in form.
+  // On failure as well: the session is forgotten locally either way, keeping
+  // the cache would only show stale data to the next user of this browser, and
+  // the caller still sends the user to the sign-in form. Here and not in the
+  // mutation's `onSettled`, which does not run if another account came
+  // meanwhile: the answer cleared its cookies all the same.
   const logout = useCallback(async (): Promise<void> => {
     try {
       await logoutAsync();
     } finally {
+      forgetSession(queryClient);
+      otherTabs.current?.tell();
       await untilRendered("anonymous");
     }
-  }, [logoutAsync, untilRendered]);
+  }, [logoutAsync, queryClient, untilRendered]);
 
   const confirmEmail = useCallback(
     (payload: EmailVerifyPayload): Promise<void> => confirmEmailAsync(payload),
