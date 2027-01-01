@@ -36,6 +36,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20270102_090000_flag_reveals::Migration),
             Box::new(m20270103_090000_purge_queue_reservation::Migration),
             Box::new(m20270103_091000_attachment_deleted_event::Migration),
+            Box::new(m20270104_090000_challenge_search_text::Migration),
+            Box::new(m20270104_091000_activity_log_challenge_id::Migration),
         ]
     }
 }
@@ -68,3 +70,5 @@ mod m20261231_091000_note_deleted_event;
 mod m20270102_090000_flag_reveals;
 mod m20270103_090000_purge_queue_reservation;
 mod m20270103_091000_attachment_deleted_event;
+mod m20270104_090000_challenge_search_text;
+mod m20270104_091000_activity_log_challenge_id;
