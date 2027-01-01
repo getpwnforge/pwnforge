@@ -1,12 +1,14 @@
 //! The migration that creates `activity_log`: its defaults, what each check
-//! admits and refuses, the keys, `down()`, and the ablation of each check.
+//! admits and refuses, the keys, `down()`, and the ablation of each check. Then
+//! the migration that drops the index nothing reads through any more.
 //!
-//! Works in a throwaway database migrated up to the migration before this one.
+//! Each works in a throwaway database migrated up to the migration before its
+//! own.
 //! The services come from `test_env`.
 
 use migration::{MigratorTrait, SchemaManager};
 use sea_orm::sea_query::{Alias, Expr, ExprTrait, Query};
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbErr};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
 use serde_json::{Value as Json, json};
 use uuid::Uuid;
 
@@ -25,6 +27,7 @@ use migrations::position_of;
 use scratch::in_scratch_database;
 
 const MIGRATION: &str = "m20261124_092000_activity_log";
+const DROP_TARGET_INDEX: &str = "m20270105_090000_drop_activity_log_target_index";
 
 const CHECKS: [&str; 5] = [
     "ck_activity_log_no_flag",
@@ -334,6 +337,70 @@ async fn the_migration_creates_the_feed_and_rolls_back() {
         insert(&db, workspace, implied)
             .await
             .expect("without both checks, a target outside the list is admitted");
+
+        db.close().await.ok();
+    })
+    .await;
+}
+
+/// The indexes of the feed, each as PostgreSQL writes it, in name order.
+async fn indexes(db: &DatabaseConnection) -> Vec<(String, String)> {
+    db.query_all_raw(Statement::from_string(
+        DbBackend::Postgres,
+        "SELECT indexname::text, indexdef FROM pg_indexes \
+         WHERE tablename = 'activity_log' ORDER BY indexname",
+    ))
+    .await
+    .expect("the catalog query must succeed")
+    .into_iter()
+    .map(|row| {
+        (
+            row.try_get_by_index(0).expect("indexname is text"),
+            row.try_get_by_index(1).expect("indexdef is text"),
+        )
+    })
+    .collect()
+}
+
+/// `up()` takes that index and no other; `down()` puts back the same one.
+#[tokio::test]
+async fn the_index_by_target_goes_alone_and_comes_back_as_it_was() {
+    in_scratch_database(|db| async move {
+        migration::Migrator::up(&db, Some(position_of(DROP_TARGET_INDEX)))
+            .await
+            .expect("the earlier migrations must apply");
+        let former = indexes(&db).await;
+        let names = |indexes: &[(String, String)]| -> Vec<String> {
+            indexes.iter().map(|(name, _)| name.clone()).collect()
+        };
+        assert_eq!(
+            names(&former),
+            [
+                "activity_log_pkey",
+                "idx_activity_log_actor_id",
+                "idx_activity_log_challenge",
+                "idx_activity_log_feed",
+                "idx_activity_log_target",
+            ]
+        );
+
+        migration::Migrator::up(&db, Some(1))
+            .await
+            .expect("the migration must apply");
+        assert_eq!(
+            names(&indexes(&db).await),
+            [
+                "activity_log_pkey",
+                "idx_activity_log_actor_id",
+                "idx_activity_log_challenge",
+                "idx_activity_log_feed",
+            ]
+        );
+
+        migration::Migrator::down(&db, Some(1))
+            .await
+            .expect("down() must roll the migration back");
+        assert_eq!(indexes(&db).await, former);
 
         db.close().await.ok();
     })
