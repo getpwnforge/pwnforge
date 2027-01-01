@@ -1,6 +1,12 @@
 // src/lib/challenge-display.ts
 import { avatarUrl } from "@/lib/avatar";
-import type { AccentColor, CategoryResponse, Person } from "@/lib/api/types";
+import type {
+  AccentColor,
+  CategoryResponse,
+  ChallengeStatus,
+  ChallengeSummary,
+  Person,
+} from "@/lib/api/types";
 import { displayName } from "@/lib/display-name";
 import { WS_COLORS } from "@/lib/ws-color";
 
@@ -21,4 +27,18 @@ export function toAvatar(person: Person): { id: string; name: string; src: strin
 export function categoryColor(categories: readonly CategoryResponse[], slug: string): AccentColor | undefined {
   const color = categories.find((category) => category.slug === slug)?.color;
   return WS_COLORS.find((known) => known === color);
+}
+
+/** The columns of the board, out of the list the table shows, in its order. */
+export function groupByStatus(
+  items: readonly ChallengeSummary[],
+): Record<ChallengeStatus, ChallengeSummary[]> {
+  const columns: Record<ChallengeStatus, ChallengeSummary[]> = {
+    todo: [],
+    in_progress: [],
+    blocked: [],
+    solved: [],
+  };
+  for (const item of items) columns[item.status].push(item);
+  return columns;
 }

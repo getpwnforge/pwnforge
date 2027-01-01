@@ -1,13 +1,17 @@
 // src/api/calls.test.ts
 import { describe, expect, it } from "vitest";
 
+import * as categories from "@/api/categories";
+import * as challenges from "@/api/challenges";
 import * as invitations from "@/api/invitations";
+import * as tags from "@/api/tags";
 import * as teams from "@/api/teams";
 import * as workspaces from "@/api/workspaces";
 import { fakeApi } from "@/test/fake-api";
 
 const T = "red-team-ab12";
 const W = "ctf-2026-cd34";
+const C = "heap-101";
 const USER = "01900000-0000-7000-8000-0000000000aa";
 const INV = "01900000-0000-7000-8000-0000000000bb";
 const ID = "01900000-0000-7000-8000-0000000000cc";
@@ -45,6 +49,39 @@ const cases: Case[] = [
   ],
   ["uploadTeamAvatar", () => teams.uploadTeamAvatar(ID, AVATAR), `POST /avatars/teams/${ID}`, AVATAR],
   ["deleteTeamAvatar", () => teams.deleteTeamAvatar(ID), `DELETE /avatars/teams/${ID}`, null],
+
+  // Challenges
+  [
+    "searchChallenges",
+    () => challenges.searchChallenges(W, { q: "heap" }),
+    `POST /workspaces/${W}/challenges/search`,
+    { q: "heap" },
+  ],
+  ["getChallenge", () => challenges.getChallenge(W, C), `GET /workspaces/${W}/challenges/${C}`, null],
+  [
+    "listChallengeActivity",
+    () => challenges.listChallengeActivity(W, C, null),
+    `GET /workspaces/${W}/challenges/${C}/activity`,
+    null,
+  ],
+  [
+    "listChallengeActivity, next page",
+    () => challenges.listChallengeActivity(W, C, "a+b/c="),
+    `GET /workspaces/${W}/challenges/${C}/activity?cursor=a%2Bb%2Fc%3D`,
+    null,
+  ],
+  ["listNotes", () => challenges.listNotes(W, C, null), `GET /workspaces/${W}/challenges/${C}/notes`, null],
+  ["getNote", () => challenges.getNote(W, C, ID), `GET /workspaces/${W}/challenges/${C}/notes/${ID}`, null],
+  [
+    "listAttachments",
+    () => challenges.listAttachments(W, C),
+    `GET /workspaces/${W}/challenges/${C}/attachments`,
+    null,
+  ],
+  ["listTags", () => tags.listTags(W), `GET /workspaces/${W}/tags`, null],
+  ["listCategories", () => categories.listCategories(), "GET /categories", null],
+  ["getWorkspaceStorage", () => workspaces.getWorkspaceStorage(W), `GET /workspaces/${W}/storage`, null],
+  ["listFlagReveals", () => workspaces.listFlagReveals(W, null), `GET /workspaces/${W}/flag-reveals`, null],
 
   // Workspaces
   ["listWorkspaces", () => workspaces.listWorkspaces(), "GET /workspaces", null],
@@ -252,6 +289,9 @@ describe("the API calls", () => {
     await teams.getTeam("a/b");
 
     expect(server.requests[0].url).toBe("/teams/a%2Fb");
+
+    fakeApi({ "GET /workspaces/a%2Fb/challenges/c%2Fd/notes/e%2Ff": { status: 200, data: {} } });
+    await expect(challenges.getNote("a/b", "c/d", "e/f")).resolves.toEqual({});
   });
 
   it("sends an avatar as raw bytes, never as JSON", async () => {

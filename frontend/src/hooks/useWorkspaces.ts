@@ -1,6 +1,12 @@
 // src/hooks/useWorkspaces.ts
-import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { QueryClient } from "@tanstack/react-query";
+import {
+  skipToken,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { useMatch } from "react-router";
 
@@ -13,8 +19,10 @@ import {
   deleteWorkspaceAvatar,
   excludeWorkspaceMember,
   getWorkspace,
+  getWorkspaceStorage,
   leaveWorkspace,
   liftWorkspaceExclusion,
+  listFlagReveals,
   listWorkspaceExclusions,
   listWorkspaceMembers,
   listWorkspaces,
@@ -28,12 +36,14 @@ import {
 } from "@/api/workspaces";
 import type {
   CreateWorkspaceInput,
+  FlagRevealPage,
   InvitedByQuery,
   UpdateWorkspaceInput,
   WorkspaceRole,
   WorkspaceSummary,
 } from "@/lib/api/types";
 import { isApiError } from "@/lib/api-error";
+import { nextCursor, uniqueById, type Cursor } from "@/lib/pages";
 import { retryUnlessNotFound } from "@/lib/query-client";
 import { WORKSPACE_ROUTE_MATCH } from "@/lib/routes";
 import { forgetRecentWorkspace, useRecentWorkspaces } from "@/stores/recent-workspaces";
@@ -98,6 +108,33 @@ export function useWorkspaceExclusions(slug: string | undefined) {
   return useQuery({
     queryKey: workspaceKeys.exclusions(slug ?? ""),
     queryFn: slug ? () => listWorkspaceExclusions(slug) : skipToken,
+    retry: retryUnlessNotFound,
+  });
+}
+
+/** The bytes the files of the workspace take, and the most they may. */
+export function useWorkspaceStorage(slug: string | undefined) {
+  return useQuery({
+    queryKey: workspaceKeys.storage(slug ?? ""),
+    queryFn: slug ? () => getWorkspaceStorage(slug) : skipToken,
+    retry: retryUnlessNotFound,
+  });
+}
+
+const toReveals = ({ pages }: InfiniteData<FlagRevealPage, Cursor>) =>
+  uniqueById(pages.flatMap((page) => page.reveals));
+
+/** Who read which flag, last first. Asked for only once `enabled`: the API refuses it below Admin. */
+export function useFlagReveals(slug: string | undefined, enabled: boolean) {
+  return useInfiniteQuery({
+    queryKey: workspaceKeys.flagReveals(slug ?? ""),
+    queryFn:
+      slug && enabled
+        ? ({ pageParam }: { pageParam: Cursor }) => listFlagReveals(slug, pageParam)
+        : skipToken,
+    initialPageParam: null as Cursor,
+    getNextPageParam: nextCursor,
+    select: toReveals,
     retry: retryUnlessNotFound,
   });
 }

@@ -93,3 +93,30 @@ export type Person = Schemas["Person"];
 export type CategoryResponse = Schemas["CategoryResponse"];
 /** One line of a challenge's history: twelve kinds, told apart by `type`. */
 export type ChallengeActivity = Schemas["ChallengeActivity"];
+/** A challenge as the list shows it: without its statement, and with five assignees at most. */
+export type ChallengeSummary = Schemas["ChallengeSummary"];
+export type ChallengeResponse = Schemas["ChallengeResponse"];
+/** Body of `POST /workspaces/{slug}/challenges/search`. */
+export type ChallengeSearchInput = Schemas["ChallengeSearchInput"];
+export type ChallengePage = Schemas["ChallengePage"];
+/** How many challenges the workspace has in each status, whatever the filters. */
+export type ChallengeCounts = Schemas["ChallengeCounts"];
+/** The same by category. A category without a challenge is absent. */
+export type CategoryCounts = Schemas["CategoryCounts"];
+export type ChallengeSort = Schemas["ChallengeSort"];
+export type SortOrder = Schemas["SortOrder"];
+/** A difficulty, or `none` for the challenges without one. */
+export type DifficultyFilter = Schemas["DifficultyFilter"];
+export type ChallengeHistoryPage = Schemas["ChallengeHistoryPage"];
+export type NoteKind = Schemas["NoteKind"];
+/** A note as the list shows it: the start of its text, as plain text. */
+export type NoteSummary = Schemas["NoteSummary"];
+export type NoteResponse = Schemas["NoteResponse"];
+export type NotePage = Schemas["NotePage"];
+export type AttachmentResponse = Schemas["AttachmentResponse"];
+export type TagResponse = Schemas["TagResponse"];
+/** The bytes a workspace uses and the most it may. */
+export type StorageResponse = Schemas["StorageResponse"];
+/** Who read a flag, and when. Never the flag. */
+export type FlagRevealResponse = Schemas["FlagRevealResponse"];
+export type FlagRevealPage = Schemas["FlagRevealPage"];

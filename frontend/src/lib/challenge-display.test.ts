@@ -1,7 +1,8 @@
 // src/lib/challenge-display.test.ts
 import { describe, expect, it } from "vitest";
 
-import { categoryColor, toAvatar } from "@/lib/challenge-display";
+import { categoryColor, groupByStatus, toAvatar } from "@/lib/challenge-display";
+import { challengeSummary } from "@/test/api-fixtures";
 
 const person = { user_id: "u1", handle: "nora", first_name: "", last_name: "", avatar_version: null };
 
@@ -29,4 +30,17 @@ describe("categoryColor", () => {
     expect(categoryColor(categories, "osint")).toBeUndefined();
     expect(categoryColor(categories, "odd")).toBeUndefined();
   });
+});
+
+it("splits the list into the columns of the board, each in the order of the list", () => {
+  const items = (["solved", "todo", "blocked", "todo", "in_progress"] as const).map((status, at) =>
+    challengeSummary({ id: `${at}`, status }),
+  );
+  expect(groupByStatus(items)).toEqual({
+    todo: [items[1], items[3]],
+    in_progress: [items[4]],
+    blocked: [items[2]],
+    solved: [items[0]],
+  });
+  expect(Object.keys(groupByStatus([]))).toEqual(["todo", "in_progress", "blocked", "solved"]);
 });

@@ -19,3 +19,8 @@ export function withInvitedBy(path: string, query?: InvitedByQuery): string {
   if (!query?.invited_by) return path;
   return `${path}?${new URLSearchParams({ invited_by: query.invited_by })}`;
 }
+
+/** `path` from where the last page stopped, or from the start without a cursor. */
+export function withCursor(path: string, cursor: string | null): string {
+  return cursor ? `${path}?${new URLSearchParams({ cursor })}` : path;
+}

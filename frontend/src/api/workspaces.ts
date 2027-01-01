@@ -4,18 +4,21 @@ import type {
   CreateWorkspaceInput,
   EffectiveMember,
   ExcludedMember,
+  FlagRevealPage,
   InvitedByQuery,
   SetMemberRoleRequest,
+  StorageResponse,
   UpdateWorkspaceInput,
   WorkspaceResponse,
   WorkspaceSummary,
 } from "@/lib/api/types";
-import { segment, withInvitedBy } from "@/api/paths";
+import { segment, withCursor, withInvitedBy } from "@/api/paths";
 
 /**
  * Query keys for workspaces, from the most general to the most precise, so
  * that one prefix reaches everything under it: removing `detail(slug)` takes
- * the workspace's members, exclusions and invitations along.
+ * the workspace's members, exclusions and invitations along, and with them its
+ * challenges and its tags, whose keys are in `api/challenges` and `api/tags`.
  *
  * - `all`: every workspace query.
  * - `list()`: `GET /workspaces`, what the caller can see.
@@ -23,6 +26,8 @@ import { segment, withInvitedBy } from "@/api/paths";
  * - `members(slug, query?)`: `GET /workspaces/{slug}/members`, one entry per filter.
  * - `exclusions(slug)`: `GET /workspaces/{slug}/exclusions`.
  * - `invitations(slug, query?)`: `GET /workspaces/{slug}/invitations`.
+ * - `storage(slug)`: `GET /workspaces/{slug}/storage`.
+ * - `flagReveals(slug)`: `GET /workspaces/{slug}/flag-reveals`.
  */
 export const workspaceKeys = {
   all: ["workspaces"] as const,
@@ -37,6 +42,8 @@ export const workspaceKeys = {
     query?.invited_by
       ? ([...workspaceKeys.detail(slug), "invitations", query] as const)
       : ([...workspaceKeys.detail(slug), "invitations"] as const),
+  storage: (slug: string) => [...workspaceKeys.detail(slug), "storage"] as const,
+  flagReveals: (slug: string) => [...workspaceKeys.detail(slug), "flag-reveals"] as const,
 };
 
 /** Every workspace the caller can see: favourites first, archived last, then by name. */
@@ -139,6 +146,20 @@ export async function leaveWorkspace(slug: string): Promise<void> {
 /** The team members excluded from the workspace. The Captain and the Admins. */
 export async function listWorkspaceExclusions(slug: string): Promise<ExcludedMember[]> {
   const { data } = await api.get<ExcludedMember[]>(`/workspaces/${segment(slug)}/exclusions`);
+  return data;
+}
+
+/** The bytes the files of the workspace take, and the most they may. */
+export async function getWorkspaceStorage(slug: string): Promise<StorageResponse> {
+  const { data } = await api.get<StorageResponse>(`/workspaces/${segment(slug)}/storage`);
+  return data;
+}
+
+/** Who read which flag, last first. The Captain and the Admins. */
+export async function listFlagReveals(slug: string, cursor: string | null): Promise<FlagRevealPage> {
+  const { data } = await api.get<FlagRevealPage>(
+    withCursor(`/workspaces/${segment(slug)}/flag-reveals`, cursor),
+  );
   return data;
 }
 

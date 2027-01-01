@@ -1,7 +1,13 @@
 // src/test/api-fixtures.ts
 import type {
+  AttachmentResponse,
+  ChallengePage,
+  ChallengeResponse,
+  ChallengeSummary,
   EffectiveMember,
   ExcludedMember,
+  NoteResponse,
+  Person,
   TeamInvitationResponse,
   TeamMemberResponse,
   TeamResponse,
@@ -185,6 +191,95 @@ export function workspaceInvitation(overrides: Partial<WorkspaceInvitationRespon
     workspace_name: "CTF 2026",
     workspace_color: "blue",
     workspace_avatar_version: null,
+    ...overrides,
+  };
+}
+
+export function person(overrides: Partial<Person> = {}): Person {
+  return {
+    user_id: "01900000-0000-7000-8000-0000000000aa",
+    handle: "nora",
+    first_name: "Nora",
+    last_name: "K",
+    avatar_version: null,
+    ...overrides,
+  };
+}
+
+/** What the list and the page of a challenge both say of it. */
+const challenge = {
+  id: "01900000-0000-7000-8000-000000000201",
+  slug: "heap-101",
+  name: "Heap 101",
+  category: "pwn",
+  difficulty: "medium",
+  points: 300,
+  status: "todo",
+  is_upsolve: false,
+  has_flag: false,
+  assignees: [],
+  tags: [],
+  note_count: 0,
+  attachment_count: 0,
+  created_by: person(),
+  solved_by: null,
+  solved_at: null,
+  time_to_solve_secs: null,
+  created_at: "2026-10-02T10:00:00Z",
+  updated_at: "2026-10-02T10:00:00Z",
+} as const;
+
+export function challengeSummary(overrides: Partial<ChallengeSummary> = {}): ChallengeSummary {
+  return { ...challenge, assignees: [], tags: [], assignee_count: 0, ...overrides };
+}
+
+export function challengeResponse(overrides: Partial<ChallengeResponse> = {}): ChallengeResponse {
+  return {
+    ...challenge,
+    assignees: [],
+    tags: [],
+    description: null,
+    connection_info: null,
+    external_url: null,
+    ...overrides,
+  };
+}
+
+/** The first page of a list: the only one with the counts. */
+export function challengePage(overrides: Partial<ChallengePage> = {}): ChallengePage {
+  return {
+    items: [challengeSummary()],
+    next_cursor: null,
+    counts: { todo: 1, in_progress: 0, blocked: 0, solved: 0 },
+    category_counts: [{ category: "pwn", total: 1, solved: 0 }],
+    ...overrides,
+  };
+}
+
+export function noteResponse(overrides: Partial<NoteResponse> = {}): NoteResponse {
+  return {
+    id: "01900000-0000-7000-8000-000000000301",
+    kind: "finding",
+    title: "Leak",
+    body: "The **libc** leaks.",
+    tags: [],
+    revision: 1,
+    author: person(),
+    created_at: "2026-10-02T10:00:00Z",
+    updated_at: "2026-10-02T10:00:00Z",
+    ...overrides,
+  };
+}
+
+export function attachmentResponse(overrides: Partial<AttachmentResponse> = {}): AttachmentResponse {
+  return {
+    id: "01900000-0000-7000-8000-000000000401",
+    filename: "chall.zip",
+    content_type: "application/zip",
+    size_bytes: 1_024,
+    sha256: "0".repeat(64),
+    uploader: person(),
+    created_at: "2026-10-02T10:00:00Z",
     ...overrides,
   };
 }
