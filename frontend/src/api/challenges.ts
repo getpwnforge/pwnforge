@@ -267,7 +267,7 @@ export async function solveChallenge(
   return data;
 }
 
-/** Replaces the flag of a solved challenge. `null` erases it. */
+/** Replaces the flag of a solved challenge. `null` erases it, and so does a blank text. */
 export async function setFlag(slug: string, challenge: string, flag: string | null): Promise<ChallengeResponse> {
   const { data } = await withoutCause(api.patch<ChallengeResponse>(`${one(slug, challenge)}/flag`, { flag }));
   return data;

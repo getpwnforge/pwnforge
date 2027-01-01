@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { revealFlag } from "@/api/challenges";
 import { toApiError, type ApiError } from "@/lib/api-error";
+import { onFlagChange } from "@/lib/flag-change";
 import { onSessionEnd } from "@/lib/session-end";
 
 /** How long a flag stays on screen. */
@@ -26,7 +27,8 @@ const HIDDEN: State = { flag: null, isPending: false, error: null };
  * and nowhere else: a query or a mutation would keep it in a cache for minutes.
  *
  * It goes after a minute, with the component, when another challenge takes its
- * place and with the session. An answer that comes after `hide` is not shown.
+ * place, with the session, and when this tab replaces it, erases it or takes the
+ * solve back. An answer that comes after any of these is not shown.
  */
 export function useFlagReveal(slug: string, challenge: string): FlagReveal {
   const key = `${slug}/${challenge}`;
@@ -43,6 +45,7 @@ export function useFlagReveal(slug: string, challenge: string): FlagReveal {
   // Another challenge, or nobody left to show it to.
   useEffect(() => hide, [hide]);
   useEffect(() => onSessionEnd(hide), [hide]);
+  useEffect(() => onFlagChange({ slug, challenge }, hide), [slug, challenge, hide]);
   // On `held` and not on the flag: the same one revealed again has its whole minute.
   useEffect(() => {
     if (held.flag === null) return;

@@ -4,9 +4,12 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { challengeKeys } from "@/api/challenges";
+import { useUnsolveChallenge } from "@/hooks/useChallengeWrites";
 import { FLAG_SHOWN_MS, useFlagReveal } from "@/hooks/useFlagReveal";
 import { useSetFlag, useSolveChallenge } from "@/hooks/useFlags";
 import type { ChallengeResponse } from "@/lib/api/types";
+import { flagChanged } from "@/lib/flag-change";
+import i18n from "@/lib/i18n";
 import { runSessionEnd } from "@/lib/session-end";
 import { challengeResponse } from "@/test/api-fixtures";
 import { deferred, fakeApi, type FakeReply, type FakeRoute } from "@/test/fake-api";
@@ -127,6 +130,106 @@ describe.each([
     late.resolve({ status: 200, data: solved });
     await act(() => sent);
     expect(client.getQueryCache().getAll()).toEqual([]);
+  });
+});
+
+describe("a blank flag", () => {
+  // The spaces the API trims, and not only those of `trim()`.
+  const blanks = ["", " ", "\n\t", "\u00a0", "\u2003", "\u3000", "\u0085"];
+
+  it("is refused by useSetFlag, and nothing is sent", async () => {
+    const server = fakeApi({});
+    const { result } = renderHook(() => useSetFlag(), { wrapper: withClient(testQueryClient()) });
+    for (const flag of blanks) {
+      const refused = expect.objectContaining({ code: "flag_blank" }) as unknown;
+      await act(() => expect(result.current.send({ ...at, flag })).rejects.toEqual(refused));
+      expect(result.current).toMatchObject({ isPending: false, error: { code: "flag_blank" } });
+      act(() => result.current.reset());
+    }
+    expect(server.requests).toEqual([]);
+  });
+
+  it("has its message in both languages", () => {
+    for (const lng of ["en", "fr"]) expect(i18n.exists("errors:api.flag_blank", { lng })).toBe(true);
+  });
+
+  it("is sent when one character of it stays, and solves without a flag in useSolveChallenge", async () => {
+    const server = fakeApi({
+      [`PATCH ${ONE}/flag`]: { status: 200, data: solved },
+      [`POST ${ONE}/solve`]: { status: 200, data: solved },
+    });
+    const { result } = renderHook(() => ({ set: useSetFlag(), solve: useSolveChallenge() }), {
+      wrapper: withClient(testQueryClient()),
+    });
+    // The API keeps a byte order mark, which `trim()` takes for a space.
+    await act(() => result.current.set.send({ ...at, flag: "\ufeff" }));
+    await act(() => result.current.solve.send({ ...at, flag: "" }));
+    expect(server.requests.map(({ body }) => body)).toEqual([{ flag: "\ufeff" }, { flag: "" }]);
+  });
+});
+
+describe("a flag on screen, once this tab changes it", () => {
+  const found = { status: 200, data: { flag: CANARY } };
+  const SET = `PATCH ${ONE}/flag`;
+  const UNSOLVE = `DELETE ${ONE}/solve`;
+
+  function setup(reveal: FakeRoute, change: FakeReply) {
+    fakeApi({ [REVEAL]: reveal, [SET]: change, [UNSOLVE]: change });
+    const wrapper = withClient(testQueryClient());
+    // The dialog that changes the flag is not where it is shown.
+    const shown = renderHook(() => useFlagReveal("ws", "heap-101"), { wrapper }).result;
+    const writes = renderHook(() => ({ set: useSetFlag(), unsolve: useUnsolveChallenge() }), { wrapper }).result;
+    const writers = {
+      replaced: () => writes.current.set.send({ ...at, flag: "PWN{new}" }),
+      erased: () => writes.current.set.send({ ...at, flag: null }),
+      unsolved: () => writes.current.unsolve.mutateAsync(at),
+    };
+    const write = (how: keyof typeof writers) => act(() => writers[how]().catch(() => undefined));
+    return { shown, write };
+  }
+  const ways = ["replaced", "erased", "unsolved"] as const;
+
+  it.each(ways)("is hidden: %s", async (how) => {
+    const { shown, write } = setup(found, { status: 200, data: solved });
+    await act(() => shown.current.reveal());
+    expect(shown.current.flag).toBe(CANARY);
+    await write(how);
+    expect(shown.current.flag).toBeNull();
+    // Asked for again, it is shown again.
+    await act(() => shown.current.reveal());
+    expect(shown.current.flag).toBe(CANARY);
+  });
+
+  it.each(ways)("is not shown by a reveal still under way: %s", async (how) => {
+    const late = deferred<FakeReply>();
+    const { shown, write } = setup(() => late.promise, { status: 200, data: solved });
+    let asked!: Promise<void>;
+    act(() => {
+      asked = shown.current.reveal();
+    });
+    await write(how);
+    expect(shown.current.isPending).toBe(false);
+    late.resolve(found);
+    await act(() => asked);
+    expect(shown.current.flag).toBeNull();
+  });
+
+  it.each(ways)("stays when the server refuses: %s", async (how) => {
+    const { shown, write } = setup(found, { status: 403, data: { error: "insufficient_role" } });
+    await act(() => shown.current.reveal());
+    await write(how);
+    expect(shown.current.flag).toBe(CANARY);
+  });
+
+  it("stays when it is another challenge's that changes, even of the same name", async () => {
+    fakeApi({ [REVEAL]: found });
+    const { result } = renderHook(() => useFlagReveal("ws", "heap-101"));
+    await act(() => result.current.reveal());
+    act(() => {
+      flagChanged({ slug: "ws", challenge: "other" });
+      flagChanged({ slug: "other", challenge: "heap-101" });
+    });
+    expect(result.current.flag).toBe(CANARY);
   });
 });
 

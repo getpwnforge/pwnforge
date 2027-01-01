@@ -24,6 +24,7 @@
     "service_unavailable": "Service temporarily unavailable, try again shortly",
     "internal_error": "Something went wrong, please try again",
     "network": "Cannot connect, check your network",
+    "flag_blank": "Enter a flag: an empty one is not saved",
     "transfer_stalled": "The transfer stopped: nothing moved for a minute. Try again",
     "legal_version_stale": "The terms have been updated since this page was opened. Please review them before creating your account.",
     "invalid_body": "The request could not be processed. Reload the page and try again.",

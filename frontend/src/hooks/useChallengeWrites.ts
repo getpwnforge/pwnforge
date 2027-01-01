@@ -28,6 +28,7 @@ import {
   refreshFiles,
   type ChallengeTarget,
 } from "@/lib/challenge-cache";
+import { flagChanged } from "@/lib/flag-change";
 import { saveFile } from "@/lib/save-file";
 import { withStallLimit } from "@/lib/transfer";
 
@@ -68,12 +69,15 @@ export function useDeleteChallenge() {
   });
 }
 
-/** Sets the detail from the answer; the lists and the history are stale. */
+/** Hides the flag where it is shown. Sets the detail from the answer; the lists and the history are stale. */
 export function useUnsolveChallenge() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ slug, challenge }: ChallengeTarget) => unsolveChallenge(slug, challenge),
-    onSuccess: (answer, { slug }) => applyChallenge(queryClient, slug, answer),
+    onSuccess: (answer, { slug, challenge }) => {
+      flagChanged({ slug, challenge });
+      return applyChallenge(queryClient, slug, answer);
+    },
   });
 }
 

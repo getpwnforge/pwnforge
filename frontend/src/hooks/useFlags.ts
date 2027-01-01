@@ -3,9 +3,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { setFlag, solveChallenge } from "@/api/challenges";
-import { toApiError, type ApiError } from "@/lib/api-error";
+import { ApiError, toApiError } from "@/lib/api-error";
 import type { ChallengeResponse } from "@/lib/api/types";
 import { applyChallenge, type ChallengeTarget } from "@/lib/challenge-cache";
+import { flagChanged } from "@/lib/flag-change";
 import { onSessionEnd, sameSession } from "@/lib/session-end";
 
 /** A write that carries a flag. */
@@ -18,8 +19,18 @@ export type SecretCall<V> = Readonly<{
   reset: () => void;
 }>;
 
-/** `flag`: `null` or blank for none. */
 type FlagVars = ChallengeTarget & Readonly<{ flag: string | null }>;
+
+/** What the API trims to nothing. Not `trim()`, whose list of spaces is not quite the same. */
+const BLANK = /^\p{White_Space}*$/u;
+
+/** The API takes a blank flag for none and would erase the one it has, which nobody could find again. */
+async function replaceFlag(slug: string, challenge: string, flag: string | null): Promise<ChallengeResponse> {
+  if (flag !== null && BLANK.test(flag)) throw new ApiError("flag_blank", null);
+  const answer = await setFlag(slug, challenge, flag);
+  flagChanged({ slug, challenge });
+  return answer;
+}
 
 const IDLE: Pick<SecretCall<never>, "isPending" | "error"> = { isPending: false, error: null };
 
@@ -66,12 +77,15 @@ function useSecretWrite(
   return { ...state, send, reset };
 }
 
-/** Solves the challenge, with its flag or without. Sets the detail; the lists and the history are stale. */
+/** Solves the challenge, with its flag or without: `null` or blank. Sets the detail; the lists and the history are stale. */
 export function useSolveChallenge(): SecretCall<FlagVars> {
   return useSecretWrite(solveChallenge);
 }
 
-/** Corrects the flag of a solved challenge; `null` erases it. Same cache as `useSolveChallenge`. */
+/**
+ * Corrects the flag of a solved challenge. Only `null` erases it: a blank text
+ * fails as `flag_blank`, and nothing is sent. Same cache as `useSolveChallenge`.
+ */
 export function useSetFlag(): SecretCall<FlagVars> {
-  return useSecretWrite(setFlag);
+  return useSecretWrite(replaceFlag);
 }

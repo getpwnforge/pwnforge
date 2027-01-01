@@ -24,6 +24,7 @@
     "service_unavailable": "Service temporairement indisponible, réessayez dans un instant",
     "internal_error": "Une erreur est survenue, merci de réessayer",
     "network": "Connexion impossible, vérifiez votre réseau",
+    "flag_blank": "Saisissez un flag : un flag vide n'est pas enregistré",
     "transfer_stalled": "Le transfert s'est arrêté : rien n'a avancé pendant une minute. Réessayez",
     "legal_version_stale": "Les conditions ont été mises à jour depuis l'ouverture de cette page. Merci de les relire avant de créer votre compte.",
     "invalid_body": "La requête n'a pas pu être traitée. Rechargez la page et réessayez.",

@@ -142,6 +142,8 @@ export const API_ERROR_CODES = [
   "network",
   // Frontend-only: a file stopped moving (see `lib/transfer`).
   "transfer_stalled",
+  // Frontend-only: an empty text, where only `null` erases a flag (see `useSetFlag`).
+  "flag_blank",
 ] as const;
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
