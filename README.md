@@ -68,6 +68,8 @@ ALTER DATABASE pwnforge SET log_error_verbosity = 'terse';
 
 By default, when PostgreSQL refuses a row, it quotes the row's values in the `DETAIL` line of its own log: `Key (email)=(someone@example.com) already exists.` Your users' addresses would then sit in a log that is often shipped elsewhere, kept longer and read by more people than the database. `terse` drops that line and keeps the message and the constraint's name. The bundled database is already set this way. PwnForge cannot do it for you: PostgreSQL refuses the setting from an ordinary role, the owner of the database included. On a managed service, look for `log_error_verbosity` in the parameters of the instance.
 
+If that server also logs statements (`log_statement`, `log_min_duration_statement` and the like, all off by default and in the bundled database), set `log_parameter_max_length` to `0` the same way. Otherwise it writes the values of each statement it logs: what your users search, what they write in their notes, their addresses.
+
 If you bring your own Redis, point `REDIS_URL` at it in `docker-compose.override.yml`, with its password. **Keep it on a network you trust**, such as the host itself or a private network: PwnForge does not support TLS to Redis, so the password and the data cross that network in clear. An address in `rediss://` is refused at startup. A Redis user of its own, if you give it one, must be allowed to run `PING`.
 
 The account you create on the `/setup` page is the instance's administration account. Create a separate account for everyday use.

@@ -54,7 +54,18 @@ hides:
   before the session is even looked at.
 - **A handler does not call `validate()`** on a body meant for a workspace. The
   service judges it, in the order `challenge_service` states: access, role,
-  archive, input, the thing itself, then whose it is.
+  archive, input, the thing itself, then whose it is. The list of challenges and
+  the history of one do call it: they only read, so there is no archive to
+  answer first, and the extractor has checked the access.
+- **A filter that names something of elsewhere matches nothing.** A tag of
+  another workspace, or someone who is not in this one, gives an empty list, the
+  same as an id nobody has, and no error that would tell the two apart.
+- **A cursor is not signed, and grants nothing** (`services::page_cursor`). The
+  access and the filters are applied again on every page, so one made up only
+  names another place in the same list. One that does not parse, or that was made
+  for another sort, is refused (`422 invalid_cursor`), never taken for the first
+  page. The id is part of the place, or rows of the same instant would be
+  repeated or lost.
 
 Two tests hold this for every route under `/workspaces/{slug}`, and fail on one
 they do not know instead of leaving it out. `spec_walk` plays a visitor without
@@ -74,6 +85,27 @@ A second copy drifts without anyone noticing: a rule added to one path, such as
 quietly becomes a side door around it. (Read-only covers the content, not who
 reaches it: excluding a member or removing a guest stays possible on an archived
 workspace, while a write that can grant or change access is refused.)
+
+## Whoever left is named on what they did, and assigned to nothing
+
+Two rules, for two questions:
+
+- **Who did this** is answered whether they still have access or not: the
+  author of a note, the creator and the solver of a challenge, everyone a line
+  of its history names (`people::load`). A deleted account is `null`.
+- **Who is on this** is answered for those who have access now
+  (`permissions_service::with_access`). An assignment outlives the access, and
+  comes back with it, but until then it shows nowhere: not among the assignees,
+  not in their number, and not through a filter. Asking for the challenges of
+  someone excluded finds none, and a challenge that was theirs alone is listed
+  as free. A filter that forgot the rule would tell what the display hides.
+
+The history of a challenge never sends a `payload` as it is stored. Each line is
+read back into the event that wrote it (`ActivityEvent::read`), and answered as
+a type that names its fields. The title of a note and the name of a file are not
+in the feed: they are read as they are now, and are `null` once the note or the
+file is deleted. The privacy templates say who stays named: change them with
+this.
 
 ## What outlasts a request reads the account again
 
@@ -256,9 +288,25 @@ A large text, a note of 100,000 characters for one, has rules of its own too
   `frontend/nginx.conf` that matches it to its last character. `nginx-check`
   holds both sides of each limit.
 
-An answer that lists has no place, and its size is bounded by the quotas alone.
-The notes of a challenge are the largest, 0.8 MiB. A new list, or a larger
-excerpt, has to be measured with clients that read slowly.
+An answer that lists has no place. Those of a workspace come in pages instead,
+each under 512 KiB with the longest texts it may hold, and the budget in
+`work_slots` counts one for every connection nginx has left once the transfers,
+the large texts and the avatars have theirs. So a page of challenges leaves out
+the long texts and shows five assignees with their number rather than all of
+them, and a test holds its size (`the_largest_page_fits_its_share_of_the_memory`).
+A new list has a page, or a quota that keeps it under that size.
+
+The bundled database has less room, 256 MiB for its buffers and every
+connection, and a caller chooses the shape of the queries that filter:
+
+- a connection keeps sixteen prepared statements (`PREPARED_STATEMENTS`), since
+  a list of another length is another statement, with a plan of its own;
+- a filter with several values is one condition or one subquery, never a join
+  for each: PostgreSQL tries joins in every order, and ten tags asked for that
+  way took 12 MiB to plan. `the_heaviest_list_is_planned_in_little_memory`
+  explains every query of a list, and a new filter belongs in it.
+
+Either one alone let a single account have the database killed.
 
 nginx, in front, holds no slot but has a budget too. The bodies it is receiving
 sit in a sized `/tmp`, those of attachments aside, which it passes on as they
@@ -325,6 +373,7 @@ deciding question is whether anything else bounds abuse of that route:
 | A session on any team, and a mail to an address the caller names | Fail **closed** (`503`) | team and workspace invitations, by username or by address |
 | A seat in a workspace, and rows that stay | Fail **closed** (`503`) | creation of a workspace, of a challenge, of a tag, of a note |
 | A seat in a workspace, and secrets that come out | Fail **closed** (`503`) | reveal of a flag |
+| A seat in a workspace, and seconds of the database | Fail **closed** (`503`) | search among the challenges |
 | A role in a workspace, which an Admin can take away | Fail **open** | every other write under `/workspaces/{slug}` |
 
 All but the first and the last are the ones that matter. The routes in the second are
@@ -350,7 +399,26 @@ writes that went uncounted.
 It counts methods, and a read may have to be a `POST`: a flag that comes out, or
 a search whose text must not reach nginx's log. Such a route takes
 `WorkspaceMember<role::Reading<R>>`, is not counted there, and needs a limit of
-its own.
+its own where it costs more than a list. `challenges/search` has one for the
+requests that hold a `q`; without it, it is a list like the others. Both are in
+`READS_BY_POST`, which `spec_walk` checks.
+
+A search reads every description of the workspace, so its bounds only hold
+together:
+
+- 64 characters and 4 words, and 60 a minute for an account;
+- two seconds of the database (`statement_timeout`), then a `503`;
+- one core and no compilation (`jit`): left to choose, PostgreSQL took enough
+  memory for sixteen searches at once to have its container killed. These three
+  settings are the transaction's alone;
+- four at once, two for an account (`transfer_slots::SEARCHES`): the sixty of a
+  single one, sent together, held every connection to the database. The place
+  goes with the query and not with the request, which a client can drop.
+
+Its text is compared with `strpos`, never `LIKE`: `%` and `_` mean nothing
+there, and the worst pattern costs a third as much. Column and words go through
+one SQL expression (`services::search_text`), which only changes with a migration
+that rebuilds the column.
 
 A count and what is left of its window come in one answer
 (`rate_limit_service::check_windows`), and two windows in one as well. Asked for
@@ -607,12 +675,20 @@ shipped, kept and read by more people than the database.
   `X-Filename`, never in the URL, which nginx logs. It goes to the database and
   to the members who list the files, and nowhere else: not in the feed, the logs
   or an error.
+- **What someone searches is in no log.** It goes in a body, never in the URL.
+  `SearchText` masks its `Debug`, and its `Serialize` too, since `validator`
+  keeps the value it refuses. PostgreSQL gets it as a bound value, so the
+  statement it logs when it stops a search holds `$1`, and the search sets
+  `log_parameter_max_length_on_error` to 0 for itself, in case the server asks
+  for more. `what_is_searched_is_in_no_log` drives each way a search ends.
 - **A body that carries a secret has no `Debug`.** The list in
   `domain/src/dto/mod.rs` does not compile otherwise; add a new one to it.
 
 PostgreSQL keeps a log of its own, where the `DETAIL` line of an error quotes the
 row. Both compose files set `log_error_verbosity=terse`, which leaves that line
-out. An external database needs the same setting: see the README.
+out. An external database needs the same setting, and, if it logs statements or
+their duration, `log_parameter_max_length=0`, without which it writes every bound
+value: see the README.
 
 `the_logs_hold_nothing_a_client_typed` drives the failures and reads the log at
 `debug`. The `console` mail backend prints whole messages to the output, which
