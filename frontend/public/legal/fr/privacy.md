@@ -74,6 +74,26 @@ d'intégrations CTF tierces, pas d'emails marketing) :
 | Données de support | Contenu des messages envoyés à vos adresses de contact |
 | Données d'intégration tierce | Si vous activez des connecteurs de plateformes CTF : identifiants publics, jetons |
 
+Dites qui voit le nom d'un compte, car il reste visible au-delà de
+l'appartenance à une équipe. Voici ce que fait le logiciel ; gardez-le dans
+votre politique :
+
+- **Dans un workspace, chaque contenu montre qui l'a créé** : nom et avatar sur
+  les challenges, les solves, les notes et les pièces jointes, et sur chaque
+  ligne de l'historique d'un challenge. Toute personne ayant accès au workspace
+  les voit, invités compris.
+- **Quitter une équipe, ou en être retiré, n'y change rien.** Le nom et l'avatar
+  restent sur ce que la personne y a créé, et dans l'historique, qui dit aussi à
+  qui un challenge a été assigné. La personne n'apparaît plus parmi les membres,
+  ni parmi les personnes actuellement assignées à un challenge.
+- **Supprimer le compte les efface.** Le contenu créé dans une équipe reste à
+  l'équipe, sans nom ni avatar : il est présenté comme venant d'un compte
+  supprimé. L'historique d'un challenge peut garder l'identifiant interne du
+  compte, qui ne mène plus à personne. Ce que la personne a écrit dans un texte,
+  son propre nom compris, n'est ni recherché ni effacé.
+- **Tant que la suppression n'est pas effective** (voir section 6), le nom et
+  l'avatar restent visibles.
+
 Indiquez clairement ce que vous **ne** collectez **pas** : données de
 paiement (si l'instance est gratuite), données sensibles au sens de
 l'article 9 du RGPD, géolocalisation précise, sauf si l'un de ces points
@@ -105,6 +125,7 @@ plutôt que recopié d'ailleurs :
 | --- | --- |
 | Compte actif | Durée d'utilisation |
 | Compte supprimé | `[Votre délai de grâce, le cas échéant]` |
+| Contenu créé dans une équipe | Tant que l'équipe le conserve. Si le compte de son auteur est supprimé avant, le lien avec le compte est effacé avec lui |
 | Jetons d'accès | `[Durée de vie]` |
 | Jetons de rafraîchissement | `[Durée de vie / politique de rotation]` |
 | Journaux d'audit | `[Durée de conservation]` |

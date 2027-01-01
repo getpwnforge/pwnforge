@@ -68,6 +68,25 @@ emails):
 | Support data | Contents of messages sent to your contact addresses |
 | Third-party integration data | If you enable CTF platform connectors: public identifiers, tokens |
 
+Say who sees the name of an account, since it outlasts a membership. This is
+what the software does; keep it in your policy:
+
+- **In a workspace, each piece of content shows who created it**: name and
+  avatar on challenges, solves, notes and attachments, and on each line of a
+  challenge's history. Everyone with access to the workspace sees them, guests
+  included.
+- **Leaving a team, or being removed from it, changes none of that.** The name
+  and the avatar stay on what the person created there, and in the history,
+  which also says to whom a challenge was assigned. The person is no longer
+  shown among the members, nor among those currently assigned to a challenge.
+- **Deleting the account removes them.** The content created in a team stays
+  with the team, without a name or an avatar: it is shown as coming from a
+  deleted account. A challenge's history can keep the account's internal
+  identifier, which no longer leads to anyone. What the person typed into a
+  text, their own name included, is not searched for nor removed.
+- **Until the deletion is carried out** (see section 6), the name and the avatar
+  stay visible.
+
 State plainly what you do **not** collect: payment data (if the instance is
 free), special category data under GDPR Article 9, precise geolocation,
 unless one of these genuinely applies to your deployment.
@@ -98,6 +117,7 @@ numbers rather than copied from elsewhere:
 | --- | --- |
 | Active account | Duration of use |
 | Deleted account | `[Your grace period, if any]` |
+| Content created in a team | As long as the team keeps it. If its author's account is deleted before that, the link to the account is erased with it |
 | Access tokens | `[TTL]` |
 | Refresh tokens | `[TTL / rotation policy]` |
 | Audit logs | `[Retention period]` |
