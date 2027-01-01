@@ -96,6 +96,13 @@ export type ChallengeActivity = Schemas["ChallengeActivity"];
 /** A challenge as the list shows it: without its statement, and with five assignees at most. */
 export type ChallengeSummary = Schemas["ChallengeSummary"];
 export type ChallengeResponse = Schemas["ChallengeResponse"];
+/** Someone assigned to a challenge, and since when. */
+export type ChallengeAssignee = Schemas["ChallengeAssignee"];
+export type CreateChallengeInput = Schemas["CreateChallengeInput"];
+/** Absent leaves a field unchanged, `null` clears it. */
+export type UpdateChallengeInput = Schemas["UpdateChallengeInput"];
+/** A status one may choose. Not `solved`: solving is an operation of its own. */
+export type OpenStatus = Schemas["OpenStatus"];
 /** Body of `POST /workspaces/{slug}/challenges/search`. */
 export type ChallengeSearchInput = Schemas["ChallengeSearchInput"];
 export type ChallengePage = Schemas["ChallengePage"];
@@ -113,6 +120,7 @@ export type NoteKind = Schemas["NoteKind"];
 export type NoteSummary = Schemas["NoteSummary"];
 export type NoteResponse = Schemas["NoteResponse"];
 export type NotePage = Schemas["NotePage"];
+export type CreateNoteInput = Schemas["CreateNoteInput"];
 export type AttachmentResponse = Schemas["AttachmentResponse"];
 export type TagResponse = Schemas["TagResponse"];
 /** The bytes a workspace uses and the most it may. */

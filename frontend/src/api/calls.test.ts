@@ -15,6 +15,7 @@ const C = "heap-101";
 const USER = "01900000-0000-7000-8000-0000000000aa";
 const INV = "01900000-0000-7000-8000-0000000000bb";
 const ID = "01900000-0000-7000-8000-0000000000cc";
+const WIRE = { signal: new AbortController().signal, onProgress: () => undefined };
 const AVATAR = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: "image/png" });
 
 /** A call, the route it must hit, the body it must send. */
@@ -78,6 +79,34 @@ const cases: Case[] = [
     `GET /workspaces/${W}/challenges/${C}/attachments`,
     null,
   ],
+  ["createChallenge", () => challenges.createChallenge(W, { name: "Heap", category: "pwn" }),
+    `POST /workspaces/${W}/challenges`, { name: "Heap", category: "pwn" }],
+  ["updateChallenge", () => challenges.updateChallenge(W, C, { points: 300 }),
+    `PATCH /workspaces/${W}/challenges/${C}`, { points: 300 }],
+  ["deleteChallenge", () => challenges.deleteChallenge(W, C), `DELETE /workspaces/${W}/challenges/${C}`, null],
+  ["setChallengeStatus", () => challenges.setChallengeStatus(W, C, "blocked"),
+    `PATCH /workspaces/${W}/challenges/${C}/status`, { status: "blocked" }],
+  ["unsolveChallenge", () => challenges.unsolveChallenge(W, C),
+    `DELETE /workspaces/${W}/challenges/${C}/solve`, null],
+  ["assignChallenge", () => challenges.assignChallenge(W, C, USER),
+    `POST /workspaces/${W}/challenges/${C}/assignees/${USER}`, null],
+  ["unassignChallenge", () => challenges.unassignChallenge(W, C, USER),
+    `DELETE /workspaces/${W}/challenges/${C}/assignees/${USER}`, null],
+  ["setChallengeTags", () => challenges.setChallengeTags(W, C, [ID]),
+    `PATCH /workspaces/${W}/challenges/${C}/tags`, { tag_ids: [ID] }],
+  ["createNote", () => challenges.createNote(W, C, { title: "Leak" }),
+    `POST /workspaces/${W}/challenges/${C}/notes`, { title: "Leak" }],
+  ["deleteNote", () => challenges.deleteNote(W, C, ID),
+    `DELETE /workspaces/${W}/challenges/${C}/notes/${ID}`, null],
+  ["setNoteTags", () => challenges.setNoteTags(W, C, ID, []),
+    `PATCH /workspaces/${W}/challenges/${C}/notes/${ID}/tags`, { tag_ids: [] }],
+  ["downloadAttachment", () => challenges.downloadAttachment(W, C, ID, WIRE),
+    `GET /workspaces/${W}/challenges/${C}/attachments/${ID}`, null],
+  ["deleteAttachment", () => challenges.deleteAttachment(W, C, ID),
+    `DELETE /workspaces/${W}/challenges/${C}/attachments/${ID}`, null],
+  ["createTag", () => tags.createTag(W, "heap"), `POST /workspaces/${W}/tags`, { name: "heap" }],
+  ["renameTag", () => tags.renameTag(W, ID, "uaf"), `PATCH /workspaces/${W}/tags/${ID}`, { name: "uaf" }],
+  ["deleteTag", () => tags.deleteTag(W, ID), `DELETE /workspaces/${W}/tags/${ID}`, null],
   ["listTags", () => tags.listTags(W), `GET /workspaces/${W}/tags`, null],
   ["listCategories", () => categories.listCategories(), "GET /categories", null],
   ["getWorkspaceStorage", () => workspaces.getWorkspaceStorage(W), `GET /workspaces/${W}/storage`, null],
@@ -249,6 +278,10 @@ const cases: Case[] = [
 
 /** The calls whose route answers no body, or one the spec gives no schema. */
 const RETURN_NOTHING = new Set([
+  "deleteChallenge",
+  "deleteNote",
+  "deleteAttachment",
+  "deleteTag",
   "deleteTeam",
   "removeTeamMember",
   "transferCaptaincy",

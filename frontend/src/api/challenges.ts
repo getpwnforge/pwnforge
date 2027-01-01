@@ -2,16 +2,22 @@
 import { segment, withCursor } from "@/api/paths";
 import { workspaceKeys } from "@/api/workspaces";
 import { api } from "@/lib/api";
+import { readBlobError } from "@/lib/api-error";
 import type {
   AttachmentResponse,
   ChallengeHistoryPage,
   ChallengePage,
   ChallengeResponse,
   ChallengeSearchInput,
+  CreateChallengeInput,
+  CreateNoteInput,
   NotePage,
   NoteResponse,
+  OpenStatus,
+  UpdateChallengeInput,
 } from "@/lib/api/types";
 import type { ChallengeFilters } from "@/lib/challenge-filters";
+import type { Wire } from "@/lib/transfer";
 
 /**
  * Query keys for the challenges, all under `workspaceKeys.detail(slug)`:
@@ -90,4 +96,109 @@ export async function getNote(slug: string, challenge: string, id: string): Prom
 export async function listAttachments(slug: string, challenge: string): Promise<AttachmentResponse[]> {
   const { data } = await api.get<AttachmentResponse[]>(`${one(slug, challenge)}/attachments`);
   return data;
+}
+
+/** A new challenge, always `todo`. */
+export async function createChallenge(slug: string, body: CreateChallengeInput): Promise<ChallengeResponse> {
+  const { data } = await api.post<ChallengeResponse>(root(slug), body);
+  return data;
+}
+
+/** Changes what describes the challenge. Its slug stays, even under a new name. */
+export async function updateChallenge(
+  slug: string,
+  challenge: string,
+  patch: UpdateChallengeInput,
+): Promise<ChallengeResponse> {
+  const { data } = await api.patch<ChallengeResponse>(one(slug, challenge), patch);
+  return data;
+}
+
+/** Deletes the challenge with its notes and its files. */
+export async function deleteChallenge(slug: string, challenge: string): Promise<void> {
+  await api.delete(one(slug, challenge));
+}
+
+/** Moves the challenge to a status other than `solved`. */
+export async function setChallengeStatus(
+  slug: string,
+  challenge: string,
+  status: OpenStatus,
+): Promise<ChallengeResponse> {
+  const { data } = await api.patch<ChallengeResponse>(`${one(slug, challenge)}/status`, { status });
+  return data;
+}
+
+/** Takes the solve back: the flag goes, and the challenge is in progress again. */
+export async function unsolveChallenge(slug: string, challenge: string): Promise<ChallengeResponse> {
+  const { data } = await api.delete<ChallengeResponse>(`${one(slug, challenge)}/solve`);
+  return data;
+}
+
+/** Assigns a member. Nothing changes if they already are. */
+export async function assignChallenge(slug: string, challenge: string, userId: string): Promise<ChallengeResponse> {
+  const { data } = await api.post<ChallengeResponse>(`${one(slug, challenge)}/assignees/${segment(userId)}`);
+  return data;
+}
+
+/** Nothing changes if they were not assigned. */
+export async function unassignChallenge(slug: string, challenge: string, userId: string): Promise<ChallengeResponse> {
+  const { data } = await api.delete<ChallengeResponse>(`${one(slug, challenge)}/assignees/${segment(userId)}`);
+  return data;
+}
+
+/** Replaces all the tags of the challenge. */
+export async function setChallengeTags(
+  slug: string,
+  challenge: string,
+  tagIds: readonly string[],
+): Promise<ChallengeResponse> {
+  const { data } = await api.patch<ChallengeResponse>(`${one(slug, challenge)}/tags`, { tag_ids: tagIds });
+  return data;
+}
+
+/** A new note of the caller, at revision 1. */
+export async function createNote(slug: string, challenge: string, body: CreateNoteInput): Promise<NoteResponse> {
+  const { data } = await api.post<NoteResponse>(`${one(slug, challenge)}/notes`, body);
+  return data;
+}
+
+export async function deleteNote(slug: string, challenge: string, id: string): Promise<void> {
+  await api.delete(`${one(slug, challenge)}/notes/${segment(id)}`);
+}
+
+/** Replaces all the tags of the note. Its revision stays: a draft under way is not in conflict. */
+export async function setNoteTags(
+  slug: string,
+  challenge: string,
+  id: string,
+  tagIds: readonly string[],
+): Promise<NoteResponse> {
+  const { data } = await api.patch<NoteResponse>(`${one(slug, challenge)}/notes/${segment(id)}/tags`, {
+    tag_ids: tagIds,
+  });
+  return data;
+}
+
+/** The bytes of a file. `wire` comes from `withStallLimit`: nothing else bounds the wait. */
+export async function downloadAttachment(
+  slug: string,
+  challenge: string,
+  id: string,
+  { signal, onProgress }: Wire,
+): Promise<Blob> {
+  try {
+    const { data } = await api.get<Blob>(`${one(slug, challenge)}/attachments/${segment(id)}`, {
+      responseType: "blob",
+      signal,
+      onDownloadProgress: ({ loaded }) => onProgress(loaded),
+    });
+    return data;
+  } catch (error) {
+    throw await readBlobError(error);
+  }
+}
+
+export async function deleteAttachment(slug: string, challenge: string, id: string): Promise<void> {
+  await api.delete(`${one(slug, challenge)}/attachments/${segment(id)}`);
 }

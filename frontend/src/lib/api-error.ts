@@ -140,6 +140,8 @@ export const API_ERROR_CODES = [
   "length_required",
   // Frontend-only: the request never reached the API.
   "network",
+  // Frontend-only: a file stopped moving (see `lib/transfer`).
+  "transfer_stalled",
 ] as const;
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
@@ -293,6 +295,22 @@ export function toApiError(error: unknown): ApiError {
     resendToken: typeof body.resend_token === "string" ? body.resend_token : null,
     cause: error,
   });
+}
+
+/**
+ * {@link toApiError} for a request whose answer is a file: axios then gives the
+ * JSON of a refusal as a `Blob` too, and its code would be lost.
+ */
+export async function readBlobError(raw: unknown): Promise<ApiError> {
+  const error = toApiError(raw);
+  const response = axios.isAxiosError(error.cause) ? error.cause.response : undefined;
+  if (!(response?.data instanceof Blob)) return error;
+  try {
+    response.data = JSON.parse(await response.data.text()) as unknown;
+  } catch {
+    return error;
+  }
+  return toApiError(error.cause);
 }
 
 function codeFromStatus(status: number): string {

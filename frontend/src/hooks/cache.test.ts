@@ -4,13 +4,27 @@ import type { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 
 import { AUTH_ME_QUERY_KEY } from "@/api/auth";
+import { challengeKeys } from "@/api/challenges";
 import { invitationKeys } from "@/api/invitations";
+import { tagKeys } from "@/api/tags";
 import { teamKeys } from "@/api/teams";
 import { workspaceKeys } from "@/api/workspaces";
+import * as challenges from "@/hooks/useChallengeWrites";
 import * as invitations from "@/hooks/useInvitations";
+import * as optimistic from "@/hooks/useOptimisticChallenge";
+import * as tags from "@/hooks/useTags";
 import * as teams from "@/hooks/useTeams";
 import * as workspaces from "@/hooks/useWorkspaces";
-import { teamResponse, workspaceResponse, workspaceSummary } from "@/test/api-fixtures";
+import { NO_FILTERS } from "@/lib/challenge-filters";
+import {
+  challengePage,
+  challengeResponse,
+  noteResponse,
+  person,
+  teamResponse,
+  workspaceResponse,
+  workspaceSummary,
+} from "@/test/api-fixtures";
 import { fakeApi, type FakeRoute } from "@/test/fake-api";
 import { testQueryClient, withClient } from "@/test/query";
 
@@ -19,6 +33,10 @@ const W = "ctf-2026-cd34";
 const ME = "01900000-0000-7000-8000-0000000000ee";
 const OTHER = "01900000-0000-7000-8000-0000000000aa";
 const INV = "01900000-0000-7000-8000-0000000000bb";
+const C = "heap-101";
+const NOTE = "01900000-0000-7000-8000-000000000301";
+const TAG = "01900000-0000-7000-8000-000000000501";
+const FILE = "01900000-0000-7000-8000-000000000401";
 const IMAGE = new Blob([new Uint8Array([0x89, 0x50])], { type: "image/png" });
 
 /** Every entry the cache is seeded with before each write. */
@@ -33,6 +51,15 @@ const KEYS = {
   workspaceMembers: workspaceKeys.members(W),
   workspaceExclusions: workspaceKeys.exclusions(W),
   workspaceInvitations: workspaceKeys.invitations(W),
+  challengeList: challengeKeys.list(W, NO_FILTERS),
+  challenge: challengeKeys.detail(W, C),
+  history: challengeKeys.activity(W, C),
+  notes: challengeKeys.notes(W, C),
+  note: challengeKeys.note(W, C, NOTE),
+  files: challengeKeys.attachments(W, C),
+  otherChallenge: challengeKeys.detail(W, "other"),
+  tags: tagKeys.list(W),
+  storage: workspaceKeys.storage(W),
   otherWorkspace: workspaceKeys.detail("other-ws"),
   pendingTeam: invitationKeys.pending("team"),
   pendingWorkspace: invitationKeys.pending("workspace"),
@@ -56,6 +83,9 @@ function seed(client: QueryClient): Map<Name, unknown> {
         workspaceSummary({ slug: "other-ws", mode: "solo", team: null }),
       ];
     }
+    if (name === "challengeList") value = { pages: [challengePage()], pageParams: [null] };
+    if (name === "challenge") value = challengeResponse({ name: "Before" });
+    if (name === "note") value = noteResponse({ title: "Before" });
     if (name === "me") value = { id: ME, username: "me" };
     client.setQueryData(KEYS[name], value);
     seeded.set(name, value);
@@ -102,7 +132,23 @@ function write<V>(
 }
 
 const ok = { status: 204 };
+const ONE_W = `/workspaces/${W}/challenges`;
+const ONE = `${ONE_W}/${C}`;
+/** The challenges of `W`, which go wherever it goes. */
+const allChallengesOfW = (state: State) =>
+  ({
+    challengeList: state,
+    challenge: state,
+    history: state,
+    notes: state,
+    note: state,
+    files: state,
+    otherChallenge: state,
+    tags: state,
+  }) as const;
 const allWorkspaceQueries = {
+  ...allChallengesOfW("stale"),
+  storage: "stale",
   workspaceList: "stale",
   workspace: "stale",
   workspaceMembers: "stale",
@@ -111,6 +157,8 @@ const allWorkspaceQueries = {
   otherWorkspace: "stale",
 } as const;
 const workspaceWWithAllUnder = {
+  ...allChallengesOfW("removed"),
+  storage: "removed",
   workspace: "removed",
   workspaceMembers: "removed",
   workspaceExclusions: "removed",
@@ -193,6 +241,56 @@ const cases: Case[] = [
   write("delete a workspace avatar", workspaces.useDeleteWorkspaceAvatar, { workspaceId: "w", slug: W },
     { "DELETE /avatars/workspaces/w": ok },
     { workspace: "stale", workspaceList: "stale" }),
+
+  // Challenges
+  write("create a challenge", challenges.useCreateChallenge, { slug: W, body: { name: "Heap", category: "pwn" } },
+    { [`POST ${ONE_W}`]: { status: 201, data: challengeResponse() } },
+    { challenge: "set", challengeList: "stale", history: "stale" }),
+  write("update a challenge", challenges.useUpdateChallenge, { slug: W, challenge: C, patch: { points: 1 } },
+    { [`PATCH ${ONE}`]: { status: 200, data: challengeResponse() } },
+    { challenge: "set", challengeList: "stale", history: "stale" }),
+  write("delete a challenge", challenges.useDeleteChallenge, { slug: W, challenge: C },
+    { [`DELETE ${ONE}`]: ok },
+    { challenge: "removed", history: "removed", notes: "removed", note: "removed", files: "removed",
+      challengeList: "stale", storage: "stale" }),
+  write("take a solve back", challenges.useUnsolveChallenge, { slug: W, challenge: C },
+    { [`DELETE ${ONE}/solve`]: { status: 200, data: challengeResponse() } },
+    { challenge: "set", challengeList: "stale", history: "stale" }),
+  write("set the tags of a challenge", challenges.useSetChallengeTags, { slug: W, challenge: C, tagIds: [TAG] },
+    { [`PATCH ${ONE}/tags`]: { status: 200, data: challengeResponse() } },
+    { challenge: "set", challengeList: "stale", history: "stale" }),
+  write("set the status", optimistic.useSetChallengeStatus, { slug: W, challenge: C, status: "blocked" },
+    { [`PATCH ${ONE}/status`]: { status: 200, data: challengeResponse({ status: "blocked" }) } },
+    { challenge: "stale", challengeList: "stale", history: "stale" }),
+  write("assign someone", optimistic.useAssign, { slug: W, challenge: C, person: person({ user_id: OTHER }) },
+    { [`POST ${ONE}/assignees/${OTHER}`]: { status: 200, data: challengeResponse() } },
+    { challenge: "stale", challengeList: "stale", history: "stale" }),
+  write("unassign someone", optimistic.useUnassign, { slug: W, challenge: C, userId: OTHER },
+    { [`DELETE ${ONE}/assignees/${OTHER}`]: { status: 200, data: challengeResponse() } },
+    { challenge: "stale", challengeList: "stale", history: "stale" }),
+  write("write a note", challenges.useCreateNote, { slug: W, challenge: C, body: { title: "Leak" } },
+    { [`POST ${ONE}/notes`]: { status: 201, data: noteResponse() } },
+    { note: "set", notes: "stale", challenge: "stale", challengeList: "stale", history: "stale" }),
+  write("delete a note", challenges.useDeleteNote, { slug: W, challenge: C, id: NOTE },
+    { [`DELETE ${ONE}/notes/${NOTE}`]: ok },
+    { note: "removed", notes: "stale", challenge: "stale", challengeList: "stale", history: "stale" }),
+  write("set the tags of a note", challenges.useSetNoteTags, { slug: W, challenge: C, id: NOTE, tagIds: [] },
+    { [`PATCH ${ONE}/notes/${NOTE}/tags`]: { status: 200, data: noteResponse() } },
+    { note: "set", notes: "stale" }),
+  write("delete a file", challenges.useDeleteAttachment, { slug: W, challenge: C, id: FILE },
+    { [`DELETE ${ONE}/attachments/${FILE}`]: ok },
+    { files: "stale", storage: "stale", challenge: "stale", challengeList: "stale", history: "stale" }),
+
+  // Tags
+  write("create a tag", tags.useCreateTag, { slug: W, name: "heap" },
+    { [`POST /workspaces/${W}/tags`]: { status: 201, data: {} } },
+    { tags: "stale" }),
+  write("rename a tag", tags.useRenameTag, { slug: W, id: TAG, name: "uaf" },
+    { [`PATCH /workspaces/${W}/tags/${TAG}`]: { status: 200, data: {} } },
+    allChallengesOfW("stale")),
+  write("delete a tag", tags.useDeleteTag, { slug: W, id: TAG },
+    { [`DELETE /workspaces/${W}/tags/${TAG}`]: ok },
+    allChallengesOfW("stale")),
 
   // Team invitations
   write("invite to a team", invitations.useCreateTeamInvitation, { slug: S, body: { default_role: "member" } },

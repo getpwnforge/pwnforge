@@ -1,5 +1,11 @@
 // src/test/fake-api.ts
-import { AxiosError, type AxiosAdapter, type AxiosResponse } from "axios";
+import {
+  AxiosError,
+  CanceledError,
+  type AxiosAdapter,
+  type AxiosResponse,
+  type InternalAxiosRequestConfig,
+} from "axios";
 import { onTestFinished } from "vitest";
 
 import { api } from "@/lib/api";
@@ -7,8 +13,22 @@ import { api } from "@/lib/api";
 /** What the fake server answers: a status, and a JSON body if any. */
 export type FakeReply = { status: number; data?: unknown };
 
-/** A reply, or a function computing it, possibly later. */
-export type FakeRoute = FakeReply | (() => FakeReply | Promise<FakeReply>);
+/**
+ * A reply, or a function computing it, possibly later. It is given the request,
+ * for its headers and to report progress.
+ */
+export type FakeRoute =
+  | FakeReply
+  | ((config: InternalAxiosRequestConfig) => FakeReply | Promise<FakeReply>);
+
+/** Rejects when the caller gives the request up, as the browser does. */
+function canceled({ signal }: InternalAxiosRequestConfig): Promise<never> {
+  return new Promise((_, reject) => {
+    const cancel = () => reject(new CanceledError());
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener?.("abort", cancel);
+  });
+}
 
 /** One request as the app sent it. */
 export type FakeRequest = { method: string; url: string; body: unknown };
@@ -37,7 +57,7 @@ export function fakeApi(routes: Record<string, FakeRoute>) {
     if (route === undefined) {
       reply = { status: 599 };
     } else if (typeof route === "function") {
-      reply = await route();
+      reply = await Promise.race([route(config), canceled(config)]);
     } else {
       reply = route;
     }
