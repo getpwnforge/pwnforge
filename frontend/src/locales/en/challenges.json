@@ -3,7 +3,11 @@
     "title": "Challenges",
     "subtitle": "{{total}} challenges · {{solved}} solved · {{in_progress}} in progress · {{blocked}} blocked",
     "newChallenge": "New challenge",
-    "searchPlaceholder": "Filter by name, tag, content...",
+    "searchPlaceholder": "Filter by name or statement...",
+    "emptyTitle": "No challenges",
+    "emptyText": "The challenges of this workspace will show here.",
+    "files_one": "{{count}} attached file",
+    "files_other": "{{count}} attached files",
     "loadMore": "Load more",
     "viewModes": {
       "list": "List",
@@ -25,7 +29,13 @@
     "difficulty": "Difficulty",
     "assignee": "Assignee",
     "all": "All",
-    "allFeminine": "All"
+    "allFeminine": "All",
+    "tags": "Tags",
+    "me": "Me",
+    "nobody": "Nobody",
+    "formerMember": "Former member",
+    "unknownTag": "Deleted tag",
+    "clear": "Clear filters"
   },
   "categories": {
     "web": "Web",
@@ -83,5 +93,14 @@
     "copyFailed": "The flag could not be copied: select it and copy it by hand",
     "invisible_one": "This flag holds {{count}} character that does not show. The Copy button takes it along.",
     "invisible_other": "This flag holds {{count}} characters that do not show. The Copy button takes them along."
+  },
+  "sort": {
+    "created_at": "Date created",
+    "updated_at": "Last updated",
+    "name": "Name",
+    "points": "Points",
+    "difficulty": "Difficulty",
+    "desc": "Descending",
+    "asc": "Ascending"
   }
 }

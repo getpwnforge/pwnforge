@@ -46,7 +46,7 @@ export const hasText = ({ text }: Pick<ChallengeFilters, "text">) => text.trim()
 /** The body of the search for one page of the list. */
 export function toSearchInput(filters: ChallengeFilters, cursor: string | null): ChallengeSearchInput {
   return {
-    ...(hasText(filters) && { q: filters.text.trim().split(/\s+/u).join(" ") }),
+    ...(hasText(filters) && { q: filters.text.trim().replaceAll(/\s+/gu, ' ') }),
     categories: [...filters.categories],
     statuses: [...filters.statuses],
     difficulties: [...filters.difficulties],
@@ -79,11 +79,11 @@ export const CHALLENGE_SORTS = [
   "points",
   "difficulty",
 ] as const satisfies readonly ChallengeSort[];
-const SORT_ORDERS = ["desc", "asc"] as const satisfies readonly SortOrder[];
+export const SORT_ORDERS = ["desc", "asc"] as const satisfies readonly SortOrder[];
 
 // As `ChallengeSearchInput` and `SearchText` in the backend.
 const MAX_CATEGORIES = 50;
-const MAX_TAGS = 10;
+export const MAX_TAGS = 10;
 const MAX_TEXT_CHARS = 64;
 const MAX_TEXT_WORDS = 4;
 const CATEGORY = /^[a-z][a-z0-9-]{0,31}$/;
@@ -101,12 +101,13 @@ export function checkText(text: string): TextError | null {
 }
 
 // One order for the same choice: one address, and one entry in the cache.
+// Hence a fixed locale below: that of the browser would change the order.
 const among = <T extends string>(known: readonly T[], values: string[]): T[] =>
   known.filter((value) => values.includes(value));
 const shaped = (shape: RegExp, values: string[], max: number): string[] =>
   [...new Set(values.map((value) => value.toLowerCase()))]
     .filter((value) => shape.test(value))
-    .sort()
+    .sort((a, b) => a.localeCompare(b, "en"))
     .slice(0, max);
 
 const fragmentOf = (hash: string) => new URLSearchParams(hash.replace(/^#/, ""));
@@ -165,3 +166,7 @@ export function countFilters(filters: ChallengeFilters): number {
   const { categories, statuses, difficulties, tagIds, assignee } = filters;
   return [categories, statuses, difficulties, tagIds].flat().length + (assignee ? 1 : 0);
 }
+
+/** `values` with `value` taken out if it was there, added if it was not. */
+export const toggled = <T>(values: readonly T[], value: T): T[] =>
+  values.includes(value) ? values.filter((other) => other !== value) : [...values, value];

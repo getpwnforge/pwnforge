@@ -3,7 +3,11 @@
     "title": "Challenges",
     "subtitle": "{{total}} challenges · {{solved}} résolus · {{in_progress}} en cours · {{blocked}} bloqués",
     "newChallenge": "Nouveau challenge",
-    "searchPlaceholder": "Filtrer par nom, tag, contenu...",
+    "searchPlaceholder": "Filtrer par nom ou énoncé...",
+    "emptyTitle": "Aucun challenge",
+    "emptyText": "Les challenges de ce workspace apparaîtront ici.",
+    "files_one": "{{count}} fichier joint",
+    "files_other": "{{count}} fichiers joints",
     "loadMore": "Afficher plus",
     "viewModes": {
       "list": "Liste",
@@ -25,7 +29,13 @@
     "difficulty": "Difficulté",
     "assignee": "Assigné",
     "all": "Tous",
-    "allFeminine": "Toutes"
+    "allFeminine": "Toutes",
+    "tags": "Tags",
+    "me": "Moi",
+    "nobody": "Personne",
+    "formerMember": "Ancien membre",
+    "unknownTag": "Tag supprimé",
+    "clear": "Effacer les filtres"
   },
   "categories": {
     "web": "Web",
@@ -83,5 +93,14 @@
     "copyFailed": "Le flag n'a pas pu être copié : sélectionnez-le et copiez-le à la main",
     "invisible_one": "Ce flag contient {{count}} caractère invisible. Le bouton Copier le prend aussi.",
     "invisible_other": "Ce flag contient {{count}} caractères invisibles. Le bouton Copier les prend aussi."
+  },
+  "sort": {
+    "created_at": "Date de création",
+    "updated_at": "Dernière modification",
+    "name": "Nom",
+    "points": "Points",
+    "difficulty": "Difficulté",
+    "desc": "Décroissant",
+    "asc": "Croissant"
   }
 }

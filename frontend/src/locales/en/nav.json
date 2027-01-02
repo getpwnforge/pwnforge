@@ -1,4 +1,7 @@
 {
+  "moreTags_one": "See {{count}} more tag",
+  "moreTags_other": "See {{count}} more tags",
+  "lessTags": "Show less",
   "sidebar": {
     "dashboard": "Dashboard",
     "challenges": "Challenges",

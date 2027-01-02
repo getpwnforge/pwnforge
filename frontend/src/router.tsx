@@ -35,6 +35,7 @@ import { WorkspaceDashboardPage } from "@/pages/app/workspace/WorkspaceDashboard
 import { WorkspaceLayout } from "@/pages/app/workspace/WorkspaceLayout";
 import { WorkspaceSettingsPage } from "./pages/app/workspace/WorkspaceSettingsPage";
 import { WorkspaceMembersPage } from "./pages/app/workspace/WorkspaceMembersPage";
+import { ChallengesPage } from "./pages/app/workspace/ChallengesPage";
 
 export const router = createBrowserRouter([
   // Everything sits under the setup gate: on a fresh instance every route
@@ -127,6 +128,7 @@ export const router = createBrowserRouter([
                 element: <WorkspaceLayout />,
                 children: [
                   { index: true, element: <WorkspaceDashboardPage /> },
+                  { path: "challenges", element: <ChallengesPage /> },
                   { path: "members", element: <WorkspaceMembersPage /> },
                   { path: "settings", element: <WorkspaceSettingsPage /> },
                 ],
