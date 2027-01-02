@@ -22,7 +22,8 @@
       "assignee": "Assigné",
       "writeup": "Writeup"
     },
-    "locked": "Événement terminé : les challenges sont verrouillés"
+    "locked": "Événement terminé : les challenges sont verrouillés",
+    "view": "Affichage"
   },
   "filters": {
     "category": "Catégorie",
@@ -253,5 +254,9 @@
       "title": "Supprimer ce fichier ?",
       "text": "« {{name}} » sera supprimé définitivement."
     }
+  },
+  "board": {
+    "move": "Déplacer {{name}}",
+    "moveTo": "Déplacer vers"
   }
 }

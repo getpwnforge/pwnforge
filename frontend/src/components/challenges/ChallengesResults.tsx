@@ -2,6 +2,7 @@ import { FlagIcon, PlusIcon, SearchXIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Link, type LinkProps } from "react-router";
 
+import { ChallengesBoard } from "@/components/challenges/ChallengesBoard";
 import { ChallengesTable } from "@/components/challenges/ChallengesTable";
 import { FormError } from "@/components/common/FormError";
 import { Button } from "@/components/ui/button";
@@ -12,6 +13,7 @@ import { cn } from "@/lib/utils";
 
 type Props = Readonly<{
   slug: string;
+  view: "table" | "board";
   list: ReturnType<typeof useChallenges>;
   /** A filter or a text is set: an empty list then means "no match". */
   filtered: boolean;
@@ -20,7 +22,7 @@ type Props = Readonly<{
   createLink: Pick<LinkProps, "to" | "state"> | null;
 }>;
 
-export function ChallengesResults({ slug, list, filtered, onClear, createLink }: Props) {
+export function ChallengesResults({ slug, view, list, filtered, onClear, createLink }: Props) {
   const { t } = useTranslation(["challenges", "common"]);
   const items = list.data?.items ?? [];
 
@@ -51,7 +53,11 @@ export function ChallengesResults({ slug, list, filtered, onClear, createLink }:
       className={cn("flex flex-col gap-3 transition-opacity", list.isPlaceholderData && "opacity-60")}
     >
       {list.isError ? <FormError error={list.error} /> : null}
-      <ChallengesTable slug={slug} items={items} />
+      {view === "board" ? (
+        <ChallengesBoard slug={slug} items={items} counts={filtered ? null : list.data.counts} />
+      ) : (
+        <ChallengesTable slug={slug} items={items} />
+      )}
       {list.hasNextPage ? (
         <Button
           variant="secondary"

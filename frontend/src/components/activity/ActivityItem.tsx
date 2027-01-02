@@ -59,7 +59,9 @@ export function ActivityItem({ activity }: Readonly<{ activity: ChallengeActivit
           {activity.type === "challenge.solved" && (
             <>
               <ChallengeStatusBadge status="solved" />
-              <span className="text-muted-foreground">{t("meta.pointsGained", { points: activity.points })}</span>
+              {activity.points > 0 ? (
+                <span className="text-muted-foreground">{t("meta.pointsGained", { points: activity.points })}</span>
+              ) : null}
             </>
           )}
         </div>

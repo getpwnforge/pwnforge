@@ -22,7 +22,8 @@
       "assignee": "Assignee",
       "writeup": "Writeup"
     },
-    "locked": "The event is over: the challenges are locked"
+    "locked": "The event is over: the challenges are locked",
+    "view": "View"
   },
   "filters": {
     "category": "Category",
@@ -253,5 +254,9 @@
       "title": "Delete this file?",
       "text": "“{{name}}” will be deleted for good."
     }
+  },
+  "board": {
+    "move": "Move {{name}}",
+    "moveTo": "Move to"
   }
 }

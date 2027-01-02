@@ -15,6 +15,7 @@ import { useChallengeFilters } from "@/hooks/useChallengeFilters";
 import { useChallengeRights } from "@/hooks/useChallengeRights";
 import { useChallenges } from "@/hooks/useChallenges";
 import { useCurrentWorkspace } from "@/hooks/useCurrentWorkspace";
+import { useTabParam } from "@/hooks/useTabParam";
 import { totalOf } from "@/lib/challenge-display";
 
 /** The challenges of a workspace. The filters live in the address, see `useChallengeFilters`. */
@@ -24,6 +25,7 @@ export function ChallengesPage() {
   const crumbs = useChallengeCrumbs();
   const state = useChallengeFilters();
   const { filters, setFilters, clear, activeCount } = state;
+  const [view, setView] = useTabParam(["table", "board"], "table", "view");
   const list = useChallenges(workspace.slug, filters);
   const { create } = useChallengeRights(workspace);
   const creation = useChallengeCreation(workspace.slug);
@@ -56,7 +58,7 @@ export function ChallengesPage() {
           ) : null}
         </header>
 
-        <ChallengeFiltersBar workspace={workspace} state={state} />
+        <ChallengeFiltersBar workspace={workspace} state={state} view={view} onViewChange={setView} />
         <CategoryChips
           counts={list.data?.categoryCounts}
           selected={filters.categories}
@@ -64,13 +66,16 @@ export function ChallengesPage() {
         />
         <ChallengesResults
           slug={workspace.slug}
+          view={view}
           list={list}
           filtered={activeCount > 0 || filters.text !== ""}
           onClear={clear}
           createLink={create.allowed ? creation.link : null}
         />
       </div>
+      {/* Its text is not for another workspace: the page stays mounted from one to the next. */}
       <CreateChallengeDialog
+        key={workspace.id}
         slug={workspace.slug}
         open={creation.isOpen && create.allowed}
         onClose={creation.close}

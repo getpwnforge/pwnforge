@@ -7,15 +7,24 @@ import { FilterMenu } from "@/components/challenges/FilterMenu";
 import { SortMenu } from "@/components/challenges/SortMenu";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import type { ChallengeFiltersState } from "@/hooks/useChallengeFilters";
 import { useTags } from "@/hooks/useTags";
 import { fieldErrorKey } from "@/lib/api-error";
 import type { WorkspaceResponse } from "@/lib/api/types";
 import { CHALLENGE_STATUSES, DIFFICULTY_FILTERS, MAX_TAGS } from "@/lib/challenge-filters";
 
-type Props = Readonly<{ workspace: WorkspaceResponse; state: ChallengeFiltersState }>;
+/** `table` is the one the address leaves out. */
+export type ChallengesView = "table" | "board";
 
-export function ChallengeFiltersBar({ workspace, state }: Props) {
+type Props = Readonly<{
+  workspace: WorkspaceResponse;
+  state: ChallengeFiltersState;
+  view: ChallengesView;
+  onViewChange: (view: ChallengesView) => void;
+}>;
+
+export function ChallengeFiltersBar({ workspace, state, view, onViewChange }: Props) {
   const { t } = useTranslation(["challenges", "errors"]);
   const { filters, text, setText, textError, setFilters, clear, activeCount } = state;
   const errorId = useId();
@@ -86,6 +95,15 @@ export function ChallengeFiltersBar({ workspace, state }: Props) {
         ) : null}
         <div className="flex-1" />
         <SortMenu sort={filters.sort} order={filters.order} onChange={setFilters} />
+        <SegmentedControl<ChallengesView>
+          label={t("challenges:list.view")}
+          options={[
+            { value: "table", label: t("challenges:list.viewModes.list") },
+            { value: "board", label: t("challenges:list.viewModes.kanban") },
+          ]}
+          value={view}
+          onChange={onViewChange}
+        />
       </div>
 
       {textError ? (
