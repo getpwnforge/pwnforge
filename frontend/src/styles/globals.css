@@ -290,6 +290,8 @@
   * {
     /* shadcn default: border color and outline color fall back to the tokens */
     @apply border-border outline-ring/50;
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-border-strong) transparent;
   }
 
   html {

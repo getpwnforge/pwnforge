@@ -128,12 +128,14 @@
     "nav": {
       "general": "Général",
       "visibility": "Visibilité",
-      "tagsCategories": "Tags & catégories",
       "integrations": "Intégrations",
       "notifications": "Notifications",
       "webhooks": "Webhooks",
       "importExport": "Import / Export",
-      "dangerZone": "Zone de danger"
+      "dangerZone": "Zone de danger",
+      "tags": "Tags",
+      "storage": "Stockage",
+      "flags": "Affichages de flags"
     },
     "identity": {
       "title": "Identité",
@@ -201,7 +203,37 @@
       "eventUrlHint": "Page publique du CTF ou de la plateforme, ouverte depuis le dashboard."
     },
     "enabled": "Activé",
-    "disabled": "Désactivé"
+    "disabled": "Désactivé",
+    "tags": {
+      "intro": "Ces tags servent sur les challenges et les notes de ce workspace. Les Members en créent, les Admins les renomment et les suppriment.",
+      "title": "Tags",
+      "new": "Créer un tag",
+      "newPlaceholder": "heap-overflow",
+      "created": "Tag {{tag}} créé",
+      "search": "Chercher un tag...",
+      "noMatch": "Aucun tag trouvé",
+      "empty": "Aucun tag pour le moment.",
+      "rename": "Renommer {{tag}}",
+      "renamed": "Tag renommé en {{tag}}",
+      "delete": "Supprimer {{tag}}",
+      "deleteTitle": "Supprimer le tag {{tag}} ?",
+      "deleteText": "Il sera retiré de tous les challenges et de toutes les notes qui le portent."
+    },
+    "storage": {
+      "used": "Espace utilisé",
+      "amount": "{{used}} sur {{limit}} ({{percent}})",
+      "perChallenge": "Fichiers par challenge",
+      "setBy": "Limites fixées par l'administrateur de l'instance."
+    },
+    "reveals": {
+      "intro": "Chaque fois qu'un membre affiche un flag, une ligne est ajoutée ici. Elle est conservée 90 jours. Le flag lui-même n'y figure jamais.",
+      "who": "Membre",
+      "challenge": "Challenge",
+      "when": "Quand",
+      "empty": "Aucun flag n'a été affiché ces 90 derniers jours.",
+      "accountGone": "Compte supprimé",
+      "challengeGone": "Challenge supprimé"
+    }
   },
   "members": {
     "title": "Membres",

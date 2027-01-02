@@ -3,17 +3,20 @@ import { useTranslation } from "react-i18next";
 import { Link, useSearchParams } from "react-router";
 
 import { PageChrome } from "@/components/layout/PageChrome";
+import { FlagRevealsSection } from "@/components/settings/FlagRevealsSection";
 import { WorkspaceDangerZone } from "@/components/settings/WorkspaceDangerZone";
 import { WorkspaceGeneralForm } from "@/components/settings/WorkspaceGeneralForm";
+import { WorkspaceStorageSection } from "@/components/settings/WorkspaceStorageSection";
+import { WorkspaceTagsSection } from "@/components/settings/WorkspaceTagsSection";
 import { WorkspaceVisibilityForm } from "@/components/settings/WorkspaceVisibilityForm";
 import { useCurrentWorkspace } from "@/hooks/useCurrentWorkspace";
 import type { WorkspaceResponse } from "@/lib/api/types";
-import { canArchiveWorkspace, canDeleteWorkspace, canLeaveWorkspace } from "@/lib/permissions";
+import { canArchiveWorkspace, canDeleteWorkspace, canLeaveWorkspace, satisfies } from "@/lib/permissions";
 import { ROUTES } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 import { Separator } from "@/components/ui/separator";
 
-const SECTIONS = ["general", "visibility", "danger"] as const;
+const SECTIONS = ["general", "visibility", "tags", "storage", "flags", "danger"] as const;
 type Section = (typeof SECTIONS)[number];
 const isSection = (value: unknown): value is Section => SECTIONS.includes(value as Section);
 
@@ -22,14 +25,21 @@ type Entry = { section: Section } | { soon: string };
 
 /** The nav as on the mockup: grouped, the danger zone apart at the bottom. */
 const GROUPS: readonly { key: string; entries: readonly Entry[] }[] = [
-  { key: "workspace", entries: [{ section: "general" }, { section: "visibility" }, { soon: "tagsCategories" }] },
+  { key: "workspace", entries: [{ section: "general" }, { section: "visibility" }, { section: "tags" }] },
   { key: "connections", entries: [{ soon: "integrations" }, { soon: "notifications" }, { soon: "webhooks" }] },
-  { key: "data", entries: [{ soon: "importExport" }] },
+  { key: "data", entries: [{ section: "storage" }, { section: "flags" }, { soon: "importExport" }] },
 ];
 
 /** The key under settings.nav, and the heading of the open section. */
-const NAV_KEY: Record<Section, string> = { general: "general", visibility: "visibility", danger: "dangerZone" };
-const HEADING_KEY: Record<Section, string> = { general: "pageTitle", visibility: "nav.visibility", danger: "nav.dangerZone" };
+const NAV_KEY: Record<Section, string> = {
+  general: "general",
+  visibility: "visibility",
+  tags: "tags",
+  storage: "storage",
+  flags: "flags",
+  danger: "dangerZone",
+};
+const headingKey = (section: Section) => (section === "general" ? "pageTitle" : `nav.${NAV_KEY[section]}`);
 
 const ITEM = "flex h-8 items-center justify-between gap-2 rounded-md px-2.5 text-[13px] font-medium transition-colors";
 const GROUP_LABEL = "px-2.5 pb-1 text-[11px] font-semibold tracking-wide text-text-subtle uppercase";
@@ -38,6 +48,13 @@ const GROUP_LABEL = "px-2.5 pb-1 text-[11px] font-semibold tracking-wide text-te
 function hasDangerActions(workspace: WorkspaceResponse): boolean {
   const access = workspace.my_role;
   return canArchiveWorkspace(access) || canDeleteWorkspace(access) || canLeaveWorkspace(workspace, access);
+}
+
+/** Whether the section is for this person: the others are not listed, and their address opens General. */
+function isOpenTo(section: Section, workspace: WorkspaceResponse): boolean {
+  if (section === "danger") return hasDangerActions(workspace);
+  // `flag_service::list_reveals`.
+  return section !== "flags" || satisfies(workspace.my_role, "admin");
 }
 
 /** The open item gets the surface; the danger zone stays red, open, hovered or not. */
@@ -55,10 +72,10 @@ export function WorkspaceSettingsPage() {
   const { t } = useTranslation(["workspaces"]);
   const workspace = useCurrentWorkspace();
   const [params] = useSearchParams();
-  const withDanger = hasDangerActions(workspace);
+  const withDanger = isOpenTo("danger", workspace);
 
   const requested = params.get("section");
-  const section: Section = isSection(requested) && (requested !== "danger" || withDanger) ? requested : "general";
+  const section: Section = isSection(requested) && isOpenTo(requested, workspace) ? requested : "general";
 
   const navLink = (target: Section) => (
     <li key={target}>
@@ -109,7 +126,9 @@ export function WorkspaceSettingsPage() {
             {GROUPS.map(({ key, entries }, index) =>
               group(
                 key,
-                entries.map((entry) => ("section" in entry ? navLink(entry.section) : soonItem(entry.soon))),
+                entries
+                  .filter((entry) => !("section" in entry) || isOpenTo(entry.section, workspace))
+                  .map((entry) => ("section" in entry ? navLink(entry.section) : soonItem(entry.soon))),
                 !withDanger && index === GROUPS.length - 1,
               ),
             )}
@@ -118,9 +137,12 @@ export function WorkspaceSettingsPage() {
         </aside>
 
         <div className="min-w-0 max-w-settings px-6 py-6 md:px-8">
-          <h1 className="mb-6 text-page font-semibold tracking-tight text-text">{t(`workspaces:settings.${HEADING_KEY[section]}`)}</h1>
+          <h1 className="mb-6 text-page font-semibold tracking-tight text-text">{t(`workspaces:settings.${headingKey(section)}`)}</h1>
           {section === "general" ? <WorkspaceGeneralForm workspace={workspace} /> : null}
           {section === "visibility" ? <WorkspaceVisibilityForm workspace={workspace} /> : null}
+          {section === "tags" ? <WorkspaceTagsSection workspace={workspace} /> : null}
+          {section === "storage" ? <WorkspaceStorageSection slug={workspace.slug} /> : null}
+          {section === "flags" ? <FlagRevealsSection slug={workspace.slug} /> : null}
           {section === "danger" ? <WorkspaceDangerZone workspace={workspace} /> : null}
         </div>
       </div>

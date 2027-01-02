@@ -45,7 +45,8 @@ type Props = Readonly<{
  */
 export function ChallengesBoard({ slug, items, counts }: Props) {
   const { t } = useTranslation(["challenges", "errors"]);
-  const rights = useChallengeRights(useCurrentWorkspace());
+  const workspace = useCurrentWorkspace();
+  const rights = useChallengeRights(workspace);
   const { data: categories = [] } = useCategories();
   const setStatus = useSetChallengeStatus();
   const [dragged, setDragged] = useState<ChallengeSummary | null>(null);
@@ -106,6 +107,7 @@ export function ChallengesBoard({ slug, items, counts }: Props) {
                     targets={CHALLENGE_STATUSES.filter(
                       (to) => to !== status && (to === "solved" ? solve : canSet).allowed,
                     )}
+                    withAssignees={workspace.mode !== "solo"}
                     onMove={(to) => move(challenge, to)}
                     onDragStart={() => setDragged(challenge)}
                     onDragEnd={endDrag}
@@ -132,12 +134,14 @@ type CardProps = Readonly<{
   color: AccentColor | undefined;
   /** Where this person may move it. Empty: it stays there. */
   targets: readonly ChallengeStatus[];
+  /** Nobody else is in a solo workspace: a face says nothing there. */
+  withAssignees: boolean;
   onMove: (to: ChallengeStatus) => void;
   onDragStart: () => void;
   onDragEnd: () => void;
 }>;
 
-function Card({ slug, challenge: c, color, targets, onMove, onDragStart, onDragEnd }: CardProps) {
+function Card({ slug, challenge: c, color, targets, withAssignees, onMove, onDragStart, onDragEnd }: CardProps) {
   const { t } = useTranslation(["challenges"]);
   const canMove = targets.length > 0;
 
@@ -206,7 +210,7 @@ function Card({ slug, challenge: c, color, targets, onMove, onDragStart, onDragE
         <Difficulty level={c.difficulty} />
         {c.points > 0 ? <span className="text-xs tabular-nums text-text-muted">{c.points}</span> : null}
         <div className="flex-1" />
-        {c.assignee_count > 0 ? (
+        {withAssignees && c.assignee_count > 0 ? (
           <UserAvatarGroup people={c.assignees.map(toAvatar)} total={c.assignee_count} max={3} size="sm" />
         ) : null}
       </div>

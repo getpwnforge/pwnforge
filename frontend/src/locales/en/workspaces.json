@@ -128,12 +128,14 @@
     "nav": {
       "general": "General",
       "visibility": "Visibility",
-      "tagsCategories": "Tags & categories",
       "integrations": "Integrations",
       "notifications": "Notifications",
       "webhooks": "Webhooks",
       "importExport": "Import / Export",
-      "dangerZone": "Danger zone"
+      "dangerZone": "Danger zone",
+      "tags": "Tags",
+      "storage": "Storage",
+      "flags": "Flag reveals"
     },
     "identity": {
       "title": "Identity",
@@ -201,7 +203,37 @@
       "eventUrlHint": "Public page of the CTF or platform, opened from the dashboard."
     },
     "enabled": "On",
-    "disabled": "Off"
+    "disabled": "Off",
+    "tags": {
+      "intro": "These tags go on the challenges and the notes of this workspace. Members create them, Admins rename and delete them.",
+      "title": "Tags",
+      "new": "Create a tag",
+      "newPlaceholder": "heap-overflow",
+      "created": "Tag {{tag}} created",
+      "search": "Search a tag...",
+      "noMatch": "No tag found",
+      "empty": "No tags yet.",
+      "rename": "Rename {{tag}}",
+      "renamed": "Tag renamed to {{tag}}",
+      "delete": "Delete {{tag}}",
+      "deleteTitle": "Delete the tag {{tag}}?",
+      "deleteText": "It will be taken off every challenge and note that carries it."
+    },
+    "storage": {
+      "used": "Space used",
+      "amount": "{{used}} of {{limit}} ({{percent}})",
+      "perChallenge": "Files per challenge",
+      "setBy": "Limits set by the administrator of the instance."
+    },
+    "reveals": {
+      "intro": "Each time a member reveals a flag, a line is added here. It is kept for 90 days. The flag itself is never in it.",
+      "who": "Member",
+      "challenge": "Challenge",
+      "when": "When",
+      "empty": "No flag was revealed in the last 90 days.",
+      "accountGone": "Deleted account",
+      "challengeGone": "Deleted challenge"
+    }
   },
   "members": {
     "title": "Members",
