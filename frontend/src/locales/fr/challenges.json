@@ -21,7 +21,8 @@
       "status": "Statut",
       "assignee": "Assigné",
       "writeup": "Writeup"
-    }
+    },
+    "locked": "Événement terminé : les challenges sont verrouillés"
   },
   "filters": {
     "category": "Catégorie",
@@ -102,5 +103,22 @@
     "difficulty": "Difficulté",
     "desc": "Décroissant",
     "asc": "Croissant"
+  },
+  "form": {
+    "createTitle": "Nouveau challenge",
+    "createSubtitle": "Seuls le nom et la catégorie sont obligatoires. Le reste peut attendre.",
+    "create": "Créer le challenge",
+    "name": "Nom",
+    "nameRequired": "Donnez un nom au challenge",
+    "category": "Catégorie",
+    "categoryPlaceholder": "Choisir",
+    "categoryRequired": "Choisissez une catégorie",
+    "difficulty": "Difficulté",
+    "points": "Points",
+    "pointsInvalid": "Un nombre entier, sans signe ni espace",
+    "description": "Énoncé",
+    "descriptionHint": "Markdown accepté. N'y mettez pas le flag : il a son propre champ, chiffré, quand vous résolvez le challenge.",
+    "connectionInfo": "Connexion",
+    "externalUrl": "Lien du challenge"
   }
 }

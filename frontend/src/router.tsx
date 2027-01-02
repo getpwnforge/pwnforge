@@ -128,7 +128,8 @@ export const router = createBrowserRouter([
                 element: <WorkspaceLayout />,
                 children: [
                   { index: true, element: <WorkspaceDashboardPage /> },
-                  { path: "challenges", element: <ChallengesPage /> },
+                  // `new` is a child, for the list to stay mounted under the form.
+                  { path: "challenges", element: <ChallengesPage />, children: [{ path: "new", element: null }] },
                   { path: "members", element: <WorkspaceMembersPage /> },
                   { path: "settings", element: <WorkspaceSettingsPage /> },
                 ],

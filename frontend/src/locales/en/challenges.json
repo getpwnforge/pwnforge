@@ -21,7 +21,8 @@
       "status": "Status",
       "assignee": "Assignee",
       "writeup": "Writeup"
-    }
+    },
+    "locked": "The event is over: the challenges are locked"
   },
   "filters": {
     "category": "Category",
@@ -102,5 +103,22 @@
     "difficulty": "Difficulty",
     "desc": "Descending",
     "asc": "Ascending"
+  },
+  "form": {
+    "createTitle": "New challenge",
+    "createSubtitle": "Only the name and the category are required. The rest can wait.",
+    "create": "Create challenge",
+    "name": "Name",
+    "nameRequired": "Give the challenge a name",
+    "category": "Category",
+    "categoryPlaceholder": "Choose",
+    "categoryRequired": "Choose a category",
+    "difficulty": "Difficulty",
+    "points": "Points",
+    "pointsInvalid": "A whole number, without a sign or a space",
+    "description": "Statement",
+    "descriptionHint": "Markdown works here. Keep the flag out: it has its own field, encrypted, when you solve the challenge.",
+    "connectionInfo": "Connection",
+    "externalUrl": "Challenge link"
   }
 }

@@ -1,5 +1,6 @@
-import { FlagIcon, SearchXIcon } from "lucide-react";
+import { FlagIcon, PlusIcon, SearchXIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { Link, type LinkProps } from "react-router";
 
 import { ChallengesTable } from "@/components/challenges/ChallengesTable";
 import { FormError } from "@/components/common/FormError";
@@ -15,9 +16,11 @@ type Props = Readonly<{
   /** A filter or a text is set: an empty list then means "no match". */
   filtered: boolean;
   onClear: () => void;
+  /** Opens the form that creates a challenge. `null` for whoever may not. */
+  createLink: Pick<LinkProps, "to" | "state"> | null;
 }>;
 
-export function ChallengesResults({ slug, list, filtered, onClear }: Props) {
+export function ChallengesResults({ slug, list, filtered, onClear, createLink }: Props) {
   const { t } = useTranslation(["challenges", "common"]);
   const items = list.data?.items ?? [];
 
@@ -38,7 +41,7 @@ export function ChallengesResults({ slug, list, filtered, onClear }: Props) {
 
   // 3. No match, or no challenge at all.
   if (items.length === 0) {
-    return filtered ? <NoMatch onClear={onClear} /> : <NoChallenge />;
+    return filtered ? <NoMatch onClear={onClear} /> : <NoChallenge createLink={createLink} />;
   }
 
   // 4. The list, dimmed while it still shows the previous filters.
@@ -93,7 +96,7 @@ function NoMatch({ onClear }: Readonly<{ onClear: () => void }>) {
   );
 }
 
-function NoChallenge() {
+function NoChallenge({ createLink }: Readonly<Pick<Props, "createLink">>) {
   const { t } = useTranslation(["challenges"]);
   return (
     <Empty>
@@ -104,7 +107,16 @@ function NoChallenge() {
         <EmptyTitle>{t("challenges:list.emptyTitle")}</EmptyTitle>
         <EmptyDescription>{t("challenges:list.emptyText")}</EmptyDescription>
       </EmptyHeader>
-      {/* F3: the button that creates a challenge. */}
+      {createLink ? (
+        <EmptyContent>
+          <Button asChild variant="primary">
+            <Link {...createLink}>
+              <PlusIcon aria-hidden />
+              {t("challenges:list.newChallenge")}
+            </Link>
+          </Button>
+        </EmptyContent>
+      ) : null}
     </Empty>
   );
 }

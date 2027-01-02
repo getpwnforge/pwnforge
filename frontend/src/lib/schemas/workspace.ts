@@ -62,7 +62,7 @@ export type CreateWorkspaceValues = z.infer<typeof createWorkspaceSchema>;
 const EVENT_URL_MAX = 2048;
 
 /** Mirrors the API: an absolute http(s) URL with a host and no credentials. Empty clears it. */
-function isEventUrl(value: string): boolean {
+export function isEventUrl(value: string): boolean {
   if (value === "") return true;
   if (value.length > EVENT_URL_MAX) return false;
   try {
