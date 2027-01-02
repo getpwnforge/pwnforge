@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { RelativeTime } from "@/components/ui/relative-time";
 import type { useChallengeRights } from "@/hooks/useChallengeRights";
-import { useDeleteChallenge, useUnsolveChallenge } from "@/hooks/useChallengeWrites";
+import { useDeleteChallenge, useSetChallengeTags, useUnsolveChallenge } from "@/hooks/useChallengeWrites";
 import { apiErrorKey } from "@/lib/api-error";
 import type { ChallengeResponse, WorkspaceResponse } from "@/lib/api/types";
 import { displayName } from "@/lib/display-name";
@@ -25,6 +25,7 @@ type Props = Readonly<{ workspace: WorkspaceResponse; challenge: ChallengeRespon
 export function ChallengeAside({ workspace, challenge, rights }: Props) {
   const { t } = useTranslation(["challenges", "errors"]);
   const target = { slug: workspace.slug, challenge: challenge.slug };
+  const setTags = useSetChallengeTags();
 
   return (
     <aside className="flex flex-col gap-5 rounded-lg border border-border bg-surface p-4">
@@ -39,7 +40,16 @@ export function ChallengeAside({ workspace, challenge, rights }: Props) {
         </Detail>
       )}
       <Detail label={t("challenges:filters.tags")}>
-        <TagPicker target={target} tags={challenge.tags} canEdit={rights.setTags.allowed} />
+        <TagPicker
+          slug={workspace.slug}
+          tags={challenge.tags}
+          canEdit={rights.setTags.allowed}
+          saving={setTags.isPending}
+          onSave={(tagIds) =>
+            setTags.mutate({ ...target, tagIds }, { onError: (error) => toast.error(t(apiErrorKey(error))) })
+          }
+          linked
+        />
       </Detail>
       {rights.remove.allowed ? <Remove target={target} challenge={challenge} /> : null}
     </aside>

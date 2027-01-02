@@ -183,5 +183,75 @@
     "externalUrl": "Challenge link",
     "editTitle": "Edit the challenge",
     "editSubtitle": "Only the fields you change are saved."
+  },
+  "notes": {
+    "new": "New note",
+    "create": "Create note",
+    "title": "Title",
+    "kind": "Kind",
+    "body": "Content",
+    "view": "View",
+    "views": {
+      "write": "Write",
+      "preview": "Preview"
+    },
+    "hint": "Markdown works here. Notes are not encrypted: keep the flag out.",
+    "kinds": {
+      "analysis": "Analysis",
+      "idea": "Idea",
+      "plan": "Plan",
+      "gotcha": "Gotcha",
+      "finding": "Finding",
+      "reference": "Reference",
+      "other": "Other"
+    },
+    "authorGone": "Deleted account",
+    "edited": "edited",
+    "edit": "Edit the note {{title}}",
+    "more": "Read more",
+    "less": "Show less",
+    "empty": "No notes",
+    "emptyText": "Write down what you see, try and trip on, for the team to start from there.",
+    "outdated": "This note was changed in another tab. You will choose which version to keep when you save.",
+    "conflict": {
+      "text": "This note was changed in another tab or device. Your text is still here.",
+      "show": "See the other version",
+      "keepMine": "Keep my changes",
+      "takeTheirs": "Take the other version"
+    },
+    "gone": {
+      "text": "This note was deleted meanwhile. Your text is still here.",
+      "save": "Make a new note of it"
+    },
+    "remove": {
+      "open": "Delete the note {{title}}",
+      "title": "Delete this note?",
+      "text": "“{{title}}” will be deleted for good."
+    }
+  },
+  "files": {
+    "choose": "Choose files",
+    "drop": "or drop them here. 50 MiB at most for each.",
+    "room": "{{count}} / {{max}} files · {{used}} / {{limit}} in the workspace",
+    "empty": "No files",
+    "uploaderGone": "Deleted account",
+    "copyHash": "Copy the sha256",
+    "download": "Download {{name}}",
+    "retry": "Retry {{name}}",
+    "cancel": "Cancel the upload of {{name}}",
+    "dismiss": "Take {{name}} out of the list",
+    "status": {
+      "queued": "Queued",
+      "sending": "Sending: {{percent}}%",
+      "waiting": "Will retry by itself.",
+      "done": "Sent",
+      "failed": "Failed.",
+      "canceled": "Canceled"
+    },
+    "remove": {
+      "open": "Delete {{name}}",
+      "title": "Delete this file?",
+      "text": "“{{name}}” will be deleted for good."
+    }
   }
 }

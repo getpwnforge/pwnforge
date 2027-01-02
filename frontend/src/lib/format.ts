@@ -35,3 +35,12 @@ export function formatDuration(seconds: number, locale: string) {
   const amount = Math.max(1, Math.floor(seconds / size));
   return new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "long" }).format(amount);
 }
+
+/** In powers of 1024, as the limits of the server. French writes an octet where English writes a byte. */
+export function formatBytes(bytes: number, locale: string) {
+  const byte = locale.startsWith("fr") ? "o" : "B";
+  const units = [byte, `Ki${byte}`, `Mi${byte}`, `Gi${byte}`];
+  const power = bytes < 1 ? 0 : Math.min(units.length - 1, Math.floor(Math.log2(bytes) / 10));
+  const amount = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(bytes / 1024 ** power);
+  return `${amount}\u00a0${units[power]}`;
+}

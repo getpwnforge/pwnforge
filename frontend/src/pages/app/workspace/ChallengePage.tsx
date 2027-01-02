@@ -6,6 +6,7 @@ import { useParams } from "react-router";
 import { ChallengeAside } from "@/components/challenges/ChallengeAside";
 import { ChallengeStatement } from "@/components/challenges/ChallengeStatement";
 import { ChallengeStatusBadge } from "@/components/challenges/ChallengeStatusBadge";
+import { ChallengeTabs } from "@/components/challenges/ChallengeTabs";
 import { EditChallengeDialog } from "@/components/challenges/EditChallengeDialog";
 import { FlagCard } from "@/components/challenges/FlagCard";
 import { FlagDialog } from "@/components/challenges/FlagDialog";
@@ -28,7 +29,7 @@ import { categoryColor } from "@/lib/challenge-display";
 import { displayName } from "@/lib/display-name";
 import { NotFoundPage } from "@/pages/app/NotFoundPage";
 
-/** One challenge. Its notes, files and history come under the statement in the next step. */
+/** One challenge. */
 export function ChallengePage() {
   const { t } = useTranslation(["challenges"]);
   const { challengeSlug } = useParams();
@@ -63,7 +64,8 @@ type LoadedProps = Readonly<{ challenge: ChallengeResponse; crumbs: ReturnType<t
 function Loaded({ challenge, crumbs }: LoadedProps) {
   const { t } = useTranslation(["challenges"]);
   const workspace = useCurrentWorkspace();
-  const rights = useChallengeRights(workspace).challenge(challenge);
+  const allRights = useChallengeRights(workspace);
+  const rights = allRights.challenge(challenge);
   const [dialog, setDialog] = useState<"edit" | "solve" | null>(null);
   const editButton = useRef<HTMLButtonElement>(null);
   const closeDialog = () => setDialog(null);
@@ -97,6 +99,7 @@ function Loaded({ challenge, crumbs }: LoadedProps) {
             <FlagCard {...target} hasFlag={challenge.has_flag} setFlag={rights.setFlag} />
           ) : null}
           <ChallengeStatement challenge={challenge} />
+          <ChallengeTabs slug={workspace.slug} challenge={challenge} rights={allRights} />
         </div>
         <ChallengeAside workspace={workspace} challenge={challenge} rights={rights} />
       </div>

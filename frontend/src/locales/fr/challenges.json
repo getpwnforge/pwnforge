@@ -183,5 +183,75 @@
     "externalUrl": "Lien du challenge",
     "editTitle": "Modifier le challenge",
     "editSubtitle": "Seuls les champs modifiés sont enregistrés."
+  },
+  "notes": {
+    "new": "Nouvelle note",
+    "create": "Créer la note",
+    "title": "Titre",
+    "kind": "Type",
+    "body": "Contenu",
+    "view": "Affichage",
+    "views": {
+      "write": "Écrire",
+      "preview": "Aperçu"
+    },
+    "hint": "Markdown accepté. Les notes ne sont pas chiffrées : n'y mettez pas le flag.",
+    "kinds": {
+      "analysis": "Analyse",
+      "idea": "Idée",
+      "plan": "Plan",
+      "gotcha": "Piège",
+      "finding": "Trouvaille",
+      "reference": "Référence",
+      "other": "Autre"
+    },
+    "authorGone": "Compte supprimé",
+    "edited": "modifiée",
+    "edit": "Modifier la note {{title}}",
+    "more": "Lire la suite",
+    "less": "Réduire",
+    "empty": "Aucune note",
+    "emptyText": "Notez ici vos analyses, vos pistes et les pièges, pour que l'équipe reparte de là.",
+    "outdated": "Cette note a été modifiée depuis un autre onglet. Vous pourrez choisir la version à garder en enregistrant.",
+    "conflict": {
+      "text": "Cette note a été modifiée depuis un autre onglet ou appareil. Votre texte est toujours là.",
+      "show": "Voir l'autre version",
+      "keepMine": "Garder mes modifications",
+      "takeTheirs": "Prendre l'autre version"
+    },
+    "gone": {
+      "text": "Cette note a été supprimée entre-temps. Votre texte est toujours là.",
+      "save": "En faire une nouvelle note"
+    },
+    "remove": {
+      "open": "Supprimer la note {{title}}",
+      "title": "Supprimer cette note ?",
+      "text": "« {{title}} » sera supprimée définitivement."
+    }
+  },
+  "files": {
+    "choose": "Choisir des fichiers",
+    "drop": "ou déposez-les ici. 50 Mio au plus par fichier.",
+    "room": "{{count}} / {{max}} fichiers · {{used}} / {{limit}} dans le workspace",
+    "empty": "Aucun fichier",
+    "uploaderGone": "Compte supprimé",
+    "copyHash": "Copier le sha256",
+    "download": "Télécharger {{name}}",
+    "retry": "Réessayer {{name}}",
+    "cancel": "Annuler l'envoi de {{name}}",
+    "dismiss": "Retirer {{name}} de la liste",
+    "status": {
+      "queued": "En attente",
+      "sending": "Envoi : {{percent}} %",
+      "waiting": "Nouvel essai automatique.",
+      "done": "Envoyé",
+      "failed": "Échec.",
+      "canceled": "Annulé"
+    },
+    "remove": {
+      "open": "Supprimer {{name}}",
+      "title": "Supprimer ce fichier ?",
+      "text": "« {{name}} » sera supprimé définitivement."
+    }
   }
 }

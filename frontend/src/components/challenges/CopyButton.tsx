@@ -6,10 +6,18 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 
 /** Copies a text that is no secret: a flag has `FlagValue`. */
-export function CopyButton({ value }: Readonly<{ value: string }>) {
+export function CopyButton({
+  value,
+  label,
+}: Readonly<{
+  value: string;
+  /** What it copies, for a button with its icon alone. */
+  label?: string;
+}>) {
   const { t } = useTranslation(["challenges", "common"]);
   const [copied, setCopied] = useState<string | null>(null);
   const done = copied === value;
+  const text = t(done ? "challenges:detail.copied" : "common:actions.copy");
 
   const copy = async () => {
     try {
@@ -22,9 +30,15 @@ export function CopyButton({ value }: Readonly<{ value: string }>) {
   };
 
   return (
-    <Button type="button" variant="ghost" size="sm" onClick={() => void copy()}>
+    <Button
+      type="button"
+      variant="ghost"
+      size={label ? "icon-xs" : "sm"}
+      aria-label={label}
+      onClick={() => void copy()}
+    >
       {done ? <CheckIcon aria-hidden /> : <CopyIcon aria-hidden />}
-      {t(done ? "challenges:detail.copied" : "common:actions.copy")}
+      {label ? null : text}
     </Button>
   );
 }
