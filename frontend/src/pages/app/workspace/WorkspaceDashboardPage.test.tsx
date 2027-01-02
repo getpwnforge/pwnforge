@@ -3,11 +3,12 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import i18n from "@/lib/i18n";
-import { effectiveMember } from "@/test/api-fixtures";
+import { challengePage, effectiveMember } from "@/test/api-fixtures";
 import { HEXAGON, renderWorkspace } from "@/test/render-workspace";
 
 const t = (key: string, options: Record<string, unknown> = {}) => i18n.t(key, options);
 const createLink = () => screen.queryByRole("link", { name: t("workspaces:dashboard.createChallenge") });
+const SEARCH = `POST /workspaces/${HEXAGON.slug}/challenges/search`;
 const inviteButton = () => screen.queryByRole("button", { name: t("workspaces:members.invite.open") });
 
 describe("WorkspaceDashboardPage", () => {
@@ -90,13 +91,38 @@ describe("WorkspaceDashboardPage", () => {
     ["a Member, once the event has ended and locks", { lock_after_end: true, ends_at: "2026-01-01T00:00:00Z" }],
   ] as const)("does not offer a challenge to create to %s", async (_, workspace) => {
     renderWorkspace("", {}, { workspace: { ...HEXAGON, my_role: "member", ...workspace } });
-    await screen.findByRole("link", { name: "Team Alpha" });
+    await screen.findByText(t("workspaces:dashboard.emptyTitle"));
     expect(createLink()).not.toBeInTheDocument();
   });
 
   it("offers a challenge to create to a Member", async () => {
     renderWorkspace("", {}, { workspace: { ...HEXAGON, my_role: "member" } });
-    await screen.findByRole("link", { name: "Team Alpha" });
+    await screen.findByText(t("workspaces:dashboard.emptyTitle"));
     expect(createLink()).toBeInTheDocument();
+  });
+
+  it("says where the challenges stand, each figure leading to them", async () => {
+    renderWorkspace("", {
+      [SEARCH]: {
+        status: 200,
+        data: challengePage({
+          counts: { todo: 4, in_progress: 3, blocked: 2, solved: 1 },
+          category_counts: [{ category: "pwn", total: 10, solved: 1 }],
+        }),
+      },
+    });
+    const href = `/w/${HEXAGON.slug}/challenges`;
+    expect(await screen.findByRole("link", { name: /^Pwn/ })).toHaveAttribute("href", `${href}?category=pwn`);
+    expect(screen.getByText("1/10")).toBeInTheDocument();
+    const blocked = screen.getByText(t("workspaces:dashboard.status.blocked")).closest("a");
+    expect(blocked).toHaveTextContent("2");
+    expect(blocked).toHaveAttribute("href", `${href}?status=blocked`);
+    expect(screen.queryByText(t("workspaces:dashboard.emptyTitle"))).not.toBeInTheDocument();
+  });
+
+  it("does not call an unread list empty", async () => {
+    renderWorkspace("", { [SEARCH]: { status: 429, data: { error: "rate_limited" } } });
+    expect(await screen.findByText(t("errors:api.rate_limited"))).toBeInTheDocument();
+    expect(screen.queryByText(t("workspaces:dashboard.emptyTitle"))).not.toBeInTheDocument();
   });
 });

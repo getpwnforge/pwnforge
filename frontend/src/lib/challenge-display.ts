@@ -3,6 +3,7 @@ import { avatarUrl } from "@/lib/avatar";
 import type {
   AccentColor,
   CategoryResponse,
+  ChallengeCounts,
   ChallengeStatus,
   ChallengeSummary,
   Person,
@@ -28,6 +29,10 @@ export function categoryColor(categories: readonly CategoryResponse[], slug: str
   const color = categories.find((category) => category.slug === slug)?.color;
   return WS_COLORS.find((known) => known === color);
 }
+
+/** How many challenges a workspace has, whatever their status. None before the list is read. */
+export const totalOf = (counts: ChallengeCounts | null | undefined): number =>
+  counts ? counts.todo + counts.in_progress + counts.blocked + counts.solved : 0;
 
 /** The columns of the board, out of the list the table shows, in its order. */
 export function groupByStatus(

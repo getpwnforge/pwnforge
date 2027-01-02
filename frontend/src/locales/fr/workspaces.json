@@ -322,6 +322,13 @@
     "createChallenge": "Créer un challenge",
     "members_one": "{{count}} membre",
     "members_other": "{{count}} membres",
-    "eventLinkHint": "(ouvre la page de l'événement dans un nouvel onglet)"
+    "eventLinkHint": "(ouvre la page de l'événement dans un nouvel onglet)",
+    "status": {
+      "solved": "Résolus",
+      "in_progress": "En cours",
+      "blocked": "Bloqués",
+      "todo": "À faire"
+    },
+    "byCategory": "Progression par catégorie"
   }
 }

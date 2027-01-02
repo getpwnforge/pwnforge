@@ -15,9 +15,7 @@ import { useChallengeFilters } from "@/hooks/useChallengeFilters";
 import { useChallengeRights } from "@/hooks/useChallengeRights";
 import { useChallenges } from "@/hooks/useChallenges";
 import { useCurrentWorkspace } from "@/hooks/useCurrentWorkspace";
-import type { ChallengeCounts } from "@/lib/api/types";
-
-const totalOf = ({ todo, in_progress, blocked, solved }: ChallengeCounts) => todo + in_progress + blocked + solved;
+import { totalOf } from "@/lib/challenge-display";
 
 /** The challenges of a workspace. The filters live in the address, see `useChallengeFilters`. */
 export function ChallengesPage() {

@@ -111,7 +111,8 @@ export function ChallengeFields() {
         <FieldLabel htmlFor="challenge-description">{t("challenges:form.description")}</FieldLabel>
         <Textarea
           id="challenge-description"
-          rows={6}
+          // Textarea sizes itself on its content: `rows` has no effect on it.
+          className="field-sizing-fixed h-36 min-h-36"
           aria-invalid={!!errors.description}
           aria-describedby="challenge-description-hint"
           {...register("description")}
@@ -124,10 +125,9 @@ export function ChallengeFields() {
         <FieldLabel htmlFor="challenge-connection">{t("challenges:form.connectionInfo")}</FieldLabel>
         <Textarea
           id="challenge-connection"
-          rows={2}
           spellCheck={false}
           placeholder="nc chall.example.org 1337"
-          className="font-mono"
+          className="field-sizing-fixed h-16 font-mono"
           aria-invalid={!!errors.connection_info}
           {...register("connection_info")}
         />

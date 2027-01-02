@@ -4,18 +4,24 @@ import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 
 import { WsIcon } from "@/components/brand/WsIcon";
+import { ChallengesOverview } from "@/components/challenges/ChallengesOverview";
+import { FormError } from "@/components/common/FormError";
 import { InviteToWorkspaceDialog } from "@/components/invitations/InviteToWorkspaceDialog";
 import { PageChrome } from "@/components/layout/PageChrome";
 import { AvatarGroup, AvatarGroupCount } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Skeleton } from "@/components/ui/skeleton";
 import { UserAvatar } from "@/components/ui/user-avatar";
 import { useChallengeRights } from "@/hooks/useChallengeRights";
+import { useChallenges } from "@/hooks/useChallenges";
 import { useCurrentWorkspace } from "@/hooks/useCurrentWorkspace";
 import { useTeams } from "@/hooks/useTeams";
 import { useWorkspaceMembers } from "@/hooks/useWorkspaces";
 import type { WorkspaceResponse } from "@/lib/api/types";
 import { avatarUrl } from "@/lib/avatar";
+import { totalOf } from "@/lib/challenge-display";
+import { NO_FILTERS } from "@/lib/challenge-filters";
 import { displayName } from "@/lib/display-name";
 import { canInviteToWorkspace } from "@/lib/permissions";
 import { EXTERNAL, ROUTES } from "@/lib/routes";
@@ -33,8 +39,8 @@ function hostOf(url: string): string {
 }
 
 /**
- * The index of /w/:slug, for now: who the workspace is, then an empty state. The KPIs, the
- * activity feed and the categories come with the challenges and the real-time phase.
+ * The index of /w/:slug: who the workspace is, then where its challenges stand, or an empty state
+ * without any. The score, the contributors and the activity feed come with the real-time phase.
  */
 export function WorkspaceDashboardPage() {
   const { t } = useTranslation(["workspaces", "nav"]);
@@ -45,13 +51,22 @@ export function WorkspaceDashboardPage() {
   const team = workspace.team_id ? teams.data?.find((candidate) => candidate.id === workspace.team_id) : undefined;
   const canCreate = useChallengeRights(workspace).create.allowed;
   const canInvite = canInviteToWorkspace(workspace, workspace.my_role, !!team);
-  let emptyKey = "workspaces:dashboard.emptyTextReader";
-  if (canCreate) emptyKey = "workspaces:dashboard.emptyText";
-  else if (!workspace.team_id) emptyKey = "workspaces:dashboard.emptyTextSolo";
+  // The list itself, in the order it opens with: going to it then costs nothing.
+  const list = useChallenges(workspace.slug, NO_FILTERS);
+  const hasChallenges = totalOf(list.data?.counts) > 0;
 
   return (
     <>
-      <PageChrome crumbs={[{ label: t("workspaces:list.title"), to: ROUTES.workspaces }, { label: workspace.name }]} />
+      <PageChrome crumbs={[{ label: t("workspaces:list.title"), to: ROUTES.workspaces }, { label: workspace.name }]}>
+        {canCreate && hasChallenges ? (
+          <Button asChild variant="primary" size="sm">
+            <Link to={ROUTES.challengeCreate(workspace.slug)}>
+              <PlusIcon aria-hidden />
+              {t("workspaces:dashboard.createChallenge")}
+            </Link>
+          </Button>
+        ) : null}
+      </PageChrome>
       <div className="flex flex-col gap-6 p-6">
         <header className="flex flex-wrap items-center gap-3.5">
           <WsIcon
@@ -80,33 +95,59 @@ export function WorkspaceDashboardPage() {
 
         {workspace.description ? <p className="max-w-prose text-sm text-text-muted">{workspace.description}</p> : null}
 
-        <Empty className="h-full">
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <FlagIcon aria-hidden />
-            </EmptyMedia>
-            <EmptyTitle>{t("workspaces:dashboard.emptyTitle")}</EmptyTitle>
-            <EmptyDescription>{t(emptyKey)}</EmptyDescription>
-          </EmptyHeader>
-          {canCreate ? (
-            <EmptyContent>
-              <Button asChild variant="primary">
-                <Link to={ROUTES.challengeCreate(workspace.slug)}>
-                  <PlusIcon aria-hidden />
-                  {t("workspaces:dashboard.createChallenge")}
-                </Link>
-              </Button>
-            </EmptyContent>
-          ) : null}
-          <Button asChild variant="link" size="sm" className="text-text-muted">
-            <a href={EXTERNAL.challengesDocs} target="_blank" rel="noreferrer">
-              {t("workspaces:dashboard.learnMore")}
-              <ArrowUpRightIcon aria-hidden />
-            </a>
-          </Button>
-        </Empty>
+        <Challenges workspace={workspace} list={list} canCreate={canCreate} />
       </div>
     </>
+  );
+}
+
+type ChallengesProps = Readonly<{
+  workspace: WorkspaceResponse;
+  list: ReturnType<typeof useChallenges>;
+  canCreate: boolean;
+}>;
+
+/** Where the challenges stand, or that there is none yet. An unread list is neither. */
+function Challenges({ workspace, list, canCreate }: ChallengesProps) {
+  const { t } = useTranslation(["workspaces"]);
+  if (list.isPending) return <Skeleton aria-busy className="h-24" />;
+  const counts = list.data?.counts;
+  if (!counts) return <FormError error={list.error} />;
+  if (totalOf(counts) > 0) {
+    return (
+      <ChallengesOverview slug={workspace.slug} counts={counts} categoryCounts={list.data?.categoryCounts ?? []} />
+    );
+  }
+
+  let emptyKey = "workspaces:dashboard.emptyTextReader";
+  if (canCreate) emptyKey = "workspaces:dashboard.emptyText";
+  else if (!workspace.team_id) emptyKey = "workspaces:dashboard.emptyTextSolo";
+  return (
+    <Empty className="h-full">
+      <EmptyHeader>
+        <EmptyMedia variant="icon">
+          <FlagIcon aria-hidden />
+        </EmptyMedia>
+        <EmptyTitle>{t("workspaces:dashboard.emptyTitle")}</EmptyTitle>
+        <EmptyDescription>{t(emptyKey)}</EmptyDescription>
+      </EmptyHeader>
+      {canCreate ? (
+        <EmptyContent>
+          <Button asChild variant="primary">
+            <Link to={ROUTES.challengeCreate(workspace.slug)}>
+              <PlusIcon aria-hidden />
+              {t("workspaces:dashboard.createChallenge")}
+            </Link>
+          </Button>
+        </EmptyContent>
+      ) : null}
+      <Button asChild variant="link" size="sm" className="text-text-muted">
+        <a href={EXTERNAL.challengesDocs} target="_blank" rel="noreferrer">
+          {t("workspaces:dashboard.learnMore")}
+          <ArrowUpRightIcon aria-hidden />
+        </a>
+      </Button>
+    </Empty>
   );
 }
 
