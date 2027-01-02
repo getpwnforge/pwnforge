@@ -111,7 +111,7 @@ export function ChallengeFields() {
         <FieldLabel htmlFor="challenge-description">{t("challenges:form.description")}</FieldLabel>
         <Textarea
           id="challenge-description"
-          // Textarea sizes itself on its content: `rows` has no effect on it.
+          // A fixed height: a long statement scrolls instead of stretching the form.
           className="field-sizing-fixed h-36 min-h-36"
           aria-invalid={!!errors.description}
           aria-describedby="challenge-description-hint"

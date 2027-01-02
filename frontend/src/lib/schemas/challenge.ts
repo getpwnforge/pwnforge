@@ -1,6 +1,11 @@
 import { z } from "zod";
 
-import type { ChallengeDifficulty, CreateChallengeInput } from "@/lib/api/types";
+import type {
+  ChallengeDifficulty,
+  ChallengeResponse,
+  CreateChallengeInput,
+  UpdateChallengeInput,
+} from "@/lib/api/types";
 import { isEventUrl } from "@/lib/schemas/workspace";
 
 export const DIFFICULTIES = ["easy", "medium", "hard", "insane"] as const satisfies readonly ChallengeDifficulty[];
@@ -58,4 +63,31 @@ export function toCreateInput(values: ChallengeValues): CreateChallengeInput {
     connection_info: values.connection_info || null,
     external_url: values.external_url || null,
   };
+}
+
+/** A challenge as the form shows it. No points reads as an empty field, as in the list. */
+export const valuesOf = (challenge: ChallengeResponse): ChallengeValues => ({
+  name: challenge.name,
+  category: challenge.category,
+  difficulty: challenge.difficulty ?? null,
+  points: challenge.points === 0 ? "" : String(challenge.points),
+  description: challenge.description ?? "",
+  connection_info: challenge.connection_info ?? "",
+  external_url: challenge.external_url ?? "",
+});
+
+/** Which fields were changed, as react-hook-form says it. */
+export type DirtyFields = Partial<Record<keyof ChallengeValues, boolean | undefined>>;
+
+/** Only what changed. An emptied text is sent as null, which clears it. */
+export function toChallengePatch(values: ChallengeValues, dirty: DirtyFields): UpdateChallengeInput {
+  const patch: UpdateChallengeInput = {};
+  if (dirty.name) patch.name = values.name;
+  if (dirty.category) patch.category = values.category;
+  if (dirty.difficulty) patch.difficulty = values.difficulty;
+  if (dirty.points) patch.points = Number(values.points);
+  if (dirty.description) patch.description = values.description || null;
+  if (dirty.connection_info) patch.connection_info = values.connection_info || null;
+  if (dirty.external_url) patch.external_url = values.external_url || null;
+  return patch;
 }

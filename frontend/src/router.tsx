@@ -35,6 +35,7 @@ import { WorkspaceDashboardPage } from "@/pages/app/workspace/WorkspaceDashboard
 import { WorkspaceLayout } from "@/pages/app/workspace/WorkspaceLayout";
 import { WorkspaceSettingsPage } from "./pages/app/workspace/WorkspaceSettingsPage";
 import { WorkspaceMembersPage } from "./pages/app/workspace/WorkspaceMembersPage";
+import { ChallengePage } from "./pages/app/workspace/ChallengePage";
 import { ChallengesPage } from "./pages/app/workspace/ChallengesPage";
 
 export const router = createBrowserRouter([
@@ -130,12 +131,11 @@ export const router = createBrowserRouter([
                   { index: true, element: <WorkspaceDashboardPage /> },
                   // `new` is a child, for the list to stay mounted under the form.
                   { path: "challenges", element: <ChallengesPage />, children: [{ path: "new", element: null }] },
+                  { path: "challenges/:challengeSlug", element: <ChallengePage /> },
                   { path: "members", element: <WorkspaceMembersPage /> },
                   { path: "settings", element: <WorkspaceSettingsPage /> },
                 ],
               },
-              // { path: ROUTES.challenges(":slug"), element: <Stub name="Challenges" /> },
-              // { path: ROUTES.challenge(":slug", ":challengeId"), element: <Stub name="Challenge detail" /> },
               // { path: ROUTES.writeups(":slug"), element: <Stub name="Writeups" /> },
               // { path: ROUTES.stats(":slug"), element: <Stub name="Workspace stats" /> },
               // { path: ROUTES.members(":slug"), element: <Stub name="Members" /> },

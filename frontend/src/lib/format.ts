@@ -22,3 +22,16 @@ export function formatRelativeTime(date: Date | string, locale: string) {
   }
   return rtf.format(0, "second");
 }
+
+const LONG_UNITS = [
+  { unit: "day", seconds: 86_400 },
+  { unit: "hour", seconds: 3_600 },
+  { unit: "minute", seconds: 60 },
+] as const;
+
+/** A duration in its largest unit, "2 days". Under a minute, it counts for one. */
+export function formatDuration(seconds: number, locale: string) {
+  const { unit, seconds: size } = LONG_UNITS.find((known) => seconds >= known.seconds) ?? LONG_UNITS[2];
+  const amount = Math.max(1, Math.floor(seconds / size));
+  return new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "long" }).format(amount);
+}

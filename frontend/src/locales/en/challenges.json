@@ -86,6 +86,42 @@
       "continueWriting": "Continue writing",
       "draftMeta": "Draft · {{count}} words",
       "lastEdited": "Last edited {{when}} by {{author}}"
+    },
+    "copied": "Copied",
+    "copyFailed": "The copy did not work: select the text and copy it by hand",
+    "noStatement": "No statement yet.",
+    "newTab": "(opens in a new tab)",
+    "nobody": "Nobody",
+    "assign": "Assign",
+    "unassign": "Remove {{name}}",
+    "searchMember": "Search a member...",
+    "noMember": "No member found",
+    "noTags": "No tags",
+    "editTags": "Tags",
+    "searchTag": "Search or create a tag...",
+    "createTag": "Create “{{name}}”",
+    "tagOn": "(already on this challenge)",
+    "solvedBy": "By {{name}}",
+    "solvedByGone": "By a deleted account",
+    "solvedIn": "Solved in {{duration}}",
+    "upsolve": "After the event",
+    "createdByName": "Created by {{name}}",
+    "createdByGone": "Created by a deleted account",
+    "points_one": "{{count}} pt",
+    "points_other": "{{count}} pts",
+    "notFoundTitle": "Challenge not found",
+    "notFoundText": "It may have been deleted, or the address is wrong.",
+    "unsolve": {
+      "open": "Undo the solve",
+      "title": "Undo the solve?",
+      "text": "The challenge goes back to in progress.",
+      "textFlag": "The challenge goes back to in progress, and its flag is erased for good."
+    },
+    "remove": {
+      "open": "Delete the challenge",
+      "title": "Delete “{{name}}”?",
+      "text": "Notes: {{notes}}. Files: {{files}}. Everything will be deleted for good.",
+      "done": "Challenge deleted"
     }
   },
   "flag": {
@@ -93,7 +129,32 @@
     "copied": "Copied",
     "copyFailed": "The flag could not be copied: select it and copy it by hand",
     "invisible_one": "This flag holds {{count}} character that does not show. The Copy button takes it along.",
-    "invisible_other": "This flag holds {{count}} characters that do not show. The Copy button takes them along."
+    "invisible_other": "This flag holds {{count}} characters that do not show. The Copy button takes them along.",
+    "title": "Flag",
+    "traced": "Each reveal is recorded.",
+    "none": "No flag saved for this challenge.",
+    "add": "Add the flag",
+    "solve": {
+      "title": "Mark as solved",
+      "text": "The flag is encrypted. You can leave the field empty and add it later.",
+      "label": "Flag (optional)",
+      "submit": "Mark as solved",
+      "done": "Challenge solved"
+    },
+    "correct": {
+      "open": "Correct",
+      "title": "Save the flag",
+      "text": "It replaces the current flag, if there is one.",
+      "label": "Flag",
+      "submit": "Save",
+      "done": "Flag saved"
+    },
+    "erase": {
+      "open": "Erase",
+      "title": "Erase the flag?",
+      "text": "Nobody will be able to find it again. The challenge stays solved.",
+      "done": "Flag erased"
+    }
   },
   "sort": {
     "created_at": "Date created",
@@ -119,6 +180,8 @@
     "description": "Statement",
     "descriptionHint": "Markdown works here. Keep the flag out: it has its own field, encrypted, when you solve the challenge.",
     "connectionInfo": "Connection",
-    "externalUrl": "Challenge link"
+    "externalUrl": "Challenge link",
+    "editTitle": "Edit the challenge",
+    "editSubtitle": "Only the fields you change are saved."
   }
 }

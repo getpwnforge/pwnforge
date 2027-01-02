@@ -86,6 +86,42 @@
       "continueWriting": "Continuer l'écriture",
       "draftMeta": "Brouillon · {{count}} mots",
       "lastEdited": "Dernière modif. {{when}} par {{author}}"
+    },
+    "copied": "Copié",
+    "copyFailed": "La copie n'a pas fonctionné : sélectionnez le texte et copiez-le à la main",
+    "noStatement": "Pas encore d'énoncé.",
+    "newTab": "(s'ouvre dans un nouvel onglet)",
+    "nobody": "Personne",
+    "assign": "Assigner",
+    "unassign": "Retirer {{name}}",
+    "searchMember": "Chercher un membre...",
+    "noMember": "Aucun membre trouvé",
+    "noTags": "Aucun tag",
+    "editTags": "Tags",
+    "searchTag": "Chercher ou créer un tag...",
+    "createTag": "Créer « {{name}} »",
+    "tagOn": "(déjà sur ce challenge)",
+    "solvedBy": "Par {{name}}",
+    "solvedByGone": "Par un compte supprimé",
+    "solvedIn": "Résolu en {{duration}}",
+    "upsolve": "Après l'événement",
+    "createdByName": "Créé par {{name}}",
+    "createdByGone": "Créé par un compte supprimé",
+    "points_one": "{{count}} pt",
+    "points_other": "{{count}} pts",
+    "notFoundTitle": "Challenge introuvable",
+    "notFoundText": "Il a peut-être été supprimé, ou l'adresse est incorrecte.",
+    "unsolve": {
+      "open": "Annuler la résolution",
+      "title": "Annuler la résolution ?",
+      "text": "Le challenge repasse en cours.",
+      "textFlag": "Le challenge repasse en cours et son flag est effacé définitivement."
+    },
+    "remove": {
+      "open": "Supprimer le challenge",
+      "title": "Supprimer « {{name}} » ?",
+      "text": "Notes : {{notes}}. Fichiers : {{files}}. Tout sera supprimé définitivement.",
+      "done": "Challenge supprimé"
     }
   },
   "flag": {
@@ -93,7 +129,32 @@
     "copied": "Copié",
     "copyFailed": "Le flag n'a pas pu être copié : sélectionnez-le et copiez-le à la main",
     "invisible_one": "Ce flag contient {{count}} caractère invisible. Le bouton Copier le prend aussi.",
-    "invisible_other": "Ce flag contient {{count}} caractères invisibles. Le bouton Copier les prend aussi."
+    "invisible_other": "Ce flag contient {{count}} caractères invisibles. Le bouton Copier les prend aussi.",
+    "title": "Flag",
+    "traced": "Chaque affichage est enregistré.",
+    "none": "Aucun flag enregistré pour ce challenge.",
+    "add": "Ajouter le flag",
+    "solve": {
+      "title": "Marquer comme résolu",
+      "text": "Le flag est chiffré. Vous pouvez laisser le champ vide et l'ajouter plus tard.",
+      "label": "Flag (facultatif)",
+      "submit": "Marquer résolu",
+      "done": "Challenge résolu"
+    },
+    "correct": {
+      "open": "Corriger",
+      "title": "Enregistrer le flag",
+      "text": "Il remplace le flag actuel, s'il y en a un.",
+      "label": "Flag",
+      "submit": "Enregistrer",
+      "done": "Flag enregistré"
+    },
+    "erase": {
+      "open": "Effacer",
+      "title": "Effacer le flag ?",
+      "text": "Personne ne pourra le retrouver. Le challenge reste résolu.",
+      "done": "Flag effacé"
+    }
   },
   "sort": {
     "created_at": "Date de création",
@@ -119,6 +180,8 @@
     "description": "Énoncé",
     "descriptionHint": "Markdown accepté. N'y mettez pas le flag : il a son propre champ, chiffré, quand vous résolvez le challenge.",
     "connectionInfo": "Connexion",
-    "externalUrl": "Lien du challenge"
+    "externalUrl": "Lien du challenge",
+    "editTitle": "Modifier le challenge",
+    "editSubtitle": "Seuls les champs modifiés sont enregistrés."
   }
 }
